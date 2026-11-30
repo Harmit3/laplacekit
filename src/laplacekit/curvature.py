@@ -20,11 +20,12 @@ Weights must be non-negative; `update` raises `ValueError` otherwise.
 import math
 from collections.abc import Callable, Mapping, Sequence
 from functools import lru_cache, partial
-from typing import Any, Literal, Self, cast
+from typing import Any, Generic, Literal, Self, cast
 
 import torch
 from torch import Tensor
 from torch.func import grad, jacrev, jvp, vjp, vmap
+from typing_extensions import TypeAliasType, TypeVar
 
 from laplacekit import core
 from laplacekit.core import (
@@ -56,6 +57,9 @@ from laplacekit.core import (
 )
 from laplacekit.curvlinops import KFAC, Fisher
 
+D = TypeVar("D", infer_variance=True)
+
+
 __all__ = [
     "DENSE_MAX_PARAMS",
     "DenseGGN",
@@ -69,7 +73,7 @@ __all__ = [
 
 DENSE_MAX_PARAMS = 4096
 
-type _OutputHessianKind = Literal["exact", "mc", "observed"]
+_OutputHessianKind = TypeAliasType("_OutputHessianKind", Literal["exact", "mc", "observed"])
 r"""`"exact"`: the likelihood's closed form. `"mc"`: the MC Fisher with `mc_samples` draws
 from the batch's generator. `"observed"`: the Hessian of $-\log p(y \mid f)$ at the batch's targets,
 which can be indefinite (a heteroscedastic Gaussian), so the curvature can be too."""
@@ -261,7 +265,7 @@ class _JointStat:
         return replace(self, sum={k: s * v for k, v in self.sum.items()}, weight=s * self.weight)
 
 
-type _DenseStat = SumStat | _JointStat
+_DenseStat = TypeAliasType("_DenseStat", SumStat | _JointStat)
 """A dense method's statistic: per block, or one joint sum."""
 
 
@@ -948,7 +952,7 @@ class _DenseEmpirical:
         return _dense_template(params, ctx, self.joint)
 
 
-class _Delegating[O]:
+class _Delegating(Generic[D]):
     """Forwards a curvature method's steps to the implementation its options pick."""
 
     def _impl(self) -> Any:
@@ -997,7 +1001,7 @@ class _Delegating[O]:
 
         return self._impl().update(stat, params, batch, generator, ctx)
 
-    def finalize(self, stat: Any, /) -> O:
+    def finalize(self, stat: Any, /) -> D:
         r"""$\bar{C}$, the per-example average.
 
         Args:

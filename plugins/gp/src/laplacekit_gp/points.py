@@ -12,6 +12,7 @@ from typing import Any, Protocol, Self, cast, runtime_checkable
 
 import torch
 from torch import Tensor
+from typing_extensions import TypeVar
 
 from laplacekit.core import (
     Batch,
@@ -31,6 +32,9 @@ from laplacekit.core import (
     tree_map,
 )
 from laplacekit.function_space import is_shared
+
+R = TypeVar("R", infer_variance=True)
+
 
 __all__ = [
     "MAX_KMEANS_ENTRIES",
@@ -72,7 +76,7 @@ class Points(Protocol):
     """Where a method evaluates its kernel."""
 
     @abstractmethod
-    def pick[R](
+    def pick(
         self,
         params: Params,
         ctx: FitContext,
@@ -281,7 +285,7 @@ class Fixed:
 
         return f"fixed(m={_size(self.inputs)}, coords={coords})"
 
-    def pick[R](
+    def pick(
         self,
         params: Params,
         ctx: FitContext,
@@ -412,7 +416,7 @@ class FromData:
     def __repr__(self) -> str:
         return f"from_data({self.n_points})"
 
-    def pick[R](
+    def pick(
         self,
         params: Params,
         ctx: FitContext,
@@ -569,7 +573,7 @@ class KMeans:
     def __repr__(self) -> str:
         return f"kmeans({self.n_points}, n_iters={self.n_iters})"
 
-    def pick[R](
+    def pick(
         self,
         params: Params,
         ctx: FitContext,
@@ -658,7 +662,7 @@ def _box(low: Tensor | float, high: Tensor | float, what: str) -> tuple[Tensor, 
     return lo, hi
 
 
-def _no_pass[R](
+def _no_pass(
     inputs: Tensor,
     generator: torch.Generator,
     params: Params,
@@ -691,7 +695,7 @@ class Grid:
     def __repr__(self) -> str:
         return f"grid(D={len(self.n)}, n={self.n})"
 
-    def pick[R](
+    def pick(
         self,
         params: Params,
         ctx: FitContext,
@@ -787,7 +791,7 @@ class Uniform:
     def __repr__(self) -> str:
         return f"uniform(D={self.low.numel()}, n_points={self.n_points})"
 
-    def pick[R](
+    def pick(
         self,
         params: Params,
         ctx: FitContext,

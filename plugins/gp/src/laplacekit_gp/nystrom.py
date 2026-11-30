@@ -9,10 +9,11 @@ covariance $\Phi (s c G + \lambda I)^{-1} \Phi^\top$ for $\Phi = J V$.
 import dataclasses
 import math
 from collections.abc import Mapping
-from typing import Generic, Literal, TypeVar, get_args
+from typing import Generic, Literal, get_args
 
 import torch
 from torch import Tensor
+from typing_extensions import TypeVar
 
 import laplacekit as lk
 from laplacekit.core import (

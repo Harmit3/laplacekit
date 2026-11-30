@@ -144,7 +144,7 @@ print(post)
 # description = "The docs' example plugin: the last n layers as a subset"
 # authors = [{ name = "Agustinus Kristiadi", email = "agustinus@kristia.de" }]
 # license = "MIT"
-# requires-python = ">=3.13"
+# requires-python = ">=3.11"
 # dependencies = ["laplacekit>=0.1a0,<0.2"]
 #
 # [project.entry-points."laplacekit.plugins"]

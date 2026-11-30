@@ -26,11 +26,12 @@ draws the same numbers however the statistics are merged later, and updates stay
 """
 
 from collections.abc import Callable, Iterable
-from typing import Any, Self, cast, overload
+from typing import Any, Generic, Self, cast, overload
 
 import torch
 import torch.distributed as dist
 from torch import Tensor
+from typing_extensions import TypeAliasType, TypeVar
 
 from laplacekit.core._functorch import is_transformed
 from laplacekit.core._functorch import transformed as _transformed
@@ -77,6 +78,14 @@ from laplacekit.core.types import (
     StructureError,
 )
 
+S = TypeVar("S", bound="Stat", infer_variance=True)
+R = TypeVar("R", infer_variance=True)
+Op = TypeVar("Op", bound="Operator[Any]", infer_variance=True)
+C = TypeVar("C", bound="Operator[Any]", infer_variance=True)
+Pr = TypeVar("Pr", bound="Prior", infer_variance=True)
+T = TypeVar("T", infer_variance=True)
+
+
 _FIT_SEED = 0x5EED
 """Folded into the fit's seed for `FitContext.seed`, apart from the per-batch draws."""
 
@@ -96,7 +105,7 @@ def _update_generator(seed: _Seed, pass_index: int, count: int, params: Params) 
 
 
 @pytree
-class FitStat[S: Stat]:
+class FitStat(Generic[S]):
     """The curvature statistic plus what objectives need from the same pass.
 
     It merges under `+` like its parts: the data-fit terms add, and a `None` term is the
@@ -135,13 +144,11 @@ class FitStat[S: Stat]:
         return type(self)(self.curvature + other.curvature, fit, self.count + other.count)
 
 
-def _init_stat[S: Stat](
-    curvature: Curvature[S, Any], params: Params, ctx: FitContext
-) -> FitStat[S]:
+def _init_stat(curvature: Curvature[S, Any], params: Params, ctx: FitContext) -> FitStat[S]:
     return FitStat(curvature.init(params, ctx), None, torch.zeros((), dtype=torch.int64))
 
 
-def _update_stat[S: Stat](
+def _update_stat(
     curvature: Curvature[S, Any],
     stat: FitStat[S],
     params: Params,
@@ -196,7 +203,9 @@ def _update_stat[S: Stat](
     return FitStat(new, fit, stat.count + int(batch.size))
 
 
-type _Fingerprint = tuple[int, tuple[int, ...], tuple[int, ...], torch.dtype]
+_Fingerprint = TypeAliasType(
+    "_Fingerprint", tuple[int, tuple[int, ...], tuple[int, ...], torch.dtype]
+)
 
 
 def _fingerprint(t: Tensor) -> _Fingerprint:
@@ -290,7 +299,7 @@ def _check(ctx: FitContext, curvature: Curvature[Any, Any] | Staged[Any], checke
 
 
 @pytree
-class Running[R]:
+class Running(Generic[R]):
     """One pass of a fit in progress.
 
     Pure: `finish` returns the next step. `start()` on a fit builds the first one.
@@ -403,7 +412,7 @@ class Running[R]:
 
 
 @pytree
-class Finished[R]:
+class Finished(Generic[R]):
     """A completed fit.
 
     Args:
@@ -422,7 +431,7 @@ class Finished[R]:
 
 
 @pytree
-class CurvatureFit[S: Stat, Op: Operator[Any]]:
+class CurvatureFit(Generic[S, Op]):
     """A model, likelihood, params and single-pass method bound for fitting.
 
     The fit steps are the plain fold, plus `start()` for uniform code. Build it with
@@ -454,9 +463,7 @@ class CurvatureFit[S: Stat, Op: Operator[Any]]:
 
         return _fit_context(self)
 
-    def posterior[C: Operator[Any], Pr: Prior](
-        self, curvature: C, /, prior: Pr, n_data: Tensor
-    ) -> LaplacePosterior[C, Pr]:
+    def posterior(self, curvature: C, /, prior: Pr, n_data: Tensor) -> LaplacePosterior[C, Pr]:
         """Build the posterior without repeating the model, likelihood, and layout.
 
         Args:
@@ -565,7 +572,7 @@ class CurvatureFit[S: Stat, Op: Operator[Any]]:
 
 
 @pytree
-class StagedCurvatureFit[R]:
+class StagedCurvatureFit(Generic[R]):
     """A model, likelihood, params and multi-pass method bound for fitting.
 
     Only `start()`: the number of passes is the method's business. Build it with
@@ -596,9 +603,7 @@ class StagedCurvatureFit[R]:
 
         return _fit_context(self)
 
-    def posterior[Op: Operator[Any], Pr: Prior](
-        self, curvature: Op, /, prior: Pr, n_data: Tensor
-    ) -> LaplacePosterior[Op, Pr]:
+    def posterior(self, curvature: Op, /, prior: Pr, n_data: Tensor) -> LaplacePosterior[Op, Pr]:
         """Build the posterior without repeating the model, likelihood, and layout.
 
         Args:
@@ -649,7 +654,7 @@ def _fit_context(fit: "CurvatureFit[Any, Any] | StagedCurvatureFit[Any]") -> Fit
     return FitContext(fit.model, unit(fit.likelihood), Layout.by_module(fit.params), caps, seed)
 
 
-def _posterior[Op: Operator[Any], Pr: Prior](
+def _posterior(
     fit: "CurvatureFit[Any, Any] | StagedCurvatureFit[Any]",
     curvature: Op,
     prior: Pr,
@@ -682,7 +687,7 @@ def _posterior[Op: Operator[Any], Pr: Prior](
 
 
 @overload
-def fit_curvature[S: Stat, Op: Operator[Any]](
+def fit_curvature(
     model: ModelFn,
     likelihood: Likelihood,
     params: Params,
@@ -695,7 +700,7 @@ def fit_curvature[S: Stat, Op: Operator[Any]](
 
 
 @overload
-def fit_curvature[R](
+def fit_curvature(
     model: ModelFn,
     likelihood: Likelihood,
     params: Params,
@@ -777,7 +782,7 @@ def fit_curvature(
 
 
 @overload
-def run[Op: Operator[Any]](
+def run(
     fit: CurvatureFit[Any, Op],
     data: Callable[[torch.Generator], Iterable[Batch]],
     /,
@@ -787,7 +792,7 @@ def run[Op: Operator[Any]](
 
 
 @overload
-def run[R](
+def run(
     fit: StagedCurvatureFit[R],
     data: Callable[[torch.Generator], Iterable[Batch]],
     /,
@@ -847,7 +852,7 @@ def run(
     return step
 
 
-def all_reduce[T](stat: T, /, group: Any = None) -> T:
+def all_reduce(stat: T, /, group: Any = None) -> T:
     """Combine a statistic across the ranks of `group`.
 
     Every rank gathers all statistics and folds them with `+` in rank order, so all ranks

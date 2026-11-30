@@ -28,6 +28,7 @@ import torch
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from torch import nn
 from torch.torch_version import TorchVersion
+from typing_extensions import TypeAliasType
 
 import laplacekit.core as core
 from laplacekit.core import Batch, ModelFn
@@ -35,7 +36,7 @@ from laplacekit.likelihoods import Gaussian
 
 __all__ = ["HealthCheck", "Plugin", "PluginInfo", "Plugins", "HealthReport", "health", "plugins"]
 
-type Status = Literal["ok", "warning", "error"]
+Status = TypeAliasType("Status", Literal["ok", "warning", "error"])
 
 _GROUP = "laplacekit.plugins"
 
@@ -378,7 +379,8 @@ def _provides(ep: metadata.EntryPoint, plugin: Plugin) -> tuple[tuple[str, str],
 def _info(ep: metadata.EntryPoint) -> PluginInfo:
     dist = ep.dist
     version = dist.version if dist is not None else ""
-    summary = (dist.metadata.get("Summary") or "") if dist is not None else ""
+    meta = dist.metadata if dist is not None else None
+    summary = (meta["Summary"] or "") if meta is not None and "Summary" in meta else ""
 
     try:
         plugin = _load(ep)

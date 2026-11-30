@@ -13,18 +13,22 @@ structure an operator can't hold raises `StructureError` naming both types.
 import math
 from abc import abstractmethod
 from collections.abc import Callable, Mapping
-from typing import Protocol, Self, cast, runtime_checkable
+from typing import Generic, Protocol, Self, cast, runtime_checkable
 
 import torch
 from torch import Tensor
+from typing_extensions import TypeVar
 
 from laplacekit.core._functorch import is_transformed
 from laplacekit.core._pytree import pytree, replace, static
 from laplacekit.core.types import StructureError
 
+V = TypeVar("V", infer_variance=True)
+Op = TypeVar("Op", bound="Operator[Tensor]", infer_variance=True)
+
 
 @runtime_checkable
-class Operator[V](Protocol):
+class Operator(Protocol[V]):
     """A precision operator on vectors `V`: products, solves, its diagonal and log-determinant.
 
     A vector's leading axes are a batch: `mv`, `solve` and `cov_sqrt_mv` take `[..., P]`
@@ -1136,7 +1140,7 @@ class LowRankPlusDiag:
 
 
 @pytree
-class BlockDiag[Op: Operator[Tensor]]:
+class BlockDiag(Generic[Op]):
     r"""One operator per block, keyed by block name (see `layout`).
 
     The precision is block diagonal, $P = \operatorname{blockdiag}(P_1, \dots, P_K)$.
@@ -1337,7 +1341,7 @@ class BlockDiag[Op: Operator[Tensor]]:
 
 
 @pytree
-class Joint[Op: Operator[Tensor]]:
+class Joint(Generic[Op]):
     """One operator across all blocks, on vectors keyed by block name.
 
     A vector's blocks are concatenated in `sizes` order (leading batch axes kept), passed
@@ -1553,7 +1557,7 @@ class Joint[Op: Operator[Tensor]]:
         return replace(self, op=self.op.add_same(cast(Op, other.op)))
 
 
-def with_eigen[V](op: Operator[V], /) -> Operator[V]:
+def with_eigen(op: Operator[V], /) -> Operator[V]:
     """`op` with each `Dense` in it carrying its eigendecomposition (`Dense.with_eigen`).
 
     Tuning the prior of the result costs one `eigh` per `Dense` instead of a Cholesky

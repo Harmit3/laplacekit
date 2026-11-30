@@ -7,6 +7,7 @@ from typing import Any, cast
 import torch
 from torch import nn
 from torch.distributions import Distribution
+from typing_extensions import TypeVar
 
 import laplacekit.core as core
 from laplacekit import curvature, priors, subsets
@@ -38,6 +39,11 @@ from laplacekit.core import (
 from laplacekit.data import Data, as_data
 from laplacekit.predictive import Linearized
 from laplacekit.tuning import MarginalLikelihood
+
+L = TypeVar("L", bound="Likelihood", infer_variance=True)
+T = TypeVar("T", infer_variance=True)
+P = TypeVar("P", bound="Posterior", infer_variance=True)
+
 
 __all__ = ["laplace", "predict"]
 
@@ -163,7 +169,7 @@ def _check_arguments(
         )
 
 
-def laplace[L: Likelihood](
+def laplace(
     model: nn.Module | ModelFn,
     data: Data | Iterable[Any],
     likelihood: L,
@@ -353,7 +359,7 @@ def laplace[L: Likelihood](
     return hyper_tuner(post)
 
 
-def _in_dtype[T](obj: T, leaves: Mapping[str, torch.Tensor], dtype: torch.dtype) -> T:
+def _in_dtype(obj: T, leaves: Mapping[str, torch.Tensor], dtype: torch.dtype) -> T:
     """`obj` with each floating leaf in `leaves` of lower precision cast up to `dtype`."""
 
     def narrower(t: torch.Tensor) -> bool:
@@ -370,7 +376,7 @@ def _in_dtype[T](obj: T, leaves: Mapping[str, torch.Tensor], dtype: torch.dtype)
     return core.replace_leaves(obj, old, tuple(t.to(dtype) for t in old))
 
 
-def _as_dtype[T](likelihood: T, dtype: torch.dtype) -> T:
+def _as_dtype(likelihood: T, dtype: torch.dtype) -> T:
     """`likelihood` with every floating tensor (a sigma, say) in the fit's `dtype`.
 
     A float sigma is stored in double precision, so it is exact in a float64 fit and
@@ -426,7 +432,7 @@ def _check_prior_fits(
         raise core.StructureError(f"before the data pass: {e}") from e
 
 
-def predict[P: Posterior](
+def predict(
     posterior: P,
     inputs: Inputs,
     method: Predictive[P] | None = None,

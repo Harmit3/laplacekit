@@ -1,18 +1,16 @@
 """A class that inherits a protocol must implement its required methods, or it can't be built."""
 
 import inspect
-import typing
 
 import pytest
 import torch
+from typing_extensions import is_protocol
 
 import laplacekit as lk
 import laplacekit.core as core
 
 PROTOCOLS = [
-    obj
-    for name in core.__all__
-    if inspect.isclass(obj := getattr(core, name)) and typing.is_protocol(obj)
+    obj for name in core.__all__ if inspect.isclass(obj := getattr(core, name)) and is_protocol(obj)
 ]
 ABSTRACT = [p for p in PROTOCOLS if p.__abstractmethods__]
 

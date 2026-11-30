@@ -14,11 +14,12 @@ import math
 from abc import abstractmethod
 from collections.abc import Mapping
 from functools import partial
-from typing import Any, Generic, Literal, Protocol, Self, TypeVar, cast, runtime_checkable
+from typing import Any, Generic, Literal, Protocol, Self, cast, runtime_checkable
 
 import torch
 from torch import Tensor
 from torch.func import jvp, vjp, vmap
+from typing_extensions import TypeAliasType, TypeVar
 
 from laplacekit.core._pytree import as_pytree, pytree, replace, static, tree_map
 from laplacekit.core._seed import _Seed
@@ -36,7 +37,10 @@ from laplacekit.core.types import (
     StructureError,
 )
 
-type Strategy = Literal["forward-mode", "reverse-mode"]
+Op = TypeVar("Op", bound="Operator[Any]", infer_variance=True)
+
+
+Strategy = TypeAliasType("Strategy", Literal["forward-mode", "reverse-mode"])
 
 
 def _home(generator: torch.Generator | None) -> torch.device:
@@ -417,7 +421,7 @@ class Prior(Protocol):
         ...
 
     @abstractmethod
-    def add_precision_to[Op: Operator[Any]](self, op: Op, /) -> Op:
+    def add_precision_to(self, op: Op, /) -> Op:
         r"""The operator plus the posterior's precision $\Lambda_0$.
 
         A Laplace update calls it on the scaled curvature to form the posterior precision
@@ -723,7 +727,7 @@ class FunctionPosterior(Protocol):
         ...
 
 
-type Posterior = WeightPosterior | FunctionPosterior
+Posterior = TypeAliasType("Posterior", WeightPosterior | FunctionPosterior)
 """What a predictive accepts: anything with a distribution over outputs."""
 
 
@@ -1220,7 +1224,7 @@ class LaplacePosterior(Generic[_Op, _Pr, _L_co]):  # noqa: UP046
 
         return self.mean
 
-    def add_precision_to[O: Operator[Any]](self, op: O, /) -> O:
+    def add_precision_to(self, op: Op, /) -> Op:
         r"""`op` plus $\Lambda$ by `op.add_same`, so `op` must have the curvature's type.
 
         Args:

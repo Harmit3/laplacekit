@@ -5,10 +5,12 @@ description = "Extensible, modern Laplace-approximation library for PyTorch, bui
 readme = "README.md"
 authors = [{ name = "Agustinus Kristiadi", email = "agustinus@kristia.de" }]
 license = "MIT"
-requires-python = ">=3.13"
+requires-python = ">=3.11"
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
 ]
@@ -16,6 +18,7 @@ dependencies = [
     "curvlinops-for-pytorch==3.0.1",
     "packaging>=24",
     "torch >= 2.15",
+    "typing-extensions>=4.12",
 ]
 
 [project.optional-dependencies]
@@ -114,11 +117,11 @@ laplacekit-example = { git = "https://github.com/laplacekit/laplacekit-plugin-ex
 include = ["src", "plugins/transformers/src", "plugins/diffusers/src", "plugins/subnet/src", "plugins/heteroscedastic/src", "plugins/reward/src", "plugins/gp/src", "plugins/marglik/src"] # tests/typing holds deliberate errors; test_typing_gate checks it
 
 [tool.ty.environment]
-python-version = "3.13"
+python-version = "3.11"
 
 [tool.ruff]
 line-length = 100
-target-version = "py313"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "TID251", "D"]

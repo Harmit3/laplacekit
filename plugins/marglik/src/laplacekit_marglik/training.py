@@ -10,10 +10,11 @@ import copy
 import dataclasses
 import math
 from collections.abc import Iterable
-from typing import Any, Generic, TypeVar, cast
+from typing import Any, Generic, cast
 
 import torch
 from torch import Tensor, nn
+from typing_extensions import TypeAliasType, TypeVar
 
 import laplacekit as lk
 import laplacekit.core as core
@@ -35,6 +36,9 @@ from laplacekit_marglik.hypers import (
     _prior_leaves,
     _with_sigma,
 )
+
+L = TypeVar("L", bound="Likelihood", infer_variance=True)
+
 
 __all__ = ["Trained", "train"]
 
@@ -77,7 +81,9 @@ class _Best:
     sigma: Tensor | None
 
 
-type _BuiltinPrior = lk.priors.Isotropic | lk.priors.Layerwise | lk.priors.Diagonal
+_BuiltinPrior = TypeAliasType(
+    "_BuiltinPrior", lk.priors.Isotropic | lk.priors.Layerwise | lk.priors.Diagonal
+)
 
 _STRUCTURES: dict[type, PriorStructure] = {
     lk.priors.Isotropic: "scalar",
@@ -180,7 +186,7 @@ def _check_sigma_init(likelihood: object, sigma_init: float | Tensor | None) -> 
         raise ValueError(f"train needs a positive finite sigma_init, got {sigma_init}")
 
 
-def train[L: Likelihood](
+def train(
     model: nn.Module,
     data: lk.data.Data | Iterable[Any],
     likelihood: L,

@@ -31,6 +31,7 @@ from typing import Any, Self, cast
 
 import torch
 from torch import Tensor
+from typing_extensions import TypeVar
 
 from laplacekit.core import (
     BlockDiag,
@@ -50,6 +51,9 @@ from laplacekit.core import (
     replace,
     static,
 )
+
+Op = TypeVar("Op", bound="Operator[Any]", infer_variance=True)
+
 
 __all__ = ["Diagonal", "Isotropic", "KronSum", "Layerwise", "LowRankSum"]
 
@@ -174,7 +178,7 @@ class Isotropic:
 
         return self.prior_precision
 
-    def add_precision_to[Op: Operator[Any]](self, op: Op, /) -> Op:
+    def add_precision_to(self, op: Op, /) -> Op:
         r"""`op` plus the precision, as `op.add_isotropic(prior_precision)`.
 
         Args:
@@ -294,7 +298,7 @@ class Diagonal:
 
         return self.prior_precision
 
-    def add_precision_to[Op: Operator[Any]](self, op: Op, /) -> Op:
+    def add_precision_to(self, op: Op, /) -> Op:
         r"""`op` plus $\operatorname{diag}(\lambda)$.
 
         A per-block operator gets $\lambda$ split by block through `op.add_per_block`; any
@@ -473,7 +477,7 @@ class Layerwise:
 
         return self.prior_precision
 
-    def add_precision_to[Op: Operator[Any]](self, op: Op, /) -> Op:
+    def add_precision_to(self, op: Op, /) -> Op:
         r"""`op` plus $\lambda_b I$ on each block $b$, through `op.add_per_block`.
 
         Args:
@@ -744,7 +748,7 @@ class KronSum:
 
         return self.mean
 
-    def add_precision_to[Op: Operator[Any]](self, op: Op, /) -> Op:
+    def add_precision_to(self, op: Op, /) -> Op:
         r"""The Kronecker sum of $S$ and `op`, plus the precision $\Lambda_0$ of `base`.
 
         Args:
@@ -914,7 +918,7 @@ class LowRankSum:
 
         return self.mean
 
-    def add_precision_to[Op: Operator[Any]](self, op: Op, /) -> Op:
+    def add_precision_to(self, op: Op, /) -> Op:
         r"""$\operatorname{trunc}_r(S + \text{op})$ plus the precision $\Lambda_0$ of `base`.
 
         Args:

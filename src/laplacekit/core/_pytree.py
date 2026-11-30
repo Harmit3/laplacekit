@@ -10,6 +10,11 @@ from collections.abc import Callable, Mapping
 from typing import Any, Protocol, cast, dataclass_transform, overload, runtime_checkable
 
 import torch.utils._pytree as _pt
+from typing_extensions import TypeVar
+
+T = TypeVar("T", infer_variance=True)
+C = TypeVar("C", bound="type", infer_variance=True)
+
 
 _STATIC = "laplacekit_static"
 
@@ -18,11 +23,11 @@ PYTREE_CLASSES: dict[str, type] = {}
 
 
 @overload
-def static[T](*, default: T, kw_only: bool = False) -> T: ...
+def static(*, default: T, kw_only: bool = False) -> T: ...
 
 
 @overload
-def static[T](*, default_factory: Callable[[], T], kw_only: bool = False) -> T: ...
+def static(*, default_factory: Callable[[], T], kw_only: bool = False) -> T: ...
 
 
 @overload
@@ -44,7 +49,7 @@ def static(**kwargs: Any) -> Any:
 
 
 @dataclass_transform(frozen_default=True, field_specifiers=(dataclasses.field, static))
-def pytree[C: type](cls: C) -> C:
+def pytree(cls: C) -> C:
     """Make `cls` a frozen dataclass registered as a torch pytree node.
 
     Args:
@@ -100,7 +105,7 @@ class _HasReplace(Protocol):
     def __replace__(self, /, **changes: Any) -> Any: ...
 
 
-def replace[T](obj: T, /, **changes: Any) -> T:
+def replace(obj: T, /, **changes: Any) -> T:
     """A copy of `obj` with some fields changed, as `copy.replace` in Python 3.13.
 
     An object with its own `__replace__` makes the copy itself. Before Python 3.13,

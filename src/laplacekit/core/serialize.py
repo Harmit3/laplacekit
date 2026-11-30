@@ -27,6 +27,7 @@ from typing import IO, Any, cast
 
 import torch
 from torch import Tensor, nn
+from typing_extensions import TypeVar
 
 from laplacekit.core._pytree import PYTREE_CLASSES
 from laplacekit.core.layout import Layout
@@ -36,6 +37,9 @@ from laplacekit.core.posteriors import LaplacePosterior, param_versions
 from laplacekit.core.subsets import Selection, select
 from laplacekit.core.types import StructureError
 
+T = TypeVar("T", infer_variance=True)
+
+
 FORMAT = "laplacekit/4"
 
 _MAX_DEPTH = 200
@@ -44,7 +48,7 @@ _MAX_DEPTH = 200
 _FUNCTIONS: dict[str, Callable[..., Any]] = {}
 
 
-def serializable[T](obj: T, /) -> T:
+def serializable(obj: T, /) -> T:
     """Let `lk.save` write `obj` by name, and `lk.load` find it again.
 
     `@pytree` classes are registered already. Use it for a module-level function stored

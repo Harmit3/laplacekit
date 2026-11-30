@@ -26,6 +26,7 @@ from typing import Any, cast
 import torch
 from torch import Tensor, nn
 from torch.distributions import Categorical, Distribution
+from typing_extensions import TypeVar
 
 import laplacekit.core as core
 from laplacekit.core import (
@@ -76,6 +77,10 @@ from laplacekit.core import (
     tree_map,
 )
 from laplacekit.core import check_likelihood as check_requirements
+
+P = TypeVar("P", infer_variance=True)
+B = TypeVar("B", infer_variance=True)
+
 
 __all__ = [
     "DENSE_MAX_PARAMS",
@@ -1209,7 +1214,7 @@ def check_subset(subset: Subset, model: nn.Module | ModelFn, caps: Capabilities)
 # --- objectives ---------------------------------------------------------------------------
 
 
-def check_objective[P](objective: Objective[P], posterior: P) -> None:
+def check_objective(objective: Objective[P], posterior: P) -> None:
     r"""Check a tuning objective against the core contracts.
 
     The objective is called on a copy of `posterior` whose leaves are detached and whose
@@ -1274,7 +1279,7 @@ def check_objective[P](objective: Objective[P], posterior: P) -> None:
 # --- predictives --------------------------------------------------------------------------
 
 
-def check_predictive[B](predictive: Predictive[B], posterior: B, inputs: Inputs) -> None:
+def check_predictive(predictive: Predictive[B], posterior: B, inputs: Inputs) -> None:
     """Check a predictive against the core contracts.
 
     - `requires` is a `Requirements`.

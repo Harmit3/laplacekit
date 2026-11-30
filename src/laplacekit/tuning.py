@@ -21,6 +21,7 @@ from typing import Any, Protocol, cast, runtime_checkable
 
 import torch
 from torch import Tensor
+from typing_extensions import TypeVar
 
 from laplacekit import core
 from laplacekit.core import (
@@ -35,6 +36,9 @@ from laplacekit.core import (
     replace,
     static,
 )
+
+P = TypeVar("P", infer_variance=True)
+
 
 __all__ = ["GridSearch", "HyperTuner", "MarginalLikelihood", "Minimize", "tune"]
 
@@ -55,7 +59,7 @@ def _neg_log_marglik(posterior: Any) -> Tensor:
     return -posterior.log_marglik()
 
 
-def _start_sigma[P](what: str, posterior: P, sigma_init: float | None) -> P:
+def _start_sigma(what: str, posterior: P, sigma_init: float | None) -> P:
     """The posterior with its learned sigma set to `sigma_init`, when given."""
 
     if sigma_init is None:
@@ -77,7 +81,7 @@ def _check_sigma_init(what: str, sigma_init: float | None) -> None:
         raise ValueError(f"{what} needs a positive finite sigma_init, got {sigma_init}")
 
 
-def _record[P](posterior: P, tuner: object) -> P:
+def _record(posterior: P, tuner: object) -> P:
     """The posterior with its printed `hyper_tuner` row set to `tuner`."""
 
     if not isinstance(posterior, core.LaplacePosterior):
@@ -92,7 +96,7 @@ def _record[P](posterior: P, tuner: object) -> P:
     return cast(P, replace(posterior, provenance=tuple(rows)))
 
 
-def _tuned[P](what: str, posterior: P, leaves: Mapping[str, Tensor]) -> dict[str, Tensor]:
+def _tuned(what: str, posterior: P, leaves: Mapping[str, Tensor]) -> dict[str, Tensor]:
     """Check the leaves (fit-time ones raise) and refuse an empty set."""
 
     if not leaves:
@@ -162,7 +166,7 @@ class Minimize:
                 f"and {type(likelihood).__name__} learns nothing; pass hyper_tuner=None"
             )
 
-    def __call__[P](self, posterior: P, /) -> P:
+    def __call__(self, posterior: P, /) -> P:
         """Tune the posterior's hyperparameters.
 
         Args:
@@ -231,7 +235,7 @@ class MarginalLikelihood:
 
         core.check_tunable(prior)
 
-    def __call__[P](self, posterior: P, /) -> P:
+    def __call__(self, posterior: P, /) -> P:
         """Tune the posterior's hyperparameters.
 
         Args:
@@ -318,7 +322,7 @@ class GridSearch:
 
         core.check_tunable(prior)
 
-    def __call__[P](self, posterior: P, /) -> P:
+    def __call__(self, posterior: P, /) -> P:
         """Tune the posterior's prior precision.
 
         Args:
@@ -348,7 +352,7 @@ class GridSearch:
         return _record(core.fill_leaves(posterior, leaves, best[1]), self)
 
 
-def tune[P](posterior: P, hyper_tuner: HyperTuner = MarginalLikelihood()) -> P:  # noqa: B008
+def tune(posterior: P, hyper_tuner: HyperTuner = MarginalLikelihood()) -> P:  # noqa: B008
     """Tune a fitted posterior's hyperparameters, without refitting.
 
     ```python

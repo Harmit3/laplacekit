@@ -14,13 +14,17 @@ from typing import Any, Protocol, cast, runtime_checkable
 
 import torch
 from torch import Tensor
+from typing_extensions import TypeAliasType, TypeVar
 
 from laplacekit.core._pytree import tree_leaves, tree_leaves_with_path, tree_map
 from laplacekit.core.likelihoods import Likelihood, LikelihoodTree, unit
 from laplacekit.core.posteriors import Prior, TunablePrior
 from laplacekit.core.types import Batch, StructureError
 
-type Objective[P] = Callable[[P], Tensor]
+P = TypeVar("P", infer_variance=True)
+
+
+Objective = TypeAliasType("Objective", Callable[[P], Tensor], type_params=(P,))
 """A loss over a posterior, lower is better, such as `lk.objectives.predictive_nll(data)`."""
 
 
@@ -87,7 +91,7 @@ class HyperTuner(Protocol):
         ...
 
     @abstractmethod
-    def __call__[P](self, posterior: P, /) -> P:
+    def __call__(self, posterior: P, /) -> P:
         """Tune the posterior's hyperparameters.
 
         Args:
@@ -252,7 +256,7 @@ def check_fit_time(
     walk(posterior.likelihood, "likelihood")
 
 
-def detach_leaves[P](tree: P) -> P:
+def detach_leaves(tree: P) -> P:
     """Detach every tensor leaf of a pytree.
 
     Args:
@@ -275,7 +279,7 @@ def _cast_like(new: Tensor, like: Tensor) -> Tensor:
     return new.detach().to(dtype=like.dtype, device=like.device, copy=True)
 
 
-def replace_leaves[P](tree: P, old: tuple[Tensor, ...], new: tuple[Tensor, ...]) -> P:
+def replace_leaves(tree: P, old: tuple[Tensor, ...], new: tuple[Tensor, ...]) -> P:
     """Swap leaves of a pytree by identity.
 
     Args:
@@ -297,7 +301,7 @@ def replace_leaves[P](tree: P, old: tuple[Tensor, ...], new: tuple[Tensor, ...])
     return cast(P, tree_map(swap, tree))
 
 
-def minimize_on_logs[P](
+def minimize_on_logs(
     posterior: P,
     objective: Objective[P],
     leaves: Mapping[str, Tensor],
@@ -380,7 +384,7 @@ def minimize_on_logs[P](
     return replace_leaves(posterior, old, tuned)
 
 
-def fill_leaves[P](posterior: P, leaves: Mapping[str, Tensor], value: Tensor | float, /) -> P:
+def fill_leaves(posterior: P, leaves: Mapping[str, Tensor], value: Tensor | float, /) -> P:
     """Set every entry of each leaf to `value`, keeping its dtype, device and shape.
 
     Args:

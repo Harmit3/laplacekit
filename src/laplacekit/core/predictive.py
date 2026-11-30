@@ -17,14 +17,17 @@ from typing import Literal, Protocol, runtime_checkable
 import torch
 from torch import Tensor
 from torch.distributions import Distribution
+from typing_extensions import TypeVar
 
 from laplacekit.core.likelihoods import Likelihood
 from laplacekit.core.posteriors import OutputGaussian
 from laplacekit.core.types import Inputs, Requirements
 
+B = TypeVar("B", infer_variance=True)
+
 
 @runtime_checkable
-class Predictive[B](Protocol):
+class Predictive(Protocol[B]):
     """Turns a posterior `B` and inputs into a distribution over targets."""
 
     @property

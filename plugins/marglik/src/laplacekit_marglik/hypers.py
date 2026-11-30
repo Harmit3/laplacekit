@@ -13,6 +13,7 @@ from typing import Any, Literal, cast
 
 import torch
 from torch import Tensor
+from typing_extensions import TypeAliasType, TypeVar
 
 import laplacekit as lk
 from laplacekit.core import (
@@ -23,10 +24,13 @@ from laplacekit.core import (
     TunablePrior,
 )
 
+L = TypeVar("L", bound="Likelihood", infer_variance=True)
+
+
 __all__: list[str] = []
 
 
-type PriorStructure = Literal["scalar", "layerwise", "diagonal"]
+PriorStructure = TypeAliasType("PriorStructure", Literal["scalar", "layerwise", "diagonal"])
 """How the weights share the prior precision in `train`.
 
 `"scalar"` gives one precision for all weights (`lk.priors.Isotropic`), `"layerwise"` one
@@ -119,7 +123,7 @@ def _penalty(hypers: _Hypers, prec: tuple[Tensor, ...], params: Params) -> Tenso
     return 0.5 * torch.stack(terms).sum()
 
 
-def _with_sigma[L: Likelihood](lik: L, sigma: Tensor | None) -> L:
+def _with_sigma(lik: L, sigma: Tensor | None) -> L:
     """`lik` with `sigma` replaced. Only an `lk.Gaussian` is ever given a σ."""
 
     return lik if sigma is None else lk.replace(lik, sigma=sigma)

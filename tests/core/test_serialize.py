@@ -2,6 +2,7 @@
 
 import dataclasses
 import io
+import sys
 
 import pytest
 import torch
@@ -423,7 +424,15 @@ def _blob(obj) -> dict:
 
 def _file(blob: dict) -> io.BytesIO:
     f = io.BytesIO()
-    torch.save(blob, f)
+    limit = sys.getrecursionlimit()
+    # Python 3.11 counts the pickler's C frames against the limit, so deep specs need more.
+    sys.setrecursionlimit(max(limit, 10_000))
+
+    try:
+        torch.save(blob, f)
+    finally:
+        sys.setrecursionlimit(limit)
+
     f.seek(0)
 
     return f
@@ -545,7 +554,8 @@ def _deep(n: int) -> dict:
             "spec": {"class": "laplacekit.likelihoods:Gaussian", "fields": {"sigma": 1, "x": 2}},
             "tensors": {},
         },
-        {"format": "laplacekit/4", "spec": _deep(500), "tensors": {}},
+        # Deeper than `load` reads (200), yet shallow enough for Python 3.11 to `str` it.
+        {"format": "laplacekit/4", "spec": _deep(300), "tensors": {}},
     ],
     ids=lambda b: str(b.get("spec"))[:40],
 )
