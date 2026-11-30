@@ -60,11 +60,13 @@ jobs:
 
   # Trusted publishing, one job per project, each in its own environment `pypi-<project>`: PyPI
   # registers a pending publisher (for a project not yet on PyPI) only once per repository,
-  # workflow and environment. No token.
+  # workflow and environment. No token. A failed job leaves the others running, so re-running
+  # the failed jobs finishes a release, such as one whose new projects lacked a publisher.
   publish:
     if: github.event_name == 'release'
     needs: build
     strategy:
+      fail-fast: false
       matrix:
         package: ${{ fromJSON(needs.build.outputs.packages) }}
     runs-on: ubuntu-latest
