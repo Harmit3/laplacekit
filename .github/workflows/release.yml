@@ -10,9 +10,19 @@ jobs:
   # laplacekit and the plugins in plugins/ release together, as one wheel and one sdist each.
   build:
     runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ steps.packages.outputs.packages }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+      # The project names, as a JSON list for the publish matrix.
+      - id: packages
+        run: |
+          packages=$(python3 -c '
+          import json, sys, tomllib
+          print(json.dumps([tomllib.load(open(f, "rb"))["project"]["name"] for f in sys.argv[1:]]))
+          ' pyproject.toml plugins/*/pyproject.toml)
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
       # Tags look like `0.1a1`, with no `v`: every package's version must equal the tag.
       - if: github.event_name == 'release'
         env:
@@ -48,13 +58,17 @@ jobs:
           name: dist
           path: dist
 
-  # Trusted publishing: PyPI trusts this workflow in the `pypi` environment, for each of the
-  # eight projects. No token.
+  # Trusted publishing, one job per project, each in its own environment `pypi-<project>`: PyPI
+  # registers a pending publisher (for a project not yet on PyPI) only once per repository,
+  # workflow and environment. No token.
   publish:
     if: github.event_name == 'release'
     needs: build
+    strategy:
+      matrix:
+        package: ${{ fromJSON(needs.build.outputs.packages) }}
     runs-on: ubuntu-latest
-    environment: pypi
+    environment: pypi-${{ matrix.package }}
     permissions:
       id-token: write
     steps:
@@ -62,4 +76,15 @@ jobs:
         with:
           name: dist
           path: dist
+      # The project's wheel and sdist, named with `_` for `-`: `laplacekit-*` is the core
+      # alone, as the plugins' files start with `laplacekit_`.
+      - env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          mkdir upload
+          mv dist/"${PACKAGE//-/_}"-* upload/
+          ls upload
+          test "$(ls upload | wc -l)" = 2
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: upload/
