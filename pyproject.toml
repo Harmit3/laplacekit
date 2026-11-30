@@ -111,7 +111,7 @@ laplacekit-reward = { workspace = true }
 laplacekit-gp = { workspace = true }
 laplacekit-marglik = { workspace = true }
 # The docs' example plugin lives in its own repository, a template for new plugins.
-laplacekit-example = { git = "https://github.com/laplacekit/laplacekit-plugin-example", branch = "build/python-311" }
+laplacekit-example = { git = "https://github.com/laplacekit/laplacekit-plugin-example" }
 
 [tool.ty.src]
 include = ["src", "plugins/transformers/src", "plugins/diffusers/src", "plugins/subnet/src", "plugins/heteroscedastic/src", "plugins/reward/src", "plugins/gp/src", "plugins/marglik/src"] # tests/typing holds deliberate errors; test_typing_gate checks it

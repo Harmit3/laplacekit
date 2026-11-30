@@ -2004,7 +2004,7 @@ docs = [
     { name = "ipykernel", specifier = ">=6" },
     { name = "jupyter-cache", specifier = ">=1" },
     { name = "laplacekit-diffusers", editable = "plugins/diffusers" },
-    { name = "laplacekit-example", git = "https://github.com/laplacekit/laplacekit-plugin-example?branch=build%2Fpython-311" },
+    { name = "laplacekit-example", git = "https://github.com/laplacekit/laplacekit-plugin-example" },
     { name = "laplacekit-gp", editable = "plugins/gp" },
     { name = "laplacekit-heteroscedastic", editable = "plugins/heteroscedastic" },
     { name = "laplacekit-marglik", editable = "plugins/marglik" },
@@ -2040,7 +2040,7 @@ requires-dist = [
 [[package]]
 name = "laplacekit-example"
 version = "0.1a0"
-source = { git = "https://github.com/laplacekit/laplacekit-plugin-example?branch=build%2Fpython-311#fc13e205c2ae7806a6466b91c9274163e78def76" }
+source = { git = "https://github.com/laplacekit/laplacekit-plugin-example#fad9f9dec295085b7a497588757f5ffbd2395712" }
 dependencies = [
     { name = "laplacekit" },
 ]
