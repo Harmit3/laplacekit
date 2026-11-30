@@ -1,5 +1,3 @@
-import copy
-
 import curvlinops
 import pytest
 import torch
@@ -28,7 +26,7 @@ def make(kind: str, bias: bool = True, dtype: torch.dtype = torch.float64):
     lik = (
         lk.Categorical()
         if kind == "cat"
-        else copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=dtype)))
+        else lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=dtype)))
     )
     x = torch.randn(N_BATCHES * BATCH, 3, dtype=dtype)
     y = (
@@ -200,7 +198,7 @@ def test_unsupported_likelihood_refused_at_init():
 def test_unhooked_block_refused_at_init():
     _, ctx, params, _, _ = make("cat")
     caps = ctx.caps
-    caps = copy.replace(caps, hooked_types={k: v for k, v in caps.hooked_types.items() if k != "2"})
+    caps = lk.replace(caps, hooked_types={k: v for k, v in caps.hooked_types.items() if k != "2"})
     bad = FitContext(ctx.model, ctx.likelihood, ctx.layout, caps)
 
     with pytest.raises(lk.CapabilityError, match=r"hooks.*: 2$"):
@@ -642,7 +640,7 @@ def test_kfac_per_output_sigma_matches_explicit_kron(fisher):
     model = nn.Sequential(
         nn.Linear(d_in, hidden, bias=False), nn.Tanh(), nn.Linear(hidden, 2, bias=False)
     ).double()
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(sigma))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(sigma))
     x = torch.randn(n, d_in, dtype=torch.float64)
     y = torch.randn(n, 2, dtype=torch.float64)
     params = {k: v.detach() for k, v in model.named_parameters()}

@@ -42,12 +42,10 @@ The [Priors](prior.py) guide keeps its precisions in one mapping field and retur
 ## Changing a field
 
 A frozen dataclass can't be assigned to.
-To change a field, we make a new object with `copy.replace`:
+To change a field, we make a new object with `lk.replace`, which works like `copy.replace` from Python 3.13 on:
 
 ```python
-import copy
-
-sharp = copy.replace(post, prior=lk.priors.Isotropic(1e8))
+sharp = lk.replace(post, prior=lk.priors.Isotropic(1e8))
 ```
 
 `post` is unchanged, and `sharp` shares every other field with it, so this is cheap.

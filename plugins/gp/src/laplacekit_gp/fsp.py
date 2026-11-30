@@ -6,13 +6,13 @@
 supported on the directions that the context points constrain.
 """
 
-import copy
 import math
 from collections.abc import Callable, Iterable, Mapping
-from typing import Any, Generic, Self, TypeVar, cast
+from typing import Any, Generic, Self, cast
 
 import torch
 from torch import Tensor, nn
+from typing_extensions import TypeVar
 
 import laplacekit as lk
 from laplacekit.core import (
@@ -49,6 +49,10 @@ from laplacekit_gp._lanczos import lanczos, pinv_root
 from laplacekit_gp._versions import check_versions
 from laplacekit_gp.kernels import Kernel
 from laplacekit_gp.points import Drawn, Picked, Points, point_count
+
+Op = TypeVar("Op", bound="Operator[Any]", infer_variance=True)
+L = TypeVar("L", bound="Likelihood", infer_variance=True)
+
 
 __all__ = [
     "MAX_CONTEXT_JACOBIAN_ENTRIES",
@@ -375,7 +379,7 @@ class RangePrecision:
             A `RangePrecision` with the same $V$ and $s d$.
         """
 
-        return copy.replace(self, evals=s * self.evals)
+        return lk.replace(self, evals=s * self.evals)
 
     def add_isotropic(self, precision: Tensor, /) -> Self:
         """Not available, because FSP-Laplace's posterior has no full-rank precision.
@@ -709,7 +713,7 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
 
         return self.mean
 
-    def add_precision_to[Op: Operator[Any]](self, op: Op, /) -> Op:
+    def add_precision_to(self, op: Op, /) -> Op:
         """Not available, because the posterior cannot be the prior of a Laplace update.
 
         Args:
@@ -855,7 +859,7 @@ class _FSP:
         return chain(ProjectedGram(basis, self.strategy), then=done)
 
 
-def fsp_laplace[L: Likelihood](
+def fsp_laplace(
     model: nn.Module | ModelFn,
     data: lk.data.Data | Iterable[Any],
     likelihood: L,
@@ -1000,4 +1004,4 @@ def fsp_laplace[L: Likelihood](
     result = tree_map(own, step.result)
 
     # The fit's posterior is typed with any likelihood; with `likelihood` swapped in, it is L.
-    return cast(FSPPosterior[L], copy.replace(result, likelihood=likelihood))
+    return lk.replace(result, likelihood=likelihood)

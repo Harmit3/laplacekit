@@ -25,13 +25,13 @@ prior is exact, but the width grows with every fit. `LowRankSum` has neither `co
 parameters into blocks by module prefix (`Layout.by_module`).
 """
 
-import copy
 import math
 from collections.abc import Iterable, Mapping
 from typing import Any, Self, cast
 
 import torch
 from torch import Tensor
+from typing_extensions import TypeVar
 
 from laplacekit.core import (
     BlockDiag,
@@ -48,8 +48,12 @@ from laplacekit.core import (
     check_location,
     curvature_scale,
     pytree,
+    replace,
     static,
 )
+
+Op = TypeVar("Op", bound="Operator[Any]", infer_variance=True)
+
 
 __all__ = ["Diagonal", "Isotropic", "KronSum", "Layerwise", "LowRankSum"]
 
@@ -174,7 +178,7 @@ class Isotropic:
 
         return self.prior_precision
 
-    def add_precision_to[Op: Operator[Any]](self, op: Op, /) -> Op:
+    def add_precision_to(self, op: Op, /) -> Op:
         r"""`op` plus the precision, as `op.add_isotropic(prior_precision)`.
 
         Args:
@@ -243,7 +247,7 @@ class Diagonal:
 
         size = sum(x.numel() for x in params.values())
 
-        return copy.replace(self, prior_precision=self.prior_precision.expand(size).clone())
+        return replace(self, prior_precision=self.prior_precision.expand(size).clone())
 
     def _vector(self, size: int) -> Tensor:
         lam = self.prior_precision
@@ -294,7 +298,7 @@ class Diagonal:
 
         return self.prior_precision
 
-    def add_precision_to[Op: Operator[Any]](self, op: Op, /) -> Op:
+    def add_precision_to(self, op: Op, /) -> Op:
         r"""`op` plus $\operatorname{diag}(\lambda)$.
 
         A per-block operator gets $\lambda$ split by block through `op.add_per_block`; any
@@ -411,7 +415,7 @@ class Layerwise:
 
         blocks = Layout.by_module(params).blocks
 
-        return copy.replace(self, prior_precision={b: lam.clone() for b in blocks})
+        return replace(self, prior_precision={b: lam.clone() for b in blocks})
 
     def _per_block(self, blocks: Iterable[str]) -> Mapping[str, Tensor]:
         lam = self.prior_precision
@@ -473,7 +477,7 @@ class Layerwise:
 
         return self.prior_precision
 
-    def add_precision_to[Op: Operator[Any]](self, op: Op, /) -> Op:
+    def add_precision_to(self, op: Op, /) -> Op:
         r"""`op` plus $\lambda_b I$ on each block $b$, through `op.add_per_block`.
 
         Args:
@@ -744,7 +748,7 @@ class KronSum:
 
         return self.mean
 
-    def add_precision_to[Op: Operator[Any]](self, op: Op, /) -> Op:
+    def add_precision_to(self, op: Op, /) -> Op:
         r"""The Kronecker sum of $S$ and `op`, plus the precision $\Lambda_0$ of `base`.
 
         Args:
@@ -779,7 +783,7 @@ def _low_rank(op: object, what: str, hint: str = "") -> Joint[LowRankPlusDiag]:
 
 
 def _truncated(op: Joint[LowRankPlusDiag], rank: int) -> Joint[LowRankPlusDiag]:
-    return copy.replace(op, op=op.op.truncated(rank))
+    return replace(op, op=op.op.truncated(rank))
 
 
 @pytree
@@ -914,7 +918,7 @@ class LowRankSum:
 
         return self.mean
 
-    def add_precision_to[Op: Operator[Any]](self, op: Op, /) -> Op:
+    def add_precision_to(self, op: Op, /) -> Op:
         r"""$\operatorname{trunc}_r(S + \text{op})$ plus the precision $\Lambda_0$ of `base`.
 
         Args:

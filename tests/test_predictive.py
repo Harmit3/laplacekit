@@ -1,4 +1,3 @@
-import copy
 import dataclasses
 import math
 import re
@@ -247,7 +246,7 @@ def test_sampling_class_dim_nonnegative() -> None:
 
 
 def test_gaussian_predictive_adds_noise() -> None:
-    p, x = post(copy.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64))))
+    p, x = post(lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64))))
     out = core.predict_outputs(p, x)
     d = Linearized()(p, x)
 
@@ -259,7 +258,7 @@ def test_gaussian_predictive_adds_noise() -> None:
 
 
 def test_sampling_gaussian_moments() -> None:
-    p, x = post(copy.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64))))
+    p, x = post(lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64))))
     ref = Linearized()(p, x)
 
     for pred in (WeightSamples(n_samples=20000), Linearized(link=MC(n_samples=20000))):
@@ -800,7 +799,7 @@ def _image_post(lik) -> tuple[LaplacePosterior, Tensor]:
 
 def test_linearized_exact_link_factor_equals_per_input() -> None:
     p, x = _image_post(
-        copy.replace(Gaussian(event_dims=3), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64)))
+        lk.replace(Gaussian(event_dims=3), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64)))
     )
 
     assert isinstance(
@@ -817,7 +816,7 @@ def test_linearized_exact_link_factor_equals_per_input() -> None:
 
 def test_linearized_mc_factor_matches_per_input() -> None:
     p, x = _image_post(
-        copy.replace(Gaussian(event_dims=3), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64)))
+        lk.replace(Gaussian(event_dims=3), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64)))
     )
     link = MC(n_samples=4000)
     a = Linearized(link=link, strategy="forward-mode", n_samples="exact")(p, x)
@@ -1000,7 +999,7 @@ def test_no_link_names_both_protocols() -> None:
 
 def test_builtin_links_unchanged() -> None:
     cat, x = post(Categorical())
-    gauss, _ = post(copy.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64))))
+    gauss, _ = post(lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64))))
 
     assert repr(Linearized().resolve(cat).link) == "Probit()"
     assert repr(Linearized().resolve(gauss).link) == "Exact()"
@@ -1315,17 +1314,17 @@ def test_exact_link_adds_per_output_noise() -> None:
     sigma = torch.tensor([0.2, 0.9], dtype=F64)
     var = torch.diagonal(cov, dim1=-2, dim2=-1)
 
-    d = lk.predictive.Exact()(copy.replace(Gaussian(), sigma=torch.as_tensor(sigma)), out)
+    d = lk.predictive.Exact()(lk.replace(Gaussian(), sigma=torch.as_tensor(sigma)), out)
 
     torch.testing.assert_close(d.mean, mu)
     torch.testing.assert_close(d.variance, var + torch.tensor([0.04, 0.81], dtype=F64))
 
     f = torch.randn(64, N, 2, generator=g, dtype=F64)
-    avg = _average(copy.replace(Gaussian(), sigma=torch.as_tensor(sigma)), f)
+    avg = _average(lk.replace(Gaussian(), sigma=torch.as_tensor(sigma)), f)
 
     torch.testing.assert_close(avg.variance, f.var(0) + torch.tensor([0.04, 0.81], dtype=F64))
 
-    wrong = copy.replace(Gaussian(), sigma=torch.as_tensor(torch.ones(3, dtype=F64)))
+    wrong = lk.replace(Gaussian(), sigma=torch.as_tensor(torch.ones(3, dtype=F64)))
     message = r"Gaussian sigma of shape torch.Size\(\[3\]\) doesn't fit"
 
     with pytest.raises(core.StructureError, match=message):

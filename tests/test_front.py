@@ -320,7 +320,7 @@ def test_vector_prior_tunes_a_float32_model(kind):
     # Some entries are weakly identified, so compare the float64 marglik at both optima.
     prec = p32.prior.prior_precision
     cast = {k: v.double() for k, v in prec.items()} if isinstance(prec, dict) else prec.double()
-    at32 = copy.replace(p64, prior=copy.replace(p64.prior, prior_precision=cast))
+    at32 = lk.replace(p64, prior=lk.replace(p64.prior, prior_precision=cast))
 
     assert float(at32.log_marglik()) == pytest.approx(float(p64.log_marglik()), abs=1e-3)
 
@@ -1270,7 +1270,7 @@ def test_prior_check_sees_the_unit_likelihood():
     lk.laplace(
         model,
         loader(x, y),
-        likelihood=copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5))),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5))),
         hessian_approx=approx,
         hyper_tuner=None,
     )
@@ -1665,7 +1665,7 @@ def test_tune_same_optimum():
 
     model, x, y = _regression(torch.float64)
     data = loader(x, y, k=4)
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0, dtype=torch.float64)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0, dtype=torch.float64)))
 
     post = lk.laplace(
         model, data, likelihood=lik, hessian_approx=lk.DenseGGN(joint=True), subset=lk.subsets.all

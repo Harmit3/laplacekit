@@ -293,7 +293,7 @@ plt.show()
 # The posterior needs `model`, `likelihood`, `requires` and `at(inputs)`, which returns an `lk.core.OutputGaussian` with one $[E, E]$ block per input (`lk.core.PerInputCov`).
 # `lk.predict` and `lk.predict_outputs` then take it like a weight-space posterior.
 # It must also be a dataclass with a `likelihood` field.
-# For an `lk.Gaussian` with one $\sigma$, the passes see unit noise, and `fs.laplace` swaps the real likelihood in with `copy.replace` at the end.
+# For an `lk.Gaussian` with one $\sigma$, the passes see unit noise, and `fs.laplace` swaps the real likelihood in with `lk.replace` at the end.
 # `at` reads $\sigma$ through `curvature_scale` on every call, so a new $\sigma$ needs no refit.
 #
 # `laplacekit.function_space` has four helpers for such methods.

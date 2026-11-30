@@ -17,6 +17,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 from torch.distributions import Distribution, Normal
 from torch.func import vmap
+from typing_extensions import TypeAliasType
 
 from laplacekit.core import (
     MAX_DENSE_EVENT,
@@ -32,7 +33,7 @@ from laplacekit_heteroscedastic._outputs import _check_targets, _halves, _mixtur
 __all__ = ["NaturalGaussian", "NaturalHead"]
 
 
-type Link = Literal["exp", "softplus"]
+Link = TypeAliasType("Link", Literal["exp", "softplus"])
 
 
 class NaturalHead(nn.Module):

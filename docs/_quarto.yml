@@ -240,6 +240,7 @@ quartodoc:
         - sample_outputs
         - save
         - load
+        - replace
     - subtitle: Likelihoods
       contents:
         - Categorical

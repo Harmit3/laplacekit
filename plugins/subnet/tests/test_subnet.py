@@ -3,8 +3,6 @@
 The index parity with laplace-torch is in `tests/parity/test_parity.py`.
 """
 
-import copy
-
 import pytest
 import torch
 from torch import nn
@@ -51,7 +49,7 @@ def _diag(model: nn.Module, params) -> lk.LaplacePosterior:
     return lk.laplace(
         model,
         [(torch.zeros(4, 1, dtype=DT), torch.zeros(4, 1, dtype=DT))],
-        likelihood=copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=DT))),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=DT))),
         subset=params,
         hessian_approx=lk.DiagGGN(),
         hyper_tuner=None,

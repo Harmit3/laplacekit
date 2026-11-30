@@ -3,14 +3,13 @@
 import importlib
 import inspect
 import re
-import typing
 from pathlib import Path
 from types import ModuleType
-from typing import TypeAliasType
 
 import griffe
 import pytest
 import yaml
+from typing_extensions import TypeAliasType, get_protocol_members, is_protocol
 
 import laplacekit as lk
 import laplacekit.core as core
@@ -232,7 +231,7 @@ def _protocols() -> dict[str, type]:
         for name in names:
             obj = getattr(module, name)
 
-            if inspect.isclass(obj) and typing.is_protocol(obj):
+            if inspect.isclass(obj) and is_protocol(obj):
                 found.setdefault(f"{obj.__module__}.{obj.__qualname__}", obj)
 
     return found
@@ -274,7 +273,7 @@ def test_every_protocol_has_its_own_entry(path):
     """Core protocols get their own entry. A plugin's sit on its module page, unless dunder."""
 
     proto = _protocols()[path]
-    dunder = any(name.startswith("_") for name in typing.get_protocol_members(proto))
+    dunder = any(name.startswith("_") for name in get_protocol_members(proto))
 
     if path.startswith("laplacekit.") or dunder:
         assert _own_entry(proto) is not None, path
@@ -286,7 +285,7 @@ def test_protocol_entries_render_every_member(path):
 
     proto = _protocols()[path]
     entry = _own_entry(proto)
-    wanted = typing.get_protocol_members(proto)
+    wanted = get_protocol_members(proto)
 
     if entry is None:
         return  # a plugin protocol on its module page, see test_every_protocol_has_its_own_entry

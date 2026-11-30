@@ -10,10 +10,11 @@ import copy
 import dataclasses
 import math
 from collections.abc import Iterable
-from typing import Any, Generic, TypeVar, cast
+from typing import Any, Generic, cast
 
 import torch
 from torch import Tensor, nn
+from typing_extensions import TypeAliasType, TypeVar
 
 import laplacekit as lk
 import laplacekit.core as core
@@ -35,6 +36,9 @@ from laplacekit_marglik.hypers import (
     _prior_leaves,
     _with_sigma,
 )
+
+L = TypeVar("L", bound="Likelihood", infer_variance=True)
+
 
 __all__ = ["Trained", "train"]
 
@@ -77,7 +81,9 @@ class _Best:
     sigma: Tensor | None
 
 
-type _BuiltinPrior = lk.priors.Isotropic | lk.priors.Layerwise | lk.priors.Diagonal
+_BuiltinPrior = TypeAliasType(
+    "_BuiltinPrior", lk.priors.Isotropic | lk.priors.Layerwise | lk.priors.Diagonal
+)
 
 _STRUCTURES: dict[type, PriorStructure] = {
     lk.priors.Isotropic: "scalar",
@@ -180,7 +186,7 @@ def _check_sigma_init(likelihood: object, sigma_init: float | Tensor | None) -> 
         raise ValueError(f"train needs a positive finite sigma_init, got {sigma_init}")
 
 
-def train[L: Likelihood](
+def train(
     model: nn.Module,
     data: lk.data.Data | Iterable[Any],
     likelihood: L,
@@ -322,7 +328,7 @@ def train[L: Likelihood](
     if gauss is not None and gauss.learned:
         init = 1.0 if sigma_init is None else sigma_init
         start = torch.as_tensor(init, dtype=dtype, device=gauss.sigma.device)
-        gauss = copy.replace(gauss, sigma=start)
+        gauss = lk.replace(gauss, sigma=start)
         likelihood = cast(L, gauss)
 
     sigma0 = None if gauss is None else gauss.sigma
@@ -407,7 +413,7 @@ def train[L: Likelihood](
         raise ValueError("train needs data with targets, but the first batch has none")
 
     dry = fit(lk.data.from_loader([first], n_data=n_data), init_prior, None)
-    dry = copy.replace(dry, curvature=core.with_eigen(dry.curvature))
+    dry = lk.replace(dry, curvature=core.with_eigen(dry.curvature))
 
     with torch.no_grad():
         neg_log_marglik(dry)
@@ -433,7 +439,7 @@ def train[L: Likelihood](
             continue
 
         post = fit(src, fit_values(hypers.prior), sigma_fit())
-        post = copy.replace(post, curvature=core.with_eigen(post.curvature))
+        post = lk.replace(post, curvature=core.with_eigen(post.curvature))
 
         with torch.enable_grad():
             for _ in range(n_hypersteps):
@@ -471,7 +477,7 @@ def train[L: Likelihood](
         post = fit(src, best.prior_precision, best.sigma)
         note = f"marglik, best epoch {best.epoch} of {epochs}"
 
-    post = copy.replace(post, provenance=(*post.provenance, ("training", note)))
+    post = lk.replace(post, provenance=(*post.provenance, ("training", note)))
 
     return Trained(
         posterior=post,

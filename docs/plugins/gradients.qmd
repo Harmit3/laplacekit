@@ -31,7 +31,7 @@ stat = fit.update(fit.init(), batch)
 post = fit.posterior(fit.finalize(stat), prior=prior, n_data=stat.count)
 
 log_lik = lk.core.log_prob(lik, fn(params, batch.inputs), batch.targets).sum()
-post = copy.replace(post, data_fit=(stat.data_fit,))
+post = lk.replace(post, data_fit=(stat.data_fit,))
 loss = lk.objectives.neg_log_marglik(post) + stat.data_fit - log_lik
 grads = torch.autograd.grad(loss, list(params.values()))
 ```

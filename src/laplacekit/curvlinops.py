@@ -20,6 +20,7 @@ from typing import Any, Literal, Self, cast
 import torch
 from curvlinops import KFACLinearOperator
 from torch import Tensor, nn
+from typing_extensions import TypeAliasType
 
 from laplacekit.core import (
     Batch,
@@ -42,7 +43,7 @@ from laplacekit.likelihoods import Bernoulli, Categorical, Gaussian
 
 __all__ = ["KFAC", "KronStat"]
 
-type Fisher = Literal["exact", "mc", "empirical"]
+Fisher = TypeAliasType("Fisher", Literal["exact", "mc", "empirical"])
 r"""Which output Hessian $H_n$ a GGN method uses. `"exact"`: the likelihood's closed form
 (`HasOutputHessian`); a likelihood without one raises `CapabilityError`. `"mc"`: the
 Monte Carlo Fisher, from targets drawn from the model (`mc_samples` draws). `"empirical"`:

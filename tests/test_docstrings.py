@@ -9,6 +9,7 @@ from types import ModuleType
 
 import griffe
 import pytest
+from typing_extensions import is_protocol
 
 import laplacekit
 import laplacekit.core
@@ -149,7 +150,7 @@ def _exempt(item: Item) -> bool:
 
     obj = item.obj
 
-    return inspect.isclass(obj) and (typing.is_protocol(obj) or issubclass(obj, BaseException))
+    return inspect.isclass(obj) and (is_protocol(obj) or issubclass(obj, BaseException))
 
 
 def _is_classmethod(item: Item) -> bool:

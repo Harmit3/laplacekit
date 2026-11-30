@@ -4,7 +4,6 @@ The references take Jacobians from `torch.func.jacrev`, the output Hessians by h
 the Nyström basis from `torch.linalg.eigh` of the kernel of the picked Jacobian rows.
 """
 
-import copy
 import math
 
 import laplacekit_gp.nystrom as nystrom
@@ -138,7 +137,7 @@ def test_full_rank_nystrom_equals_dense_ggn():
     g = torch.Generator().manual_seed(1)
     x = torch.linspace(-3.0, 3.0, 40, dtype=DT).reshape(-1, 1)
     y = x.sin() + 0.1 * torch.randn(40, 1, generator=g, dtype=DT)
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=DT)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=DT)))
 
     # ELLA's rule: every one of the N E = 40 directions is above the tolerance.
     j = jacobian(model, x).reshape(40, -1)
@@ -294,7 +293,7 @@ def test_late_prior_and_sigma():
     yv = torch.stack([xv[:, 0].sin(), xv[:, 1].cos()], 1)
     data = Passes(loader(x, y))
     approx = lk.gp.ELLA(lk.gp.from_data(15), 8)
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0, dtype=DT)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0, dtype=DT)))
 
     gp = fit(model, data, lik, approx, prior=isotropic(1.0))
     iters, pulled = data.iters, data.pulled
@@ -309,7 +308,7 @@ def test_late_prior_and_sigma():
     fresh = fit(
         model,
         loader(x, y),
-        copy.replace(lk.Gaussian(), sigma=torch.as_tensor(tuned.likelihood.sigma.detach())),
+        lk.replace(lk.Gaussian(), sigma=torch.as_tensor(tuned.likelihood.sigma.detach())),
         approx,
         prior=lk.priors.Isotropic(tuned.prior.prior_precision.detach()),
     )
@@ -330,7 +329,7 @@ def test_rank_above_usable_raises_before_gram_pass():
     x, _ = blobs(24)
     y = torch.zeros(24, 1, dtype=DT)
     data = Passes(loader(x, y))
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0, dtype=DT)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0, dtype=DT)))
 
     with pytest.raises(ValueError, match=r"rank=4.*usable rank is 3") as err:
         fit(model, data, lik, lk.gp.ELLA(lk.gp.from_data(6), 4))
@@ -392,7 +391,7 @@ def test_kmeans_duplicates_are_refused():
     x = torch.zeros(20, 2, dtype=DT)
     x[5] = 1.0
     y = torch.zeros(20, 1, dtype=DT)
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0, dtype=DT)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0, dtype=DT)))
 
     with pytest.raises(ValueError, match="usable rank is [12]"):
         fit(model, loader(x, y, k=2), lik, lk.gp.ELLA(lk.gp.kmeans(3), 3))
@@ -639,7 +638,7 @@ def test_default_via_is_forward_mode_when_the_probe_found_it(rank):
     # Both modes give the same GP.
     torch.testing.assert_close(
         forward.at(x_test()).cov.per_input(),
-        copy.replace(forward, strategy="reverse-mode").at(x_test()).cov.per_input(),
+        lk.replace(forward, strategy="reverse-mode").at(x_test()).cov.per_input(),
     )
 
 
@@ -701,7 +700,7 @@ def test_staleness_guard():
     ):
         gp.at(x_test())
 
-    tuned = copy.replace(gp, prior=isotropic(5.0))
+    tuned = lk.replace(gp, prior=isotropic(5.0))
 
     with pytest.raises(RuntimeError, match="fixed parameter"):
         lk.predict_outputs(tuned, x_test())
@@ -714,7 +713,7 @@ def test_posterior_needs_a_one_element_curvature_scale():
     gp = fit(
         model,
         loader(x, y),
-        copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0, dtype=DT))),
+        lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0, dtype=DT))),
         lk.gp.ELLA(lk.gp.from_data(4), 3),
     )
 
@@ -723,7 +722,7 @@ def test_posterior_needs_a_one_element_curvature_scale():
         def curvature_scale(self):
             return torch.ones(2, dtype=DT)
 
-    bad = copy.replace(gp, likelihood=TwoScales(torch.tensor(1.0, dtype=DT), learned=True))
+    bad = lk.replace(gp, likelihood=TwoScales(torch.tensor(1.0, dtype=DT), learned=True))
 
     with pytest.raises(StructureError, match="one-element curvature_scale"):
         bad.at(x_test())

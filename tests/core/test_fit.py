@@ -1,4 +1,3 @@
-import copy
 from typing import Any, cast
 
 import pytest
@@ -34,6 +33,7 @@ from laplacekit.core import (
     log_prob,
     per_block,
     probe,
+    replace,
     tree_leaves,
 )
 from laplacekit.core import run as core_run
@@ -486,7 +486,7 @@ def _mlp_fit(lik_kind: str) -> tuple[torch.nn.Module, Any, list[Batch], list[Bat
     lik: Any = (
         Categorical()
         if lik_kind == "cat"
-        else copy.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5)))
+        else replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5)))
     )
     x = torch.randn(12, 3)
     y = torch.randint(0, 3, (12,)) if lik_kind == "cat" else torch.randn(12, out)

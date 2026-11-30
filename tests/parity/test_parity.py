@@ -10,7 +10,6 @@ drops the weight-bias cross terms. So bias-free layers match exactly, and with b
 laplace-torch's precision is ours with those cross terms set to zero.
 """
 
-import copy
 import dataclasses
 import json
 from pathlib import Path
@@ -83,7 +82,7 @@ def _posterior(model, lik, batch, subset, approx, prec):
 def _fit(subset, approx, ref, bias: bool = True):
     model = _regression(bias)
     x, y, x_test = _tensor(REF["X"]), _tensor(REF["Y"]), _tensor(REF["X_test"])
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.3)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.3)))
     prec = ref.get("prior_prec", 1.0)
     post, log_marglik = _posterior(model, lik, lk.Batch(x, y), subset, approx, prec)
     out = lk.predict_outputs(post, x_test)
@@ -145,7 +144,7 @@ def _continual_kfac(splits: list[int]) -> lk.LaplacePosterior:
         post = lk.laplace(
             model,
             [lk.Batch(x[lo:hi], y[lo:hi])],
-            likelihood=copy.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.3))),
+            likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.3))),
             hessian_approx=lk.KFAC(),
             subset=lk.subsets.all,
             prior=prior,
@@ -224,7 +223,7 @@ def _diag_all() -> lk.LaplacePosterior:
     return lk.laplace(
         _regression(),
         [(x, y)],
-        likelihood=copy.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.3))),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.3))),
         subset=lk.subsets.all,
         hessian_approx=lk.DiagGGN(),
         prior=lk.priors.Isotropic(_tensor(1.0)),
@@ -316,7 +315,7 @@ def _dense(op, layout) -> torch.Tensor:
 def test_all_kfac_with_biases_is_ours_without_weight_bias_terms():
     model = _regression()
     x, y = _tensor(REF["X"]), _tensor(REF["Y"])
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.3)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.3)))
     post, _ = _posterior(model, lik, lk.Batch(x, y), lk.subsets.all, lk.KFAC(), 1.0)
     ours = _dense(post.precision(), post.layout)
 
@@ -436,7 +435,7 @@ def test_joint_tune_matches_laplace_torch(subset, approx, key, bias):
     post = lk.laplace(
         _regression(bias),
         [lk.Batch(x, y)],
-        likelihood=copy.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.3))),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.3))),
         hessian_approx=approx,
         subset=subset,
     )

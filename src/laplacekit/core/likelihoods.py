@@ -16,6 +16,7 @@ import torch
 from torch import Tensor
 from torch.distributions import Distribution
 from torch.func import grad, hessian, vmap
+from typing_extensions import TypeAliasType
 
 from laplacekit.core._pytree import pytree, static, tree_leaves
 from laplacekit.core._seed import _Seed
@@ -349,7 +350,7 @@ def log_lik(lik: Likelihood, data_fit: Tensor, /) -> Tensor:
     return lik.log_lik(data_fit) if isinstance(lik, LateLikelihood) else data_fit
 
 
-type LikelihoodTree = Likelihood | Mapping[str, LikelihoodTree]
+LikelihoodTree = TypeAliasType("LikelihoodTree", Likelihood | Mapping[str, "LikelihoodTree"])
 """A model returning a dict of outputs gets a dict of likelihoods."""
 
 

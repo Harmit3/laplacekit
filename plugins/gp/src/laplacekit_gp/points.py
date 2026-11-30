@@ -5,7 +5,6 @@
 row. `grid` and `uniform` place points in a box and need no data.
 """
 
-import copy
 import math
 from abc import abstractmethod
 from collections.abc import Callable, Sequence
@@ -13,6 +12,7 @@ from typing import Any, Protocol, Self, cast, runtime_checkable
 
 import torch
 from torch import Tensor
+from typing_extensions import TypeVar
 
 from laplacekit.core import (
     Batch,
@@ -25,12 +25,16 @@ from laplacekit.core import (
     StructureError,
     chain,
     pytree,
+    replace,
     spawn_generator,
     static,
     tree_leaves,
     tree_map,
 )
 from laplacekit.function_space import is_shared
+
+R = TypeVar("R", infer_variance=True)
+
 
 __all__ = [
     "MAX_KMEANS_ENTRIES",
@@ -72,7 +76,7 @@ class Points(Protocol):
     """Where a method evaluates its kernel."""
 
     @abstractmethod
-    def pick[R](
+    def pick(
         self,
         params: Params,
         ctx: FitContext,
@@ -207,12 +211,12 @@ class _Ranked:
         if self.keep is None:
             _check_budget(sum(_entries(r.inputs) for r in blocks))
 
-            return copy.replace(self, blocks=blocks, seen=seen)
+            return replace(self, blocks=blocks, seen=seen)
 
         if not blocks:
-            return copy.replace(self, seen=seen)
+            return replace(self, seen=seen)
 
-        return copy.replace(self, blocks=(_merge(blocks, self.keep),), seen=seen)
+        return replace(self, blocks=(_merge(blocks, self.keep),), seen=seen)
 
     def rows(self, what: str, /) -> _Rows:
         """All kept rows in one block, sorted by priority. Raises `ValueError` when it is empty."""
@@ -281,7 +285,7 @@ class Fixed:
 
         return f"fixed(m={_size(self.inputs)}, coords={coords})"
 
-    def pick[R](
+    def pick(
         self,
         params: Params,
         ctx: FitContext,
@@ -412,7 +416,7 @@ class FromData:
     def __repr__(self) -> str:
         return f"from_data({self.n_points})"
 
-    def pick[R](
+    def pick(
         self,
         params: Params,
         ctx: FitContext,
@@ -569,7 +573,7 @@ class KMeans:
     def __repr__(self) -> str:
         return f"kmeans({self.n_points}, n_iters={self.n_iters})"
 
-    def pick[R](
+    def pick(
         self,
         params: Params,
         ctx: FitContext,
@@ -658,7 +662,7 @@ def _box(low: Tensor | float, high: Tensor | float, what: str) -> tuple[Tensor, 
     return lo, hi
 
 
-def _no_pass[R](
+def _no_pass(
     inputs: Tensor,
     generator: torch.Generator,
     params: Params,
@@ -691,7 +695,7 @@ class Grid:
     def __repr__(self) -> str:
         return f"grid(D={len(self.n)}, n={self.n})"
 
-    def pick[R](
+    def pick(
         self,
         params: Params,
         ctx: FitContext,
@@ -787,7 +791,7 @@ class Uniform:
     def __repr__(self) -> str:
         return f"uniform(D={self.low.numel()}, n_points={self.n_points})"
 
-    def pick[R](
+    def pick(
         self,
         params: Params,
         ctx: FitContext,

@@ -33,18 +33,18 @@ Conventions:
   and in every merge order.
 """
 
-import copy
 import dataclasses
 import fnmatch
 import itertools
 from abc import abstractmethod
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Any, Generic, Protocol, Self, TypeVar, cast, overload, runtime_checkable
+from typing import Any, Generic, Protocol, Self, cast, overload, runtime_checkable
 
 import torch
 from torch import Tensor
+from typing_extensions import TypeAliasType, TypeVar
 
-from laplacekit.core._pytree import pytree, static
+from laplacekit.core._pytree import pytree, replace, static
 from laplacekit.core._seed import _Seed
 from laplacekit.core.layout import Layout
 from laplacekit.core.likelihoods import Likelihood
@@ -59,6 +59,12 @@ from laplacekit.core.types import (
     Requirements,
     StructureError,
 )
+
+S = TypeVar("S", bound="Stat", infer_variance=True)
+R = TypeVar("R", infer_variance=True)
+M = TypeVar("M", infer_variance=True)
+Op = TypeVar("Op", bound="Operator[Any]", infer_variance=True)
+K = TypeVar("K", bound="BlockRule", infer_variance=True)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -131,7 +137,7 @@ class Stat(Protocol):
 
 
 @runtime_checkable
-class Curvature[S: Stat, R](Protocol):
+class Curvature(Protocol[S, R]):
     r"""One pass over the data, a fold of batches into a statistic `S`.
 
     `R` is an Operator for an ordinary curvature, or an intermediate result (an
@@ -245,7 +251,7 @@ class Done(Generic[_R_co]):  # noqa: UP046
     result: _R_co
 
 
-def chain[M, R](curvature: Curvature[Any, M], /, then: Callable[[M], Pass[R] | Done[R]]) -> Pass[R]:
+def chain(curvature: Curvature[Any, M], /, then: Callable[[M], Pass[R] | Done[R]]) -> Pass[R]:
     """A type-safe pass.
 
     Args:
@@ -289,7 +295,7 @@ class Staged(Protocol[_R_co]):  # explicit variance: inference fails through Pas
         ...
 
 
-type HessianApprox[Op: Operator[Any]] = Curvature[Any, Op] | Staged[Op]
+HessianApprox = TypeAliasType("HessianApprox", Curvature[Any, Op] | Staged[Op], type_params=(Op,))
 """What `lk.laplace(hessian_approx=...)` takes."""
 
 
@@ -388,10 +394,10 @@ class SumStat:
 
 # --- a method per block -------------------------------------------------------------
 
-type BlockRule = str | tuple[str, ...]
+BlockRule = TypeAliasType("BlockRule", str | tuple[str, ...])
 """A `per_block` rule: a glob over block names, or a tuple of exact block names."""
 
-type _Members = tuple[tuple[BlockRule, tuple[str, ...], int], ...]
+_Members = TypeAliasType("_Members", tuple[tuple[BlockRule, tuple[str, ...], int], ...])
 """Per member: its rule, the blocks it covers (in layout order), and the rule's position,
 which seeds the member's own update generator."""
 
@@ -477,14 +483,14 @@ def _restrict(
     rest = {n: p for n, p in params.items() if n not in names}
 
     if not rest:
-        return own, copy.replace(ctx, layout=layout)
+        return own, replace(ctx, layout=layout)
 
     model = ctx.model
 
     def forward(q: Params, x: Inputs) -> Outputs:
         return model({**rest, **q}, x)
 
-    return own, copy.replace(ctx, model=ModelFn(forward, model.module), layout=layout)
+    return own, replace(ctx, model=ModelFn(forward, model.module), layout=layout)
 
 
 def _merge_requirements(reqs: Sequence[Requirements]) -> Requirements:
@@ -908,7 +914,7 @@ def _joint_pass(
     return chain(joint, then=then)
 
 
-def _finish[R](result: R) -> Done[R]:
+def _finish(result: R) -> Done[R]:
     return Done(result)
 
 
@@ -993,18 +999,14 @@ class _TemplatedStagedPerBlock(StagedPerBlock):
 
 
 @overload
-def per_block[K: BlockRule](rules: Mapping[K, Curvature[Any, Any]], /) -> PerBlockCurvature: ...
+def per_block(rules: Mapping[K, Curvature[Any, Any]], /) -> PerBlockCurvature: ...
 
 
 @overload
-def per_block[K: BlockRule](
-    rules: Mapping[K, HessianApprox[Any]], /
-) -> PerBlockCurvature | StagedPerBlock: ...
+def per_block(rules: Mapping[K, HessianApprox[Any]], /) -> PerBlockCurvature | StagedPerBlock: ...
 
 
-def per_block[K: BlockRule](
-    rules: Mapping[K, HessianApprox[Any]], /
-) -> PerBlockCurvature | StagedPerBlock:
+def per_block(rules: Mapping[K, HessianApprox[Any]], /) -> PerBlockCurvature | StagedPerBlock:
     """A method per block; the first rule matching a block wins.
 
     Every block must match a rule and every rule some block, else `init` / `plan` raises

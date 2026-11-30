@@ -40,7 +40,6 @@
 # This is why changing them, e.g., when tuning $\lambda$, never touches the data again.
 
 # %%
-import copy
 
 import matplotlib.pyplot as plt
 import torch
@@ -216,7 +215,7 @@ print("max |probability difference|:", f"{float(gap):.1g}")
 # Since only $\lambda$ changes, tuning never refits.
 
 # %%
-post = copy.replace(post, data_fit=(stat.data_fit,))
+post = lk.replace(post, data_fit=(stat.data_fit,))
 tuned = lk.tune(post, lk.MarginalLikelihood())
 default = lk.laplace(model, batches, likelihood=lik)
 
@@ -244,7 +243,7 @@ print(
 
 with torch.no_grad():
     curve = [
-        float(objective(copy.replace(post, prior=lk.priors.Isotropic(v))))
+        float(objective(lk.replace(post, prior=lk.priors.Isotropic(v))))
         for v in values
     ]
 

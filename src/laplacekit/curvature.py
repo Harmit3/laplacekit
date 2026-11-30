@@ -17,15 +17,15 @@ $$\bar{C} = \frac{1}{W} \sum_n w_n C_n, \qquad W = \sum_n w_n.$$
 Weights must be non-negative; `update` raises `ValueError` otherwise.
 """
 
-import copy
 import math
 from collections.abc import Callable, Mapping, Sequence
 from functools import lru_cache, partial
-from typing import Any, Literal, Self, cast
+from typing import Any, Generic, Literal, Self, cast
 
 import torch
 from torch import Tensor
 from torch.func import grad, jacrev, jvp, vjp, vmap
+from typing_extensions import TypeAliasType, TypeVar
 
 from laplacekit import core
 from laplacekit.core import (
@@ -50,11 +50,15 @@ from laplacekit.core import (
     observed_output_hessian,
     output_hessian,
     pytree,
+    replace,
     sample,
     static,
     tree_map,
 )
 from laplacekit.curvlinops import KFAC, Fisher
+
+D = TypeVar("D", infer_variance=True)
+
 
 __all__ = [
     "DENSE_MAX_PARAMS",
@@ -69,7 +73,7 @@ __all__ = [
 
 DENSE_MAX_PARAMS = 4096
 
-type _OutputHessianKind = Literal["exact", "mc", "observed"]
+_OutputHessianKind = TypeAliasType("_OutputHessianKind", Literal["exact", "mc", "observed"])
 r"""`"exact"`: the likelihood's closed form. `"mc"`: the MC Fisher with `mc_samples` draws
 from the batch's generator. `"observed"`: the Hessian of $-\log p(y \mid f)$ at the batch's targets,
 which can be indefinite (a heteroscedastic Gaussian), so the curvature can be too."""
@@ -251,19 +255,17 @@ class _JointStat:
                 f"{list(other.sizes)}"
             )
 
-        return copy.replace(
+        return replace(
             self,
             sum={k: v + other.sum[k] for k, v in self.sum.items()},
             weight=self.weight + other.weight,
         )
 
     def scaled(self, s: Tensor, /) -> Self:
-        return copy.replace(
-            self, sum={k: s * v for k, v in self.sum.items()}, weight=s * self.weight
-        )
+        return replace(self, sum={k: s * v for k, v in self.sum.items()}, weight=s * self.weight)
 
 
-type _DenseStat = SumStat | _JointStat
+_DenseStat = TypeAliasType("_DenseStat", SumStat | _JointStat)
 """A dense method's statistic: per block, or one joint sum."""
 
 
@@ -563,7 +565,7 @@ class _DenseJacobian:
             for k, j in _joined(flat, stat).items()
         }
 
-        return copy.replace(stat, sum=sums, weight=stat.weight + w.sum())
+        return replace(stat, sum=sums, weight=stat.weight + w.sum())
 
     def finalize(self, stat: _DenseStat, /) -> BlockDiag[core.Dense] | Joint[core.Dense]:
         r"""$\bar{C}$ as `Dense` operators per block, or one `Joint` with `joint=True`.
@@ -918,7 +920,7 @@ class _DenseEmpirical:
             for k, gk in _joined(g, stat).items()
         }
 
-        return copy.replace(stat, sum=sums, weight=stat.weight + w.sum())
+        return replace(stat, sum=sums, weight=stat.weight + w.sum())
 
     def finalize(self, stat: _DenseStat, /) -> BlockDiag[core.Dense] | Joint[core.Dense]:
         r"""$\bar{C}$ as `Dense` operators per block, or one `Joint` with `joint=True`.
@@ -950,7 +952,7 @@ class _DenseEmpirical:
         return _dense_template(params, ctx, self.joint)
 
 
-class _Delegating[O]:
+class _Delegating(Generic[D]):
     """Forwards a curvature method's steps to the implementation its options pick."""
 
     def _impl(self) -> Any:
@@ -999,7 +1001,7 @@ class _Delegating[O]:
 
         return self._impl().update(stat, params, batch, generator, ctx)
 
-    def finalize(self, stat: Any, /) -> O:
+    def finalize(self, stat: Any, /) -> D:
         r"""$\bar{C}$, the per-example average.
 
         Args:
@@ -1220,7 +1222,7 @@ class DenseHessian:
             h = cast(Tensor, jacrev(jacrev(nll))(v))
             sums[k] = sums[k] + h.to(w.dtype)
 
-        return copy.replace(stat, sum=sums, weight=stat.weight + w.sum())
+        return replace(stat, sum=sums, weight=stat.weight + w.sum())
 
     def finalize(self, stat: _DenseStat, /) -> BlockDiag[core.Dense] | Joint[core.Dense]:
         r"""$\bar{C}$ as `Dense` operators per block, or one `Joint` with `joint=True`.
@@ -1454,7 +1456,7 @@ class LowRankGGN:
 
         sums = {_JOINT: stat.sum[_JOINT] + torch.stack(cols, dim=1)}
 
-        return copy.replace(stat, sum=sums, weight=stat.weight + w.sum())
+        return replace(stat, sum=sums, weight=stat.weight + w.sum())
 
     def finalize(self, stat: _JointStat, /) -> Joint[core.LowRankPlusDiag]:
         r"""The top `rank` eigenpairs of $\bar{C}$, in a `Joint[LowRankPlusDiag]`.

@@ -4,7 +4,6 @@ References are dense: on the last layer of a single-output regression net, the G
 Φᵀ Φ / sigma² with Φ = [features, 1], exactly, for Diag (its diagonal), DenseGGN and KFAC.
 """
 
-import copy
 import dataclasses
 import math
 import re
@@ -56,7 +55,7 @@ def _loader(x, y):
 
 
 def _fit(model, x, y, sigma, approx, hyper_tuner=None):
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(sigma, dtype=F64)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(sigma, dtype=F64)))
 
     return lk.laplace(
         model,
@@ -107,7 +106,7 @@ def test_sigma_tunes_without_refit(approx):
     # By hand: the same posterior with another sigma.
     moved = dataclasses.replace(
         post,
-        likelihood=copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.7, dtype=F64))),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.7, dtype=F64))),
     )
     refit = _fit(model, x, y, 0.7, approx)
     var, out_var, marglik = _reference(model, x, y, x_test, 0.7)
@@ -147,7 +146,7 @@ def test_diag_is_the_diagonal_of_the_scaled_ggn():
     post = _fit(model, x, y, 0.3, lk.DiagGGN())
     moved = dataclasses.replace(
         post,
-        likelihood=copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.7, dtype=F64))),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.7, dtype=F64))),
     )
 
     with torch.no_grad():
@@ -160,7 +159,7 @@ def test_diag_is_the_diagonal_of_the_scaled_ggn():
 
 def test_default_tune_moves_sigma_and_the_prior():
     model, x, y = _model()
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64)))
     post = lk.laplace(model, _loader(x, y), likelihood=lik, subset=lk.subsets.last_layer)
     sigma = post.likelihood.sigma
 
@@ -174,7 +173,7 @@ def test_default_tune_moves_sigma_and_the_prior():
     at = dataclasses.replace(
         post,
         prior=lk.priors.Isotropic(logs[0].exp()),
-        likelihood=copy.replace(lk.Gaussian(), sigma=torch.as_tensor(logs[1].exp())),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(logs[1].exp())),
     )
     grads = torch.autograd.grad(at.log_marglik(), logs)
 
@@ -191,7 +190,7 @@ def test_default_tune_in_float32_matches_float64():
         x = torch.randn(200_000, 4, generator=g, dtype=dtype)
         y = 1.1 * torch.randn(200_000, 1, generator=g, dtype=dtype)
         loader = [(x[i : i + 50_000], y[i : i + 50_000]) for i in range(0, 200_000, 50_000)]
-        lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0, dtype=dtype)))
+        lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0, dtype=dtype)))
 
         return lk.laplace(model, loader, likelihood=lik, subset=lk.subsets.last_layer)
 
@@ -225,7 +224,7 @@ def test_gaussian_fit_stat_and_log_lik():
     y = torch.randn(5, 3, 2, generator=g, dtype=F64)
     w = torch.rand(5, generator=g, dtype=F64)
     sigma = torch.tensor(0.4, dtype=F64)
-    lik = copy.replace(lk.Gaussian(event_dims=1), sigma=torch.as_tensor(sigma))
+    lik = lk.replace(lk.Gaussian(event_dims=1), sigma=torch.as_tensor(sigma))
     per = Normal(f, sigma).log_prob(y).reshape(5, -1).sum(1)
 
     assert isinstance(lik, LateLikelihood)
@@ -277,7 +276,7 @@ def _fit_two(model, x, y, sigma, approx, hyper_tuner=None, **kw):
     return lk.laplace(
         model,
         _loader(x, y),
-        likelihood=copy.replace(lk.Gaussian(), sigma=torch.as_tensor(sigma)),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(sigma)),
         hessian_approx=approx,
         subset=lk.subsets.last_layer,
         prior=lk.priors.Isotropic(torch.tensor(PREC, dtype=F64)),
@@ -322,7 +321,7 @@ def test_vector_sigma_equals_scalar_when_equal(approx):
 
 def test_vector_sigma_is_fixed_at_fit_time():
     sigma = torch.tensor([0.1, 0.5], dtype=F64)
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(sigma))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(sigma))
     f = torch.zeros(3, 2, dtype=F64)
 
     assert lik.unit() is lik
@@ -336,7 +335,7 @@ def test_vector_sigma_fit_stat_and_log_lik():
     y = torch.randn(5, 3, 2, generator=g, dtype=F64)
     w = torch.rand(5, generator=g, dtype=F64)
     sigma = torch.tensor([0.4, 1.3], dtype=F64)
-    lik = copy.replace(lk.Gaussian(event_dims=2), sigma=torch.as_tensor(sigma))
+    lik = lk.replace(lk.Gaussian(event_dims=2), sigma=torch.as_tensor(sigma))
     per = Normal(f, sigma).log_prob(y).reshape(5, -1).sum(1)
     stat = lik.fit_stat(f, y, w)
 
@@ -383,7 +382,7 @@ def test_vector_sigma_ef():
     ids=["wrong-size", "extra-dim"],
 )
 def test_vector_sigma_shape_mismatch_names_both(sigma, event):
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(sigma.to(F64)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(sigma.to(F64)))
     f = torch.zeros(4, *event, dtype=F64)
     want = (
         rf"Gaussian sigma of shape {re.escape(str(sigma.shape))} doesn't fit outputs with "
@@ -429,7 +428,7 @@ def test_front_door_refuses_a_mismatched_sigma_before_data(approx, targets):
     model, x, y = _two_outputs()
     batches = [(x[:20], y[:20]), (x[20:], y[20:])] if targets else [Batch(x[:20]), Batch(x[20:])]
     ld = _Counting(batches)
-    bad = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.ones(3, dtype=F64)))
+    bad = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.ones(3, dtype=F64)))
 
     with pytest.raises(StructureError, match=SHAPE_MESSAGE):
         lk.laplace(model, ld, likelihood=bad, hessian_approx=approx, hyper_tuner=None)
@@ -437,7 +436,7 @@ def test_front_door_refuses_a_mismatched_sigma_before_data(approx, targets):
     assert ld.pulled == 1
     assert _hooks(model) == 0
 
-    good = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor([0.1, 0.5], dtype=F64)))
+    good = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor([0.1, 0.5], dtype=F64)))
     lk.laplace(model, _loader(x, y), likelihood=good, hessian_approx=approx, hyper_tuner=None)
 
 
@@ -447,7 +446,7 @@ def test_fs_laplace_refuses_a_mismatched_sigma_before_data(targets):
     ld = _Counting(
         [(x[:20], y[:20]), (x[20:], y[20:])] if targets else [Batch(x[:20]), Batch(x[20:])]
     )
-    bad = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.ones(3, dtype=F64)))
+    bad = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.ones(3, dtype=F64)))
 
     with pytest.raises(StructureError, match=SHAPE_MESSAGE):
         lk.function_space.laplace(
@@ -466,7 +465,7 @@ def test_probe_lets_a_structure_error_through():
     with pytest.raises(StructureError, match=SHAPE_MESSAGE):
         lk.core.probe(
             fn,
-            copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.ones(3, dtype=F64))),
+            lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.ones(3, dtype=F64))),
             Batch(x, y),
         )
 
@@ -479,13 +478,13 @@ def test_by_hand_probe_refuses_a_mismatched_sigma_before_the_fit(targets):
     fn = lk.core.ModelFn.from_module(model)
     params = {k: v.detach() for k, v in model.named_parameters() if k.startswith("2.")}
     first = Batch(x[:20], y[:20]) if targets else Batch(x[:20])
-    bad = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.ones(3, dtype=F64)))
+    bad = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.ones(3, dtype=F64)))
 
     for chosen in (params, {}):
         with pytest.raises(StructureError, match=SHAPE_MESSAGE):
             lk.core.probe(fn, bad, first, params=chosen)
 
-    good = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor([0.1, 0.5], dtype=F64)))
+    good = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor([0.1, 0.5], dtype=F64)))
     caps = lk.core.probe(fn, good, first, params=params)
     step = lk.core.fit_curvature(fn, good, params, lk.DiagGGN(), capabilities=caps).start()
 
@@ -505,7 +504,7 @@ def test_a_per_output_sigma_costs_no_extra_forward(targets, fit):
 
     def count(sigma):
         calls.clear()
-        lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(sigma))
+        lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(sigma))
 
         if fit == "laplace":
             lk.laplace(
@@ -562,8 +561,8 @@ def test_log_lik_refuses_a_statistic_of_the_other_mode():
     """Swapping a fitted posterior's sigma between one element and per output raises."""
 
     f = torch.zeros(4, 2, dtype=F64)
-    scalar = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64)))
-    vector = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor([0.1, 0.5], dtype=F64)))
+    scalar = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64)))
+    vector = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor([0.1, 0.5], dtype=F64)))
 
     with pytest.raises(StructureError, match="statistic"):
         scalar.log_lik(vector.fit_stat(f, f, None))
@@ -574,13 +573,13 @@ def test_log_lik_refuses_a_statistic_of_the_other_mode():
 
 def test_vector_sigma_must_be_positive():
     with pytest.raises(ValueError, match="positive"):
-        copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor([0.5, 0.0])))
+        lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor([0.5, 0.0])))
 
     with pytest.raises(ValueError, match="positive"):
-        copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(-1.0)))
+        lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(-1.0)))
 
-    copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.ones(1)))  # one element is fine
-    copy.replace(
+    lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.ones(1)))  # one element is fine
+    lk.replace(
         lk.Gaussian(), sigma=torch.as_tensor(torch.ones(2, 3))
     )  # checked against the outputs later
 
@@ -625,7 +624,7 @@ def test_save_load_vector_sigma(tmp_path):
 def test_fit_context_sees_the_unit_likelihood():
     model, x, y = _model()
     fn = lk.core.ModelFn.from_module(model)
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64)))
     params = {k: v.detach() for k, v in model[-1].named_parameters(prefix="2")}
     fit = lk.core.fit_curvature(fn, lik, params, lk.DenseGGN())
 
@@ -754,7 +753,7 @@ def test_ef_refuses_learned_sigma():
 
     model = nn.Linear(2, 1).to(F64)
     fn = lk.core.ModelFn.from_module(model)
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5, dtype=F64)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5, dtype=F64)))
     params = {k: v.detach() for k, v in model.named_parameters()}
 
     with pytest.raises(CapabilityError, match="applied after the fit"):

@@ -100,7 +100,7 @@ The table maps the public API of `laplace-torch` (as of November 2026) to **lapl
 | `optimize_prior_precision(method="marglik")` | the default `hyper_tuner=lk.MarginalLikelihood()` of `lk.laplace`, or `lk.tune(post)` |
 | `method="gridsearch"`, `log_prior_prec_min`, `grid_size`, ... | `lk.tune(post, lk.GridSearch(objective, values=torch.logspace(...)))` |
 | `val_loader`, `loss` | `lk.objectives.predictive_nll(val)`, `lk.objectives.brier`, `lk.objectives.ece` |
-| `log_marginal_likelihood(prior_precision, sigma_noise)` | `post.log_marglik()`, on `copy.replace(post, prior=..., likelihood=lk.Gaussian(sigma=...))` |
+| `log_marginal_likelihood(prior_precision, sigma_noise)` | `post.log_marglik()`, on `lk.replace(post, prior=..., likelihood=lk.Gaussian(sigma=...))` |
 | **Likelihoods** | |
 | `"regression"`, `sigma_noise` | `lk.Gaussian()` (learned), `lk.Gaussian(sigma=...)` (fixed) |
 | `"classification"` | `lk.Categorical()` |

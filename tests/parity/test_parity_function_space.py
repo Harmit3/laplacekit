@@ -7,7 +7,6 @@ Gaussian's output Hessian is diagonal anyway, so its joint kernel is our `"joint
 `"independent"`. The stored moments are latent: no observation noise.
 """
 
-import copy
 import json
 from pathlib import Path
 
@@ -52,7 +51,7 @@ def test_sod_regression():
     model = nn.Sequential(nn.Linear(1, 50), nn.Tanh(), nn.Linear(50, 1)).to(DT)
     model.load_state_dict({k: _tensor(v) for k, v in REF["state_dict"].items()})
     x, y, x_test = _tensor(REF["X"]), _tensor(REF["Y"]), _tensor(REF["X_test"])
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.3)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.3)))
 
     _check(model, x, y, lik, "joint", x_test, FUNCTIONAL["regression"])
 
@@ -67,7 +66,7 @@ def _regression2():
         model,
         x,
         y,
-        copy.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.2))),
+        lk.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.2))),
         x_test,
         ref,
     )

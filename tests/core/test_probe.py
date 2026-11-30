@@ -1,4 +1,3 @@
-import copy
 import re
 from typing import Any
 
@@ -21,6 +20,7 @@ from laplacekit.core import (
     fit_curvature,
     is_transformed,
     probe,
+    replace,
 )
 from laplacekit.curvature import DenseGGN
 
@@ -651,7 +651,7 @@ def test_probe_dict_outputs_message_from_the_output_check() -> None:
 
     from laplacekit.likelihoods import Gaussian
 
-    lik = copy.replace(Gaussian(), sigma=torch.as_tensor(torch.ones(2)))
+    lik = replace(Gaussian(), sigma=torch.as_tensor(torch.ones(2)))
 
     with pytest.raises(StructureError, match=r"Gaussian.*outputs of type dict"):
         probe(ModelFn.from_module(_DictOut()), lik, Batch(torch.randn(4, 3)))

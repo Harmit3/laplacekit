@@ -1,6 +1,5 @@
 """The Jacobian helpers and the projected GGN, against dense `jacrev` references."""
 
-import copy
 from collections.abc import Mapping
 
 import pytest
@@ -178,7 +177,7 @@ def targets(kind: str, x: Tensor, y: Tensor) -> tuple[object, Tensor]:
 
     if kind == "gaussian":
         sigma = torch.tensor([0.5, 1.0, 2.0], dtype=torch.float64)
-        return copy.replace(lk.Gaussian(), sigma=torch.as_tensor(sigma)), torch.randn(
+        return lk.replace(lk.Gaussian(), sigma=torch.as_tensor(sigma)), torch.randn(
             x.shape[0], E, generator=g
         ).double()
 

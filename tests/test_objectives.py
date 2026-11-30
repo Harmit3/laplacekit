@@ -1,6 +1,5 @@
 """Brier score and expected calibration error, against torchmetrics and hand-computed numbers."""
 
-import copy
 import dataclasses
 import json
 import re
@@ -188,7 +187,7 @@ OBJECTIVES = [("brier", lk.objectives.brier), ("ece", lk.objectives.ece)]
 @pytest.mark.parametrize(("name", "make"), OBJECTIVES)
 def test_gaussian_predictive_refused(name: str, make: Any) -> None:
     post, batches = _fit(
-        lik=copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5, dtype=F64)))
+        lik=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5, dtype=F64)))
     )
     obj = make(batches)
 

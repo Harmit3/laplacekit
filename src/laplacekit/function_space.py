@@ -8,26 +8,16 @@ passes and generators as `lk.laplace` and returns a function-space posterior. `g
 Gaussian over the outputs at `x`, and `gp.log_marglik()` the GP evidence of the subset.
 """
 
-import copy
 import dataclasses
 import math
 from abc import abstractmethod
 from collections.abc import Iterable, Mapping
-from typing import (
-    Any,
-    Generic,
-    Literal,
-    Protocol,
-    Self,
-    TypeVar,
-    cast,
-    get_args,
-    runtime_checkable,
-)
+from typing import Any, Generic, Literal, Protocol, Self, cast, get_args, runtime_checkable
 
 import torch
 from torch import Tensor, nn
 from torch.func import jacrev, vmap
+from typing_extensions import TypeVar
 
 import laplacekit.core as core
 from laplacekit import priors, subsets
@@ -57,6 +47,7 @@ from laplacekit.core import (
     fit_curvature,
     output_hessian,
     pytree,
+    replace,
     spawn_generator,
     stat_dtype,
     static,
@@ -64,6 +55,10 @@ from laplacekit.core import (
 )
 from laplacekit.data import Data, as_data
 from laplacekit.likelihoods import Gaussian, _can_mask
+
+W = TypeVar("W", infer_variance=True)
+B = TypeVar("B", bound="FunctionPosterior", infer_variance=True)
+
 
 __all__ = [
     "MAX_SUBSET_ENTRIES",
@@ -109,7 +104,7 @@ class FunctionSpaceMethod(Protocol[_B_co]):  # explicit variance, as for `Staged
 
     The posterior is a GP whose kernel contains the prior's covariance ($J \Sigma_0 J^\top$),
     so `plan` takes the prior. Passes, statistics and generators are those of a weight-space
-    `Staged`. `fs.laplace` swaps the real likelihood in with `copy.replace`, so the posterior
+    `Staged`. `fs.laplace` swaps the real likelihood in with `lk.replace`, so the posterior
     must be a dataclass with a `likelihood` field.
     """
 
@@ -898,10 +893,10 @@ class SubsetOfData:
 
 
 @dataclasses.dataclass(frozen=True)
-class _WithPrior[B]:
+class _WithPrior(Generic[W]):
     """A function-space method with its prior bound: a `Staged` the core fit loop runs."""
 
-    approx: FunctionSpaceMethod[B]
+    approx: FunctionSpaceMethod[W]
     prior: PriorWithCovariance
 
     def __repr__(self) -> str:
@@ -911,11 +906,11 @@ class _WithPrior[B]:
     def requires(self) -> Requirements:
         return self.approx.requires
 
-    def plan(self, params: Params, ctx: FitContext, /) -> Pass[B]:
+    def plan(self, params: Params, ctx: FitContext, /) -> Pass[W]:
         return self.approx.plan(params, ctx, self.prior)
 
 
-def laplace[B: FunctionPosterior](
+def laplace(
     model: nn.Module | ModelFn,
     data: Data | Iterable[Any],
     likelihood: Likelihood,
@@ -1028,4 +1023,4 @@ def laplace[B: FunctionPosterior](
 
     result = tree_map(own, step.result)
 
-    return copy.replace(result, likelihood=likelihood)
+    return replace(result, likelihood=likelihood)

@@ -7,14 +7,14 @@ factor $L$ that starts at the identity. `fit_variational` then trains $L$ by Ada
 `variational_loss`, together with the prior's precision, $\sigma$ and the inducing inputs.
 """
 
-import copy
 import dataclasses
 import math
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from typing import Any, Generic, Literal, Self, TypeVar, cast, get_args
+from typing import Any, Generic, Literal, Self, cast, get_args
 
 import torch
 from torch import Tensor
+from typing_extensions import TypeVar
 
 import laplacekit as lk
 import laplacekit_gp._jacobian as _jacobian
@@ -60,6 +60,9 @@ from laplacekit_gp.points import (
     check_coords,
     point_count,
 )
+
+L = TypeVar("L", bound="Likelihood", infer_variance=True)
+
 
 __all__ = [
     "VaLLA",
@@ -364,7 +367,7 @@ class Count:
         else:
             seen = batch.weights.sum()
 
-        return copy.replace(stat, weight=stat.weight + seen.to(stat.weight))
+        return lk.replace(stat, weight=stat.weight + seen.to(stat.weight))
 
     def finalize(self, stat: CountStat, /) -> CountStat:
         """Return the count unchanged.
@@ -834,7 +837,7 @@ def _trained(
     return out
 
 
-def fit_variational[L: Likelihood](
+def fit_variational(
     gp: VariationalGP[L],
     data: lk.data.Data | Iterable[Any],
     /,

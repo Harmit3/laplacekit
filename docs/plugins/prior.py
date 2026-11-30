@@ -38,6 +38,7 @@
 
 # %%
 from collections.abc import Mapping
+from typing import TypeVar
 
 import torch
 from sklearn.datasets import make_blobs
@@ -45,6 +46,8 @@ from torch import Tensor, nn
 
 import laplacekit as lk
 from laplacekit.core import Operator, Params
+
+Op = TypeVar("Op", bound=Operator)
 
 
 @lk.core.pytree
@@ -70,7 +73,7 @@ class WeightBias:
     def location(self, like: Params, /) -> Params:
         return self._diagonal().location(like)
 
-    def add_precision_to[Op: Operator](self, op: Op, /) -> Op:
+    def add_precision_to(self, op: Op, /) -> Op:
         return self._diagonal().add_precision_to(op)
 
     def cov_mv(self, v: Params, /) -> Params:

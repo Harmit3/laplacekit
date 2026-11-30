@@ -1,0 +1,92 @@
+name: release
+# A manual run builds and smoke-tests the packages, and publishes nothing.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  # laplacekit and the plugins in plugins/ release together, as one wheel and one sdist each.
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ steps.packages.outputs.packages }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      # The project names, as a JSON list for the publish matrix.
+      - id: packages
+        run: |
+          packages=$(python3 -c '
+          import json, sys, tomllib
+          print(json.dumps([tomllib.load(open(f, "rb"))["project"]["name"] for f in sys.argv[1:]]))
+          ' pyproject.toml plugins/*/pyproject.toml)
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+      # Tags look like `0.1a1`, with no `v`: every package's version must equal the tag.
+      - if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          for file in pyproject.toml plugins/*/pyproject.toml; do
+            version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$file")
+            if [ "$version" != "$TAG" ]; then
+              echo "::error file=$file::Release tag $TAG does not match version $version."
+              exit 1
+            fi
+          done
+      # Without `tool.uv.sources`, as an install from PyPI resolves.
+      - run: uv build --all-packages --no-sources
+      # The wheels install with their dependencies, as `laplacekit[all]` would, on the oldest
+      # and the newest Python laplacekit supports. Torch comes from its CPU index. `uv build`
+      # made each wheel from its sdist, so this checks both.
+      - run: |
+          oldest=$(sed -n 's/^requires-python = ">=\(.*\)"$/\1/p' pyproject.toml)
+          for python in "$oldest" 3.14; do
+            uv venv --python "$python" "smoke-$python"
+            uv pip install --python "smoke-$python" --torch-backend cpu dist/*.whl
+            "smoke-$python/bin/python" -c '
+          import laplacekit as lk
+          report = lk.health()
+          print(report)
+          assert report.ok
+          assert len(report.packages) == 8, sorted(report.packages)
+          '
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+  # Trusted publishing, one job per project, each in its own environment `pypi-<project>`: PyPI
+  # registers a pending publisher (for a project not yet on PyPI) only once per repository,
+  # workflow and environment. No token. A failed job leaves the others running, so re-running
+  # the failed jobs finishes a release, such as one whose new projects lacked a publisher.
+  publish:
+    if: github.event_name == 'release'
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.build.outputs.packages) }}
+    runs-on: ubuntu-latest
+    environment: pypi-${{ matrix.package }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      # The project's wheel and sdist, named with `_` for `-`: `laplacekit-*` is the core
+      # alone, as the plugins' files start with `laplacekit_`.
+      - env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          mkdir upload
+          mv dist/"${PACKAGE//-/_}"-* upload/
+          ls upload
+          test "$(ls upload | wc -l)" = 2
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: upload/

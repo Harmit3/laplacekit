@@ -2,17 +2,21 @@
 
 import dataclasses
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Final, TypeIs, cast
+from typing import Final, cast
 
 from torch import Tensor, nn
+from typing_extensions import TypeAliasType, TypeIs, TypeVar
 
 from laplacekit.core._pytree import as_pytree, pytree, static, tree_leaves
 
-type PyTree = Tensor | Mapping[str, PyTree] | Sequence[PyTree]
-type Params = Mapping[str, Tensor]
-type Inputs = PyTree
-type Outputs = PyTree
-type Targets = PyTree
+T = TypeVar("T", infer_variance=True)
+
+
+PyTree = TypeAliasType("PyTree", Tensor | Mapping[str, "PyTree"] | Sequence["PyTree"])
+Params = TypeAliasType("Params", Mapping[str, Tensor])
+Inputs = TypeAliasType("Inputs", PyTree)
+Outputs = TypeAliasType("Outputs", PyTree)
+Targets = TypeAliasType("Targets", PyTree)
 
 ROOT_BLOCK: Final = "<root>"
 """Block name of the root module's own parameters. Not a valid module path."""
@@ -70,7 +74,7 @@ class Batch:
 
         return int(leaves[0].shape[0])
 
-    def inputs_as[T](self, check: type[T] | Callable[[Inputs], TypeIs[T]], /) -> T:
+    def inputs_as(self, check: type[T] | Callable[[Inputs], TypeIs[T]], /) -> T:
         """`inputs`, checked at runtime.
 
         Args:
