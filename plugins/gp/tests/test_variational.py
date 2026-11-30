@@ -4,8 +4,6 @@ The references take Jacobians from `torch.func.jacrev`, kernels as J Σ₀ Jᵀ 
 explicit Σ₀, solves from `torch.linalg`, and the KL from `torch.distributions`.
 """
 
-import copy
-
 import laplacekit_gp._jacobian as jacobian_mod
 import laplacekit_gp.nystrom as nystrom
 import laplacekit_gp.variational as variational
@@ -156,7 +154,7 @@ def test_covariance_equals_pseudo_observation_gp():
     cov0 = torch.eye(n_params(model), dtype=DT) / LAM
     want, _ = dense_moments(model, z, Z_COORDS, factor, cov0, x_test())
 
-    out = copy.replace(gp, factor=factor).at(x_test())
+    out = lk.replace(gp, factor=factor).at(x_test())
 
     assert out.cov.per_input().shape == (4, 3, 3)
     torch.testing.assert_close(out.mean, model(x_test()).detach())
@@ -174,7 +172,7 @@ def test_covariance_equals_pseudo_observation_gp():
         return torch.autograd.grad(loss, (f, lam, zz))
 
     def ours(f, lam, zz):
-        gp2 = copy.replace(gp, factor=f, prior=lk.priors.Isotropic(lam), inducing=zz)
+        gp2 = lk.replace(gp, factor=f, prior=lk.priors.Isotropic(lam), inducing=zz)
 
         return gp2.at(x_test()).cov.per_input()
 
@@ -193,7 +191,7 @@ def test_kl_equals_torch_kl():
     cov0 = torch.eye(n_params(model), dtype=DT) / LAM
     _, want = dense_moments(model, z, Z_COORDS, factor, cov0, x_test())
 
-    kl = copy.replace(gp, factor=factor).kl()
+    kl = lk.replace(gp, factor=factor).kl()
 
     assert kl.shape == ()
     torch.testing.assert_close(kl, want, rtol=1e-8, atol=1e-12)
@@ -202,7 +200,7 @@ def test_kl_equals_torch_kl():
     f = factor.clone().requires_grad_()
     lam = torch.tensor(LAM, dtype=DT, requires_grad=True)
     zz = z.clone().requires_grad_()
-    gp2 = copy.replace(gp, factor=f, prior=lk.priors.Isotropic(lam), inducing=zz)
+    gp2 = lk.replace(gp, factor=f, prior=lk.priors.Isotropic(lam), inducing=zz)
     grads = torch.autograd.grad(gp2.kl(), (f, lam, zz))
 
     f_ref = factor.clone().requires_grad_()
@@ -309,7 +307,7 @@ def test_any_pushable_prior():
     factor = random_factor(6)
     want_cov, want_kl = dense_moments(model, z, Z_COORDS, factor, torch.diag(1 / prec), x_test())
 
-    gp = copy.replace(gp, factor=factor)
+    gp = lk.replace(gp, factor=factor)
 
     torch.testing.assert_close(gp.at(x_test()).cov.per_input(), want_cov, rtol=1e-8, atol=1e-12)
     torch.testing.assert_close(gp.kl(), want_kl, rtol=1e-8, atol=1e-12)
@@ -320,8 +318,8 @@ def test_upper_triangle_ignored():
     factor = random_factor(6)
     junk = factor + torch.randn(6, 6, dtype=DT).triu(1)
 
-    a = copy.replace(gp, factor=factor)
-    b = copy.replace(gp, factor=junk)
+    a = lk.replace(gp, factor=factor)
+    b = lk.replace(gp, factor=junk)
 
     torch.testing.assert_close(b.at(x_test()).cov.per_input(), a.at(x_test()).cov.per_input())
     torch.testing.assert_close(b.kl(), a.kl())
@@ -369,7 +367,7 @@ def test_mapping_inputs():
     cov0 = torch.eye(n_params(model), dtype=DT) / LAM
     want, _ = dense_moments(model.inner, x[:6], Z_COORDS, factor, cov0, x_test())
 
-    out = copy.replace(gp, factor=factor).at({"x": x_test()})
+    out = lk.replace(gp, factor=factor).at({"x": x_test()})
 
     torch.testing.assert_close(out.cov.per_input(), want, rtol=1e-8, atol=1e-12)
 
@@ -396,7 +394,7 @@ def test_duplicate_points_match_the_dense_gp():
     middle = torch.linalg.solve(k_zz + torch.linalg.inv(factor @ factor.T), k_zx)
     want = k_xx - torch.einsum("mne,mnf->nef", k_zx.reshape(-1, n, e), middle.reshape(-1, n, e))
 
-    gp = copy.replace(gp, factor=factor)
+    gp = lk.replace(gp, factor=factor)
 
     torch.testing.assert_close(gp.at(x_test()).cov.per_input(), want, rtol=1e-8, atol=1e-12)
     assert bool(torch.isfinite(gp.kl()))
@@ -406,7 +404,7 @@ def test_chunked_at_matches_one_block(monkeypatch):
     """`at` takes the query Jacobian a few inputs at a time; the blocks change nothing."""
 
     model, _, gp = fitted()
-    gp = copy.replace(gp, factor=random_factor(6))
+    gp = lk.replace(gp, factor=random_factor(6))
     whole = gp.at(x_test()).cov.per_input()
 
     # One input's E P = 3 * 33 rows per block: four query blocks, plus the inducing rows.
@@ -679,7 +677,7 @@ def regression_gp(sigma: float | Tensor = 0.3, out: int = 1):
     gp = fit(
         model,
         loader(x, y),
-        copy.replace(lk.Gaussian(), sigma=torch.as_tensor(sig)),
+        lk.replace(lk.Gaussian(), sigma=torch.as_tensor(sig)),
         lk.gp.VaLLA(points),
     )
 
@@ -691,7 +689,7 @@ def test_gaussian_alpha_energy_equals_quadrature(alpha):
     """Per point, D = (1/α) log ∫ N(y; f, σ²)^α N(f; μ, v) df, on a 4001-point grid."""
 
     model, x, y, gp = regression_gp()
-    gp = copy.replace(gp, factor=random_factor(4))
+    gp = lk.replace(gp, factor=random_factor(4))
     cov0 = torch.eye(n_params(model), dtype=DT) / LAM
     var, _ = dense_moments(model, x[::3], torch.zeros(4, dtype=torch.int64), gp.factor, cov0, x)
     mu = model(x).detach()
@@ -811,7 +809,7 @@ def test_from_log_prob_needs_samples():
     lp = lk.likelihoods.from_log_prob(
         lambda f, t: torch.distributions.Categorical(logits=f).log_prob(t)
     )
-    gp = copy.replace(gp, likelihood=lp)
+    gp = lk.replace(gp, likelihood=lp)
 
     with pytest.raises(CapabilityError, match="n_samples="):
         lk.gp.variational_loss(gp, lk.Batch(x, y))
@@ -924,7 +922,7 @@ def test_fit_held_hyper_matches_a_hand_written_adam():
 
     for k in range(7):
         bx, by = batches[k % 3]
-        cur = copy.replace(gp, factor=leaves[0], inducing=leaves[1])
+        cur = lk.replace(gp, factor=leaves[0], inducing=leaves[1])
         opt.zero_grad()
         lk.gp.variational_loss(cur, lk.Batch(bx, by)).backward()
         opt.step()
@@ -954,11 +952,11 @@ def test_fit_matches_a_hand_written_adam():
     for k in range(7):
         bx, by = batches[k % 3]
         f, lp, lv, z = leaves
-        cur = copy.replace(
+        cur = lk.replace(
             gp,
             factor=f,
             prior=lk.priors.Isotropic(lp.exp()),
-            likelihood=copy.replace(lk.Gaussian(), sigma=torch.as_tensor((0.5 * lv).exp())),
+            likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor((0.5 * lv).exp())),
             inducing=z,
         )
         opt.zero_grad()
@@ -1059,7 +1057,7 @@ def test_non_tunable_prior_not_trained():
     model, _, gp = fitted()
     x, y = blobs(24)
     prior = PlainPrior(torch.tensor(LAM, dtype=DT))
-    gp = copy.replace(gp, prior=prior)
+    gp = lk.replace(gp, prior=prior)
 
     out = lk.gp.fit_variational(gp, loader(x, y), n_steps=2, lr=1e-2)
 
@@ -1073,7 +1071,7 @@ def test_vector_precision_trained():
     model, _, gp = fitted()
     x, y = blobs(24)
     prior = lk.priors.Diagonal(torch.full((n_params(model),), LAM, dtype=DT))
-    gp = copy.replace(gp, prior=prior)
+    gp = lk.replace(gp, prior=prior)
 
     out = lk.gp.fit_variational(gp, loader(x, y), n_steps=2, lr=1e-2)
 
@@ -1222,7 +1220,7 @@ def test_mc_gradients_finite_at_repeated_eigenvalues():
     factor = gp.factor.clone().requires_grad_()
     lam = gp.prior.prior_precision.clone().requires_grad_()
     z = gp.inducing.clone().requires_grad_()
-    cur = copy.replace(gp, factor=factor, prior=lk.priors.Isotropic(lam), inducing=z)
+    cur = lk.replace(gp, factor=factor, prior=lk.priors.Isotropic(lam), inducing=z)
 
     loss = lk.gp.variational_loss(
         cur, lk.Batch(x, y), alpha=0.5, n_samples=16, generator=torch.Generator().manual_seed(1)
@@ -1306,7 +1304,7 @@ def test_mc_mask_follows_the_inputs():
     x, y = blobs(24)
     keep = x[:, 0] > 0
     lik = lk.Categorical(mask_fn=lambda f, inputs: inputs[:, 0] > 0)
-    gp = copy.replace(gp, likelihood=lik)
+    gp = lk.replace(gp, likelihood=lik)
     moved = torch.where(keep, y, (y + 1) % 3)
 
     def mc(gp, batch):
@@ -1320,7 +1318,7 @@ def test_mc_mask_follows_the_inputs():
     torch.testing.assert_close(a, b, rtol=0, atol=0)
     assert not torch.equal(a, c)
 
-    none = copy.replace(gp, likelihood=lk.Categorical(mask_fn=lambda f, inputs: inputs[:, 0] > 99))
+    none = lk.replace(gp, likelihood=lk.Categorical(mask_fn=lambda f, inputs: inputs[:, 0] > 99))
     loss = mc(none, lk.Batch(x, y))
 
     torch.testing.assert_close(loss, gp.kl(), rtol=1e-12, atol=1e-12)

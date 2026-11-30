@@ -25,7 +25,6 @@ derived from that seed, the pass number and the examples seen before the batch. 
 draws the same numbers however the statistics are merged later, and updates stay pure.
 """
 
-import copy
 from collections.abc import Callable, Iterable
 from typing import Any, Self, cast, overload
 
@@ -37,6 +36,7 @@ from laplacekit.core._functorch import is_transformed
 from laplacekit.core._functorch import transformed as _transformed
 from laplacekit.core._pytree import (
     pytree,
+    replace,
     static,
     tree_leaves,
     tree_leaves_with_path,
@@ -183,7 +183,7 @@ def _update_stat[S: Stat](
     if recorder is None:
         new = curvature.update(stat.curvature, params, batch, gen, ctx)
     else:
-        recording = copy.replace(ctx, model=ModelFn(recorder, ctx.model.module))
+        recording = replace(ctx, model=ModelFn(recorder, ctx.model.module))
         new = curvature.update(stat.curvature, params, batch, gen, recording)
 
     with torch.no_grad():

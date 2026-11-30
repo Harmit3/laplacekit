@@ -651,5 +651,5 @@ def _check_likelihood(given: Any, saved: Any) -> None:
             raise StructureError(
                 f"load: likelihood= has another {field.name} than the saved one "
                 f"({old.tolist()} saved), so the saved (tuned) value would be lost; pass "
-                f"copy.replace(likelihood, {field.name}=...) with the saved value"
+                f"replace(likelihood, {field.name}=...) with the saved value"
             )

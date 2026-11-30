@@ -17,7 +17,6 @@ $$\bar{C} = \frac{1}{W} \sum_n w_n C_n, \qquad W = \sum_n w_n.$$
 Weights must be non-negative; `update` raises `ValueError` otherwise.
 """
 
-import copy
 import math
 from collections.abc import Callable, Mapping, Sequence
 from functools import lru_cache, partial
@@ -50,6 +49,7 @@ from laplacekit.core import (
     observed_output_hessian,
     output_hessian,
     pytree,
+    replace,
     sample,
     static,
     tree_map,
@@ -251,16 +251,14 @@ class _JointStat:
                 f"{list(other.sizes)}"
             )
 
-        return copy.replace(
+        return replace(
             self,
             sum={k: v + other.sum[k] for k, v in self.sum.items()},
             weight=self.weight + other.weight,
         )
 
     def scaled(self, s: Tensor, /) -> Self:
-        return copy.replace(
-            self, sum={k: s * v for k, v in self.sum.items()}, weight=s * self.weight
-        )
+        return replace(self, sum={k: s * v for k, v in self.sum.items()}, weight=s * self.weight)
 
 
 type _DenseStat = SumStat | _JointStat
@@ -563,7 +561,7 @@ class _DenseJacobian:
             for k, j in _joined(flat, stat).items()
         }
 
-        return copy.replace(stat, sum=sums, weight=stat.weight + w.sum())
+        return replace(stat, sum=sums, weight=stat.weight + w.sum())
 
     def finalize(self, stat: _DenseStat, /) -> BlockDiag[core.Dense] | Joint[core.Dense]:
         r"""$\bar{C}$ as `Dense` operators per block, or one `Joint` with `joint=True`.
@@ -918,7 +916,7 @@ class _DenseEmpirical:
             for k, gk in _joined(g, stat).items()
         }
 
-        return copy.replace(stat, sum=sums, weight=stat.weight + w.sum())
+        return replace(stat, sum=sums, weight=stat.weight + w.sum())
 
     def finalize(self, stat: _DenseStat, /) -> BlockDiag[core.Dense] | Joint[core.Dense]:
         r"""$\bar{C}$ as `Dense` operators per block, or one `Joint` with `joint=True`.
@@ -1220,7 +1218,7 @@ class DenseHessian:
             h = cast(Tensor, jacrev(jacrev(nll))(v))
             sums[k] = sums[k] + h.to(w.dtype)
 
-        return copy.replace(stat, sum=sums, weight=stat.weight + w.sum())
+        return replace(stat, sum=sums, weight=stat.weight + w.sum())
 
     def finalize(self, stat: _DenseStat, /) -> BlockDiag[core.Dense] | Joint[core.Dense]:
         r"""$\bar{C}$ as `Dense` operators per block, or one `Joint` with `joint=True`.
@@ -1454,7 +1452,7 @@ class LowRankGGN:
 
         sums = {_JOINT: stat.sum[_JOINT] + torch.stack(cols, dim=1)}
 
-        return copy.replace(stat, sum=sums, weight=stat.weight + w.sum())
+        return replace(stat, sum=sums, weight=stat.weight + w.sum())
 
     def finalize(self, stat: _JointStat, /) -> Joint[core.LowRankPlusDiag]:
         r"""The top `rank` eigenpairs of $\bar{C}$, in a `Joint[LowRankPlusDiag]`.

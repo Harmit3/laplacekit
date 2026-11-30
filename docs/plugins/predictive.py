@@ -33,7 +33,6 @@
 # It matches a Dirichlet to the Gaussian over the logits, in closed form and without sampling, and predicts with the Dirichlet's mean.
 
 # %%
-import copy
 
 import torch
 from sklearn.datasets import make_blobs
@@ -201,7 +200,7 @@ test_laplace_bridge()
 #     def default_link(self, n_samples: int | Literal["exact"], /) -> LinkApprox: ...
 # ```
 #
-# To see them at work, we write the categorical likelihood ourselves and swap it into the posterior from above with `copy.replace`.
+# To see them at work, we write the categorical likelihood ourselves and swap it into the posterior from above with `lk.replace`.
 # That keeps the curvature fitted under the built-in `Categorical`.
 # This is right here only because `Softmax` is the same likelihood, and it lets us check the numbers against the built-in.
 
@@ -219,7 +218,7 @@ class Softmax:
 
 
 try:
-    lk.predict(copy.replace(post, likelihood=Softmax()), far)
+    lk.predict(lk.replace(post, likelihood=Softmax()), far)
 except CapabilityError as e:
     print(e)
 
@@ -240,7 +239,7 @@ class SoftmaxAverage(Softmax):
 mc = lk.Linearized(link=lk.MC(n_samples=2_000))
 seed = torch.Generator().manual_seed(0)
 conf = lk.predict(
-    copy.replace(post, likelihood=SoftmaxAverage()), far, mc, generator=seed
+    lk.replace(post, likelihood=SoftmaxAverage()), far, mc, generator=seed
 )
 conf = conf.probs.max(-1).values
 print(f"MC link: mean confidence {conf.mean():.3f} far away")
@@ -262,7 +261,7 @@ class SoftmaxLinked(SoftmaxAverage):
 
 seed = torch.Generator().manual_seed(0)
 conf = lk.predict(
-    copy.replace(post, likelihood=SoftmaxLinked()), far, generator=seed
+    lk.replace(post, likelihood=SoftmaxLinked()), far, generator=seed
 )
 conf = conf.probs.max(-1).values
 print(f"default link: mean confidence {conf.mean():.3f} far away")

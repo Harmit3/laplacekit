@@ -5,7 +5,6 @@
 row. `grid` and `uniform` place points in a box and need no data.
 """
 
-import copy
 import math
 from abc import abstractmethod
 from collections.abc import Callable, Sequence
@@ -25,6 +24,7 @@ from laplacekit.core import (
     StructureError,
     chain,
     pytree,
+    replace,
     spawn_generator,
     static,
     tree_leaves,
@@ -207,12 +207,12 @@ class _Ranked:
         if self.keep is None:
             _check_budget(sum(_entries(r.inputs) for r in blocks))
 
-            return copy.replace(self, blocks=blocks, seen=seen)
+            return replace(self, blocks=blocks, seen=seen)
 
         if not blocks:
-            return copy.replace(self, seen=seen)
+            return replace(self, seen=seen)
 
-        return copy.replace(self, blocks=(_merge(blocks, self.keep),), seen=seen)
+        return replace(self, blocks=(_merge(blocks, self.keep),), seen=seen)
 
     def rows(self, what: str, /) -> _Rows:
         """All kept rows in one block, sorted by priority. Raises `ValueError` when it is empty."""

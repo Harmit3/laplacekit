@@ -1,6 +1,5 @@
 """`lk.save` and `lk.load(f, model)`: round trips give the same predictions."""
 
-import copy
 import dataclasses
 import io
 
@@ -41,7 +40,7 @@ def _data(n: int, seed: int, dtype: torch.dtype = F64) -> list[lk.Batch]:
 def _fit(model, data, approx, **kwargs) -> lk.LaplacePosterior:
     kwargs.setdefault(
         "likelihood",
-        copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5, dtype=F64))),
+        lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5, dtype=F64))),
     )
     kwargs.setdefault("hyper_tuner", None)
 
@@ -170,7 +169,7 @@ def test_round_trip_fixed_and_learned_sigma() -> None:
 def test_round_trip_subset_gp() -> None:
     model = _mlp()
     prior = lk.priors.Isotropic(torch.tensor(2.0, dtype=F64))
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5, dtype=F64)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5, dtype=F64)))
     gp = fs.laplace(model, _data(12, 0), lik, method=fs.SubsetOfData(6), prior=prior)
 
     loaded = _round_trip(gp, model)
@@ -580,6 +579,6 @@ def test_likelihood_override_must_match_the_saved_one() -> None:
         lk.load(f, model, likelihood="gaussian")
 
     f.seek(0)
-    same = copy.replace(lk.Gaussian(), sigma=tuned.likelihood.sigma.clone())
+    same = lk.replace(lk.Gaussian(), sigma=tuned.likelihood.sigma.clone())
 
     assert lk.load(f, model, likelihood=same).likelihood is same

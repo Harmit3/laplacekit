@@ -1,6 +1,5 @@
 """Continual learning: today's posterior is tomorrow's prior."""
 
-import copy
 import math
 
 import pytest
@@ -49,9 +48,7 @@ def dense(op) -> torch.Tensor:
 
 
 def fit(model, x, y, prior):
-    lik = copy.replace(
-        lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(SIGMA, dtype=torch.float64))
-    )
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(SIGMA, dtype=torch.float64)))
 
     return lk.laplace(
         model, [(x, y)], likelihood=lik, hessian_approx=lk.DenseGGN(), prior=prior, hyper_tuner=None

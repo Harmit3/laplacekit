@@ -1,4 +1,3 @@
-import copy
 from collections import OrderedDict, UserDict
 from collections.abc import Mapping
 
@@ -7,7 +6,7 @@ import torch
 from torch import Tensor
 from torch.func import functional_call, grad, vmap
 
-from laplacekit.core._pytree import as_pytree, pytree, static
+from laplacekit.core._pytree import as_pytree, pytree, replace, static
 from laplacekit.core.tree import tree_leaves, tree_map
 
 
@@ -62,7 +61,7 @@ def make_post() -> WeightPosterior:
 
 def test_copy_replace() -> None:
     post = make_post()
-    new = copy.replace(post, prior=Isotropic(torch.tensor(2.0)))
+    new = replace(post, prior=Isotropic(torch.tensor(2.0)))
 
     assert new.prior.prior_precision.item() == 2.0
     assert post.prior.prior_precision.item() == 1.0
@@ -76,7 +75,7 @@ def test_leaves_exclude_statics() -> None:
 
 def test_grad_wrt_leaf() -> None:
     post = make_post()
-    g = grad(lambda pr: copy.replace(post, prior=Isotropic(pr)).neg_logdet())(torch.tensor(1.0))
+    g = grad(lambda pr: replace(post, prior=Isotropic(pr)).neg_logdet())(torch.tensor(1.0))
 
     assert g.shape == () and torch.isfinite(g)
 
@@ -90,7 +89,7 @@ def test_grad_wrt_whole_object() -> None:
 
 def test_vmap_over_leaf() -> None:
     post = make_post()
-    out = vmap(lambda pr: copy.replace(post, prior=Isotropic(pr)).neg_logdet())(
+    out = vmap(lambda pr: replace(post, prior=Isotropic(pr)).neg_logdet())(
         torch.tensor([0.1, 1.0, 10.0])
     )
 
@@ -198,8 +197,8 @@ def test_static_kw_only_fields() -> None:
 
     assert [f.name for f in dataclasses.fields(Holder) if f.kw_only] == ["seed"]
     assert back.seed == 7 and back.tag == "b" and back.x == 1.0
-    assert copy.replace(h, tag="c").seed == 7
-    assert copy.replace(h, seed=8).seed == 8
+    assert replace(h, tag="c").seed == 7
+    assert replace(h, seed=8).seed == 8
     assert Holder(h.x, "b", seed=7) == h and Holder(h.x, "b", seed=8) != h
 
     with pytest.raises(TypeError):

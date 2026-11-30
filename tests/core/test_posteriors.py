@@ -1,4 +1,3 @@
-import copy
 import dataclasses
 import time
 from collections.abc import Mapping
@@ -1075,9 +1074,7 @@ def _joint_dense_fit() -> tuple[LaplacePosterior, Tensor, Tensor, Tensor]:
     post = lk.laplace(
         module,
         [(x[:5], y[:5]), (x[5:], y[5:])],
-        likelihood=copy.replace(
-            lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(sigma, dtype=F64))
-        ),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(sigma, dtype=F64))),
         hessian_approx=lk.DenseGGN(joint=True),
         prior=Isotropic(torch.tensor(lam, dtype=F64)),
         subset=lk.subsets.all,
@@ -1258,7 +1255,7 @@ def test_dense_predict_time() -> None:
     post = lk.laplace(
         module,
         [(x, torch.sin(3 * x))],
-        likelihood=copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.1, dtype=F64))),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.1, dtype=F64))),
         hessian_approx=lk.DenseGGN(joint=True),
         prior=Isotropic(torch.tensor(1.0, dtype=F64)),
         subset=lk.subsets.all,

@@ -29,6 +29,7 @@ from laplacekit.core import (
     Targets,
     default_log_prob,
     pytree,
+    replace,
     static,
 )
 
@@ -373,7 +374,7 @@ class Gaussian:
         if not self.learned or self.per_output:
             return self
 
-        return copy.replace(self, sigma=torch.ones_like(self.sigma), learned=False)
+        return replace(self, sigma=torch.ones_like(self.sigma), learned=False)
 
     def curvature_scale(self) -> Tensor:
         r"""$1 / \sigma^2$ for a learned $\sigma$; 1 for a fixed one, which the fit applied.

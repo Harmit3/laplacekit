@@ -1,6 +1,5 @@
 """The GGN projected onto a basis, Vᵀ (Σ wₙ Jₙᵀ Hₙ Jₙ) V, as a monoid."""
 
-import copy
 from typing import Self, get_args
 
 import torch
@@ -18,6 +17,7 @@ from laplacekit.core import (
     StructureError,
     output_hessian,
     pytree,
+    replace,
     stat_dtype,
     static,
 )
@@ -142,10 +142,10 @@ class ProjectedGram:
         term = torch.einsum("n,ner,nes->rs", w, phi, h_phi)
         gram = stat.gram + (term + term.T) / 2
 
-        return copy.replace(stat, gram=gram, weight=stat.weight + w.sum())
+        return replace(stat, gram=gram, weight=stat.weight + w.sum())
 
     def finalize(self, stat: GramStat, /) -> GramStat:
         if not bool(stat.weight > 0):
             raise ValueError("ProjectedGram saw no data with positive weight")
 
-        return copy.replace(stat, gram=stat.gram / stat.weight)
+        return replace(stat, gram=stat.gram / stat.weight)

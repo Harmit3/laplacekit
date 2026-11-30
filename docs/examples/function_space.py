@@ -65,7 +65,6 @@
 # We use it to look at the equivalence and at the effect of a subset.
 
 # %%
-import copy
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -275,8 +274,8 @@ summarize("Weight space", post)
 
 # %%
 start = lk.priors.Isotropic(torch.tensor(1.0, dtype=torch.float64))
-tuned_gp = lk.tune(copy.replace(gps[50], prior=start), lk.Minimize(nll))
-tuned_post = lk.tune(copy.replace(post, prior=start), lk.Minimize(nll))
+tuned_gp = lk.tune(lk.replace(gps[50], prior=start), lk.Minimize(nll))
+tuned_post = lk.tune(lk.replace(post, prior=start), lk.Minimize(nll))
 
 print(
     "tuned prior precision, SoD m = 50:",
@@ -290,7 +289,7 @@ summarize("SoD, m = 50", tuned_gp)
 summarize("Weight space", tuned_post)
 
 low = lk.priors.Isotropic(torch.tensor(5e-4, dtype=torch.float64))
-plateau = lk.tune(copy.replace(gps[50], prior=low), lk.Minimize(nll))
+plateau = lk.tune(lk.replace(gps[50], prior=low), lk.Minimize(nll))
 print(
     "SoD, m = 50, search from 5e-4:   ",
     f"{float(plateau.prior.prior_precision):.3g}",
@@ -354,7 +353,7 @@ plt.show()
 
 # %%
 evidence_gp = lk.tune(
-    copy.replace(gps[500], prior=start), lk.MarginalLikelihood()
+    lk.replace(gps[500], prior=start), lk.MarginalLikelihood()
 )
 evidence_post = lk.laplace(
     model,

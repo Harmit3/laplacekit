@@ -1,7 +1,7 @@
 """Core protocols and shared machinery."""
 
 from laplacekit.core._functorch import is_transformed
-from laplacekit.core._pytree import as_pytree, pytree, static, tree_leaves, tree_map
+from laplacekit.core._pytree import as_pytree, pytree, replace, static, tree_leaves, tree_map
 from laplacekit.core.curvature import (
     BlockRule,
     BlockStat,
@@ -250,6 +250,7 @@ __all__ = [
     "sample_outputs",
     "probe",
     "pytree",
+    "replace",
     "load",
     "save",
     "serializable",

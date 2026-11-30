@@ -25,7 +25,6 @@ prior is exact, but the width grows with every fit. `LowRankSum` has neither `co
 parameters into blocks by module prefix (`Layout.by_module`).
 """
 
-import copy
 import math
 from collections.abc import Iterable, Mapping
 from typing import Any, Self, cast
@@ -48,6 +47,7 @@ from laplacekit.core import (
     check_location,
     curvature_scale,
     pytree,
+    replace,
     static,
 )
 
@@ -243,7 +243,7 @@ class Diagonal:
 
         size = sum(x.numel() for x in params.values())
 
-        return copy.replace(self, prior_precision=self.prior_precision.expand(size).clone())
+        return replace(self, prior_precision=self.prior_precision.expand(size).clone())
 
     def _vector(self, size: int) -> Tensor:
         lam = self.prior_precision
@@ -411,7 +411,7 @@ class Layerwise:
 
         blocks = Layout.by_module(params).blocks
 
-        return copy.replace(self, prior_precision={b: lam.clone() for b in blocks})
+        return replace(self, prior_precision={b: lam.clone() for b in blocks})
 
     def _per_block(self, blocks: Iterable[str]) -> Mapping[str, Tensor]:
         lam = self.prior_precision
@@ -779,7 +779,7 @@ def _low_rank(op: object, what: str, hint: str = "") -> Joint[LowRankPlusDiag]:
 
 
 def _truncated(op: Joint[LowRankPlusDiag], rank: int) -> Joint[LowRankPlusDiag]:
-    return copy.replace(op, op=op.op.truncated(rank))
+    return replace(op, op=op.op.truncated(rank))
 
 
 @pytree

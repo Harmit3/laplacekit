@@ -1,7 +1,5 @@
 """Scenario: an index-set subnetwork through the front doors."""
 
-import copy
-
 import torch
 from _fixtures import train_loader, train_my_resnet, x_test
 from torch import Tensor
@@ -43,7 +41,7 @@ sub_fn, sub_params = lk.core.select(fn, sel)
 fit = lk.core.fit_curvature(sub_fn, lik, sub_params, lk.DiagGGN())
 caps = lk.core.probe(sub_fn, lik, lk.Batch(x_test), params=sub_params)
 blocks: frozenset[str] = caps.selected_blocks
-tagged = copy.replace(post_2, index=sel.selected_index)
+tagged = lk.replace(post_2, index=sel.selected_index)
 
 # built-in masks; the subnet plugin's random, largest magnitude, largest diag-Laplace and
 # SWAG variance, and the rescaled prior

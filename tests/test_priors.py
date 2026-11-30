@@ -1,4 +1,3 @@
-import copy
 import dataclasses
 from collections.abc import Mapping
 
@@ -184,9 +183,7 @@ def test_prior_mean_marglik(make, p0) -> None:
     post = lk.laplace(
         model,
         [(x[:15], y[:15]), (x[15:], y[15:])],
-        likelihood=copy.replace(
-            lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(SIGMA, dtype=F64))
-        ),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(SIGMA, dtype=F64))),
         hessian_approx=lk.DenseGGN(),
         subset=dict(model.named_parameters()),
         prior=make(_mean(MU0)),
@@ -238,7 +235,7 @@ def test_location_mismatch_raises(mean) -> None:
         lk.laplace(
             model,
             ld,
-            likelihood=copy.replace(
+            likelihood=lk.replace(
                 lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(SIGMA, dtype=F64))
             ),
             subset=dict(model.named_parameters()),
@@ -249,7 +246,7 @@ def test_location_mismatch_raises(mean) -> None:
 
     fit = lk.core.fit_curvature(
         lk.core.ModelFn.from_module(model),
-        copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(SIGMA, dtype=F64))),
+        lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(SIGMA, dtype=F64))),
         dict(model.named_parameters()),
         lk.DenseGGN(),
     )
@@ -356,9 +353,7 @@ def _kfac(model, x, y, sigma: float, prior) -> lk.LaplacePosterior:
     return lk.laplace(
         model,
         data,
-        likelihood=copy.replace(
-            lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(sigma, dtype=F64))
-        ),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(sigma, dtype=F64))),
         hessian_approx=lk.KFAC(),
         subset=lk.subsets.all,
         prior=prior,
@@ -674,10 +669,10 @@ def test_kronsum_refuses_a_posterior_without_factors_when_built() -> None:
 
     model = _mlp()
     x, y = _rows(6, 7)
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5, dtype=F64)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5, dtype=F64)))
     kfac = _kfac(model, x, y, 0.5, _iso())
     no_factors = BlockDiag(
-        {b: copy.replace(blk, factors=()) for b, blk in kfac.curvature.blocks.items()}
+        {b: lk.replace(blk, factors=()) for b, blk in kfac.curvature.blocks.items()}
     )
     diag = lk.laplace(
         model,
@@ -690,7 +685,7 @@ def test_kronsum_refuses_a_posterior_without_factors_when_built() -> None:
 
     cases = [
         (
-            copy.replace(kfac, curvature=no_factors),
+            lk.replace(kfac, curvature=no_factors),
             "EKFAC's corrected eigenvalues have no Kronecker",
         ),
         (
@@ -698,7 +693,7 @@ def test_kronsum_refuses_a_posterior_without_factors_when_built() -> None:
             r"KronSum needs the posterior's curvature to be a BlockDiag of KronEigenbasis.*Diag",
         ),
         (
-            copy.replace(kfac, curvature=no_factors.blocks["0"]),
+            lk.replace(kfac, curvature=no_factors.blocks["0"]),
             r"KronEigenbasis.*got KronEigenbasis",
         ),
     ]
@@ -711,10 +706,10 @@ def test_kronsum_refuses_a_posterior_without_factors_when_built() -> None:
 def test_kronsum_refuses_a_new_curvature_without_factors() -> None:
     model = _mlp()
     x, y = _rows(6, 7)
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5, dtype=F64)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5, dtype=F64)))
     kfac = _kfac(model, x, y, 0.5, _iso())
     no_factors = BlockDiag(
-        {b: copy.replace(blk, factors=()) for b, blk in kfac.curvature.blocks.items()}
+        {b: lk.replace(blk, factors=()) for b, blk in kfac.curvature.blocks.items()}
     )
 
     with pytest.raises(StructureError, match="EKFAC's corrected eigenvalues have no Kronecker"):
@@ -757,7 +752,7 @@ def test_kronsum_refuses_a_new_curvature_without_factors() -> None:
     zero = torch.zeros((), dtype=F64)
 
     with pytest.raises(ValueError, match="both fits have zero scale"):
-        lk.priors.KronSum.of(copy.replace(kfac, n_data=zero)).add_precision_to(
+        lk.priors.KronSum.of(lk.replace(kfac, n_data=zero)).add_precision_to(
             kfac.curvature.scaled(zero)
         )
 
@@ -783,9 +778,7 @@ def _low_rank(model, x, y, sigma: float, prior, rank: int = 3) -> lk.LaplacePost
     return lk.laplace(
         model,
         data,
-        likelihood=copy.replace(
-            lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(sigma, dtype=F64))
-        ),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(sigma, dtype=F64))),
         hessian_approx=lk.LowRankGGN(rank, oversample=3),
         subset=lk.subsets.all,
         prior=prior,

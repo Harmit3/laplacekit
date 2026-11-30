@@ -7,7 +7,7 @@ except fields marked `static()`, which go into the treedef context. That makes
 
 import dataclasses
 from collections.abc import Callable, Mapping
-from typing import Any, cast, dataclass_transform, overload
+from typing import Any, Protocol, cast, dataclass_transform, overload, runtime_checkable
 
 import torch.utils._pytree as _pt
 
@@ -93,6 +93,43 @@ def pytree[C: type](cls: C) -> C:
     )
 
     return cast(C, dc)
+
+
+@runtime_checkable
+class _HasReplace(Protocol):
+    def __replace__(self, /, **changes: Any) -> Any: ...
+
+
+def replace[T](obj: T, /, **changes: Any) -> T:
+    """A copy of `obj` with some fields changed, as `copy.replace` in Python 3.13.
+
+    An object with its own `__replace__` makes the copy itself. Before Python 3.13,
+    dataclasses have no `__replace__`, so `dataclasses.replace` copies them.
+
+    Args:
+        obj: A dataclass, such as any `@pytree` object, or an object with `__replace__`.
+        **changes: The new values, by field name.
+
+    Returns:
+        The copy.
+
+    Raises:
+        TypeError: If `obj` is a class, or is neither a dataclass nor has `__replace__`,
+            or if `changes` names a field `obj` lacks.
+    """
+
+    if isinstance(obj, type):
+        raise TypeError(f"replace takes an instance, got the class {obj.__qualname__} (a type)")
+
+    if isinstance(obj, _HasReplace):
+        return obj.__replace__(**changes)
+
+    if dataclasses.is_dataclass(obj):
+        return dataclasses.replace(obj, **changes)
+
+    raise TypeError(
+        f"replace needs a dataclass or an object with __replace__, got {type(obj).__name__}"
+    )
 
 
 def _is_default(f: dataclasses.Field[Any], value: Any) -> bool:

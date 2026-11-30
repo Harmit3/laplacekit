@@ -1,4 +1,3 @@
-import copy
 import dataclasses
 import glob
 
@@ -32,7 +31,7 @@ def make(kind: str, dtype: torch.dtype):
     lik = (
         Categorical()
         if kind == "cat"
-        else copy.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=dtype)))
+        else lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=dtype)))
     )
     x = torch.randn(32, 3, dtype=dtype)
     params = {k: v.detach() for k, v in model.named_parameters()}
@@ -655,7 +654,7 @@ def test_kfac_supports_is_what_init_checks():
     from laplacekit.curvlinops import KFAC
 
     assert KFAC.supports(Categorical()) and KFAC.supports(Gaussian(sigma=1.0))
-    assert KFAC.supports(copy.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3))))
+    assert KFAC.supports(lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3))))
 
     params, caps = _hooked_mlp()
     fn = ModelFn.from_module(nn.Sequential(nn.Linear(3, 8), nn.Tanh(), nn.Linear(8, 600)))
@@ -667,7 +666,7 @@ def test_kfac_supports_is_what_init_checks():
     for lik in (
         Categorical(),
         Gaussian(sigma=1.0),
-        copy.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3))),
+        lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3))),
     ):
         init(lik)
 
@@ -1319,7 +1318,7 @@ def test_dense_hessian_late_sigma_is_linear():
 
     fit = core.fit_curvature(
         ctx.model,
-        copy.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=x.dtype))),
+        lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=x.dtype))),
         params,
         DenseHessian(joint=True),
     )
@@ -1501,7 +1500,7 @@ def _regression(n: int, dtype: torch.dtype = torch.float64, hidden: int = 30):
 
     torch.manual_seed(0)
     model = nn.Sequential(nn.Linear(3, hidden), nn.Tanh(), nn.Linear(hidden, 1)).to(dtype)
-    lik = copy.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=dtype)))
+    lik = lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=dtype)))
     x = torch.randn(n, 3, generator=torch.Generator().manual_seed(1), dtype=dtype)
     params = {k: v.detach() for k, v in model.named_parameters()}
     caps = Capabilities(vjp=True, jvp=True, vmap=True)
@@ -1742,7 +1741,7 @@ def _rank_deficient_post(dtype, rank: int = 8):
     post = lk.laplace(
         model,
         [(x, y)],
-        likelihood=copy.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=dtype))),
+        likelihood=lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=dtype))),
         subset=lk.subsets.all,
         hessian_approx=lk.LowRankGGN(rank=rank),
     )
@@ -1985,7 +1984,7 @@ def _template_toy(dtype: torch.dtype):
 
     torch.manual_seed(0)
     model = nn.Sequential(nn.Linear(3, 4), nn.Tanh(), nn.Linear(4, 2, bias=False)).to(dtype)
-    lik = copy.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5, dtype=dtype)))
+    lik = lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5, dtype=dtype)))
     x = torch.randn(12, 3, dtype=dtype)
     y = torch.randn(12, 2, dtype=dtype)
     params = {k: v.detach() for k, v in model.named_parameters()}
@@ -2060,7 +2059,7 @@ def test_template_matches_finalize(make_method, dtype):
 
 def test_kfac_template_on_no_params_raises_like_init():
     ctx, _, _ = _template_toy(torch.float64)
-    empty = copy.replace(ctx, layout=Layout.by_module({}))
+    empty = lk.replace(ctx, layout=Layout.by_module({}))
 
     with pytest.raises(core.CapabilityError, match="KFAC needs at least one parameter"):
         _kfac().init({}, empty)

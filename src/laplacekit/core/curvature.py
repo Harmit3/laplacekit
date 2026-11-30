@@ -33,7 +33,6 @@ Conventions:
   and in every merge order.
 """
 
-import copy
 import dataclasses
 import fnmatch
 import itertools
@@ -44,7 +43,7 @@ from typing import Any, Generic, Protocol, Self, TypeVar, cast, overload, runtim
 import torch
 from torch import Tensor
 
-from laplacekit.core._pytree import pytree, static
+from laplacekit.core._pytree import pytree, replace, static
 from laplacekit.core._seed import _Seed
 from laplacekit.core.layout import Layout
 from laplacekit.core.likelihoods import Likelihood
@@ -477,14 +476,14 @@ def _restrict(
     rest = {n: p for n, p in params.items() if n not in names}
 
     if not rest:
-        return own, copy.replace(ctx, layout=layout)
+        return own, replace(ctx, layout=layout)
 
     model = ctx.model
 
     def forward(q: Params, x: Inputs) -> Outputs:
         return model({**rest, **q}, x)
 
-    return own, copy.replace(ctx, model=ModelFn(forward, model.module), layout=layout)
+    return own, replace(ctx, model=ModelFn(forward, model.module), layout=layout)
 
 
 def _merge_requirements(reqs: Sequence[Requirements]) -> Requirements:

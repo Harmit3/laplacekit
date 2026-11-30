@@ -1,6 +1,5 @@
 """Hyper tuners: `MarginalLikelihood`, `Minimize`, `GridSearch` and `lk.tune`."""
 
-import copy
 import dataclasses
 import json
 from pathlib import Path
@@ -90,7 +89,7 @@ def _large_blr(dtype: torch.dtype, n: int = 200_000):
         prior=Isotropic(torch.tensor(1.0, dtype=dtype)),
         n_data=torch.tensor(float(n), dtype=dtype),
         model=ModelFn(lambda p, xb: xb @ p["fc.weight"]),
-        likelihood=copy.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0, dtype=dtype))),
+        likelihood=lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0, dtype=dtype))),
         layout=Layout.by_module(params),
         caps=Capabilities(vjp=True, vmap=True),
         data_fit=(data_fit.to(dtype),),
@@ -315,7 +314,7 @@ def test_tune_float32_objective_matches_float64() -> None:
     assert float(out32.likelihood.sigma) == pytest.approx(float(out64.likelihood.sigma), rel=1e-4)
 
     # At the tuned sigma, a fine float64 grid over the prior agrees.
-    lik = copy.replace(Gaussian(), sigma=torch.as_tensor(out64.likelihood.sigma))
+    lik = lk.replace(Gaussian(), sigma=torch.as_tensor(out64.likelihood.sigma))
     want, _ = _grid_optimum(dataclasses.replace(post64, likelihood=lik), neg_log_marglik)
 
     assert float(out32.prior.prior_precision) == pytest.approx(want, rel=0.01)
@@ -486,7 +485,7 @@ def test_marginal_likelihood_tunes_a_learned_sigma_to_laplace_torch() -> None:
     post = lk.laplace(
         model,
         [Batch(x, y)],
-        copy.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64))),
+        lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64))),
         hessian_approx=lk.DiagGGN(),
         subset=lk.subsets.all,
         prior=Isotropic(torch.tensor(1.0, dtype=F64)),
@@ -512,7 +511,7 @@ def test_minimize_names_grid_search_for_detached_objective() -> None:
 def test_dict_likelihood_checked_per_leaf() -> None:
     post = _noisy_post()
     lik = {
-        "late": copy.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5, dtype=F64))),
+        "late": lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.5, dtype=F64))),
         "fit": _Noisy(torch.tensor(0.2, dtype=F64)),
     }
     multi = dataclasses.replace(post, likelihood=lik)

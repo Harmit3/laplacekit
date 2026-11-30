@@ -10,7 +10,6 @@ operator's; any leading axes are a batch, so `[n, P]` holds `n` vectors. Adding 
 structure an operator can't hold raises `StructureError` naming both types.
 """
 
-import copy
 import math
 from abc import abstractmethod
 from collections.abc import Callable, Mapping
@@ -20,7 +19,7 @@ import torch
 from torch import Tensor
 
 from laplacekit.core._functorch import is_transformed
-from laplacekit.core._pytree import pytree, static
+from laplacekit.core._pytree import pytree, replace, static
 from laplacekit.core.types import StructureError
 
 
@@ -406,7 +405,7 @@ class Dense:
 
         evals, evecs = _eigh(0.5 * (self.mat + self.mat.mT))
 
-        return copy.replace(self, eig=(evals, evecs))
+        return replace(self, eig=(evals, evecs))
 
     def _not_pd(self) -> StructureError:
         n = self.mat.shape[-1]
@@ -799,11 +798,11 @@ class KronEigenbasis:
         """
 
         if not self.factors:
-            return copy.replace(self, evals=s * self.evals)
+            return replace(self, evals=s * self.evals)
 
         la, lg, count = self.factors
 
-        return copy.replace(self, evals=s * self.evals, factors=(la, lg, count * s))
+        return replace(self, evals=s * self.evals, factors=(la, lg, count * s))
 
     def add_isotropic(self, precision: Tensor, /) -> Self:
         r"""$P + \lambda I$: $\lambda$ added to every eigenvalue, $S + \lambda$; drops `factors`.
@@ -815,7 +814,7 @@ class KronEigenbasis:
             An operator of the same type.
         """
 
-        return copy.replace(self, evals=self.evals + precision, factors=())
+        return replace(self, evals=self.evals + precision, factors=())
 
     def add_diagonal(self, d: Tensor, /) -> Self:
         """Always raises: a diagonal prior has no Kronecker form, even a constant one.
@@ -1037,7 +1036,7 @@ class LowRankPlusDiag:
             An operator of the same type.
         """
 
-        return copy.replace(self, evals=s * self.evals, diag=s * self.diag)
+        return replace(self, evals=s * self.evals, diag=s * self.diag)
 
     def add_isotropic(self, precision: Tensor, /) -> Self:
         r"""$P + \lambda I$: $\lambda$ added to $d$.
@@ -1049,7 +1048,7 @@ class LowRankPlusDiag:
             An operator of the same type.
         """
 
-        return copy.replace(self, diag=self.diag + precision)
+        return replace(self, diag=self.diag + precision)
 
     def add_diagonal(self, d: Tensor, /) -> Self:
         r"""$P + \operatorname{diag}(d')$: the argument $d'$ added to $d$.
@@ -1061,7 +1060,7 @@ class LowRankPlusDiag:
             An operator of the same type.
         """
 
-        return copy.replace(self, diag=self.diag + d)
+        return replace(self, diag=self.diag + d)
 
     def truncated(self, rank: int, /) -> Self:
         r"""The same `diag`, with the low-rank part cut to its top `rank` eigenpairs.
@@ -1101,7 +1100,7 @@ class LowRankPlusDiag:
         top = lam.flip(0)[:rank].clamp(min=0)
         w = q @ v.flip(1)[:, :rank]
 
-        return copy.replace(self, factor=w, evals=top)
+        return replace(self, factor=w, evals=top)
 
     def add_same(self, other: Operator[Tensor], /) -> Self:
         """The exact sum: the factors and evals concatenated, the diagonals summed.
@@ -1472,7 +1471,7 @@ class Joint[Op: Operator[Tensor]]:
             An operator of the same type.
         """
 
-        return copy.replace(self, op=self.op.scaled(s))
+        return replace(self, op=self.op.scaled(s))
 
     def add_isotropic(self, precision: Tensor, /) -> Self:
         r"""`op.add_isotropic(precision)`.
@@ -1484,7 +1483,7 @@ class Joint[Op: Operator[Tensor]]:
             An operator of the same type.
         """
 
-        return copy.replace(self, op=self.op.add_isotropic(precision))
+        return replace(self, op=self.op.add_isotropic(precision))
 
     def add_diagonal(self, d: Mapping[str, Tensor], /) -> Self:
         """`op.add_diagonal` with the concatenated `d`.
@@ -1500,7 +1499,7 @@ class Joint[Op: Operator[Tensor]]:
                 block's last axis is not its size, or `op` can't hold a diagonal.
         """
 
-        return copy.replace(self, op=self.op.add_diagonal(self._cat(d, "diagonal")))
+        return replace(self, op=self.op.add_diagonal(self._cat(d, "diagonal")))
 
     def add_per_block(self, precision: Mapping[str, Tensor], /) -> Self:
         """Add `precision[k]` to block `k`: a scalar to every diagonal entry, or a vector.
@@ -1551,7 +1550,7 @@ class Joint[Op: Operator[Tensor]]:
         if theirs != self.sizes:
             raise StructureError(f"Joint blocks differ: {list(self.sizes)} vs {list(theirs)}")
 
-        return copy.replace(self, op=self.op.add_same(cast(Op, other.op)))
+        return replace(self, op=self.op.add_same(cast(Op, other.op)))
 
 
 def with_eigen[V](op: Operator[V], /) -> Operator[V]:
@@ -1572,12 +1571,12 @@ def with_eigen[V](op: Operator[V], /) -> Operator[V]:
         return cast(Operator[V], op.with_eigen())
 
     if isinstance(op, Joint) and isinstance(op.op, Dense):
-        return cast(Operator[V], copy.replace(op, op=op.op.with_eigen()))
+        return cast(Operator[V], replace(op, op=op.op.with_eigen()))
 
     if isinstance(op, BlockDiag):
         blocks: Mapping[str, Operator[Tensor]] = op.blocks
         mapped = {k: b.with_eigen() if isinstance(b, Dense) else b for k, b in blocks.items()}
 
-        return cast(Operator[V], copy.replace(op, blocks=mapped))
+        return cast(Operator[V], replace(op, blocks=mapped))
 
     return op

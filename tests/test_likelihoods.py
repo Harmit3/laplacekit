@@ -1,4 +1,3 @@
-import copy
 import math
 from typing import cast
 
@@ -28,6 +27,7 @@ from laplacekit.core import (
     observed_output_hessian,
     output_hessian,
     pytree,
+    replace,
     sample,
     spawn_generator,
     static,
@@ -129,7 +129,7 @@ def test_categorical_hessian_ops() -> None:
 
 def test_gaussian_log_prob_and_hessian() -> None:
     f, y = torch.randn(4, 3), torch.randn(4, 3)
-    lik = copy.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3)))
+    lik = replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3)))
     torch.testing.assert_close(log_prob(lik, f, y), Normal(f, 0.3).log_prob(y).sum(1))
     h = output_hessian(lik, f, generator=_gen())
     torch.testing.assert_close(h.dense(), torch.eye(3).expand(4, 3, 3) / 0.09)
@@ -200,7 +200,7 @@ def test_gaussian_noise_is_broadcast_on_the_device_of_f(monkeypatch, sigma) -> N
 
     monkeypatch.setattr(Distribution, "_validate_args", False)  # validation reads values
     f = torch.empty(4, 3, device="meta")
-    lik = copy.replace(Gaussian(), sigma=torch.as_tensor(sigma))
+    lik = replace(Gaussian(), sigma=torch.as_tensor(sigma))
 
     assert lik.distribution(f).scale.device == f.device
     assert lik.output_hessian(f).diagonal().device == f.device
@@ -241,7 +241,7 @@ def test_log_prob_per_example() -> None:
     torch.testing.assert_close(log_prob(Categorical(), f, y), per_position.sum(1))
 
     g, z = torch.randn(4, 5, 2), torch.randn(4, 5, 2)
-    lik = copy.replace(Gaussian(event_dims=1), sigma=torch.as_tensor(torch.tensor(0.7)))
+    lik = replace(Gaussian(event_dims=1), sigma=torch.as_tensor(torch.tensor(0.7)))
 
     assert lik.log_prob(g, z).shape == (4, 5)
     torch.testing.assert_close(log_prob(lik, g, z), Normal(g, 0.7).log_prob(z).sum((1, 2)))
@@ -383,9 +383,7 @@ def test_gaussian_hessian_differentiable_in_sigma() -> None:
     f = torch.randn(4, 3, dtype=torch.float64)
     s = torch.tensor(0.3, dtype=torch.float64)
     g = grad(
-        lambda s: (
-            copy.replace(Gaussian(), sigma=torch.as_tensor(s)).output_hessian(f).diagonal().sum()
-        )
+        lambda s: replace(Gaussian(), sigma=torch.as_tensor(s)).output_hessian(f).diagonal().sum()
     )(s)
     torch.testing.assert_close(g, -2 / s**3 * f.numel())
 
@@ -662,7 +660,7 @@ def test_categorical_class_dim_targets_checked() -> None:
 @pytest.mark.parametrize("sigma", [None, torch.tensor(0.5), torch.tensor([0.5, 1.0, 2.0])])
 def test_gaussian_log_prob_refuses_broadcast_targets(sigma) -> None:
     f = torch.randn(4, 3)
-    lik = Gaussian() if sigma is None else copy.replace(Gaussian(), sigma=sigma)
+    lik = Gaussian() if sigma is None else replace(Gaussian(), sigma=sigma)
 
     assert lik.log_prob(f, torch.randn(4, 3)).shape == (4, 3)
 
@@ -675,14 +673,14 @@ def test_gaussian_fit_stat_refuses_mis_shaped_targets(sigma) -> None:
     f = torch.randn(6, 1)
 
     with pytest.raises(StructureError, match=r"\(6, 1\).*\(6,\)"):
-        (Gaussian() if sigma is None else copy.replace(Gaussian(), sigma=sigma)).fit_stat(
+        (Gaussian() if sigma is None else replace(Gaussian(), sigma=sigma)).fit_stat(
             f, torch.randn(6), None
         )
 
 
 def test_gaussian_per_output_fit_stat_refuses_mis_shaped_targets() -> None:
     f = torch.randn(6, 3)
-    lik = copy.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor([0.5, 1.0, 2.0])))
+    lik = replace(Gaussian(), sigma=torch.as_tensor(torch.tensor([0.5, 1.0, 2.0])))
 
     with pytest.raises(StructureError, match=r"\(6, 3\).*\(6, 1\)"):
         lik.fit_stat(f, torch.randn(6, 1), None)

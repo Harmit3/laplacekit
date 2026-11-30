@@ -1,6 +1,5 @@
 """Function-space Laplace with a subset of data, against dense weight-space references."""
 
-import copy
 import dataclasses
 
 import pytest
@@ -114,7 +113,7 @@ def test_subset_gp_equals_full_dense_ggn(kind):
     else:
         x, y = waves(24)
         model = trained(x, y, 2, nn.functional.mse_loss)
-        lik = copy.replace(
+        lik = lk.replace(
             lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.7, dtype=torch.float64))
         )
 
@@ -134,10 +133,10 @@ def test_subset_gp_equals_full_dense_ggn(kind):
 
     if kind == "gaussian":
         # sigma is applied late: a new one changes the covariance without a refit.
-        other = copy.replace(
+        other = lk.replace(
             lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=torch.float64))
         )
-        late = copy.replace(gp, likelihood=other).at(x_test())
+        late = lk.replace(gp, likelihood=other).at(x_test())
         want = dense_ggn_outputs(model, other, x, x_test())
 
         torch.testing.assert_close(late.cov.per_input(), want, rtol=0, atol=1e-10)
@@ -150,7 +149,7 @@ def test_subset_gp_vector_sigma():
     x, y = waves(24)
     model = trained(x, y, 2, nn.functional.mse_loss)
     sigma = torch.tensor([0.2, 0.6], dtype=torch.float64)
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(sigma))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(sigma))
 
     gp = fs.laplace(
         model,
@@ -364,7 +363,7 @@ def test_subset_refuses_weights():
 def test_at_checks_capabilities_first():
     model, x, y = classifier()
     gp = fs.laplace(model, loader(x, y), likelihood=lk.Categorical(), method=fs.SubsetOfData(4))
-    blind = copy.replace(gp, caps=lk.core.Capabilities())
+    blind = lk.replace(gp, caps=lk.core.Capabilities())
 
     with pytest.raises(lk.CapabilityError, match="vjp"):
         blind.at(x_test())
@@ -557,7 +556,7 @@ def test_tune_function_posterior_is_honest():
     )
 
     # At the same precision, the posteriors agree, and the GP needs no refit.
-    same = copy.replace(post, prior=tuned_gp.prior)
+    same = lk.replace(post, prior=tuned_gp.prior)
     want = lk.predict_outputs(same, x_test()).cov.per_input()
     torch.testing.assert_close(
         lk.predict_outputs(tuned_gp, x_test()).cov.per_input(), want, atol=1e-10, rtol=0
@@ -629,7 +628,7 @@ def test_staleness_guard_survives_replace_and_tune():
     xv, yv = blobs(30, seed=1)
     nll = lk.objectives.predictive_nll([lk.Batch(xv, yv)])
 
-    replaced = copy.replace(gp, prior=lk.priors.Isotropic(torch.tensor(5.0, dtype=torch.float64)))
+    replaced = lk.replace(gp, prior=lk.priors.Isotropic(torch.tensor(5.0, dtype=torch.float64)))
     tuned = lk.tune(gp, lk.Minimize(nll))
 
     with torch.no_grad():
@@ -766,7 +765,7 @@ def test_sod_evidence_equals_dense_gaussian(structure, sigma):
     x, y = waves(24)
     model = trained(x, y, 2, nn.functional.mse_loss)
     sig = torch.tensor(sigma, dtype=torch.float64)
-    lik = copy.replace(
+    lik = lk.replace(
         lk.Gaussian(), sigma=torch.as_tensor(sig if sig.numel() > 1 else sig.reshape(()))
     )
     prior = _shifted_prior(model)
@@ -871,9 +870,9 @@ def test_masked_evidence_equals_dense_on_observed_rows(kind, structure):
         # The fit refuses a late likelihood with a mask (its data fit takes no inputs), so
         # the masked Gaussian comes in afterwards, as a tuned sigma would.
         gp = _fit_all(
-            model, x, y, copy.replace(lk.Gaussian(), sigma=torch.as_tensor(sig)), structure, prior
+            model, x, y, lk.replace(lk.Gaussian(), sigma=torch.as_tensor(sig)), structure, prior
         )
-        gp = copy.replace(gp, likelihood=lik)
+        gp = lk.replace(gp, likelihood=lik)
     else:
         gp = _fit_all(model, x, y, lik, structure, prior)
 
@@ -911,7 +910,7 @@ def test_at_masks_a_swapped_in_gaussian_subclass():
 
     out = gp.at(x_test())
     want = dense_ggn_outputs(
-        model, copy.replace(lk.Gaussian(), sigma=torch.as_tensor(sig)), x[keep], x_test()
+        model, lk.replace(lk.Gaussian(), sigma=torch.as_tensor(sig)), x[keep], x_test()
     )
 
     torch.testing.assert_close(out.cov.per_input(), want, rtol=0, atol=1e-10)
@@ -919,7 +918,7 @@ def test_at_masks_a_swapped_in_gaussian_subclass():
 
 @pytest.mark.parametrize("structure", ["joint", "diagonal"])
 def test_at_masks_after_a_post_fit_swap(structure):
-    """M7c's scenario: a fit with a plain `Gaussian`, then `copy.replace` to a masked
+    """M7c's scenario: a fit with a plain `Gaussian`, then `lk.replace` to a masked
     subclass. `at` drops the masked rows, as `log_marglik` does: the dense GGN posterior of
     the observed rows."""
 
@@ -930,12 +929,12 @@ def test_at_masks_after_a_post_fit_swap(structure):
 
     assert 0 < int(keep.sum()) < x.shape[0]
 
-    gp = _fit_all(model, x, y, copy.replace(lk.Gaussian(), sigma=torch.as_tensor(sig)), structure)
-    swapped = copy.replace(gp, likelihood=_MaskedGaussian(sig, learned=True))
+    gp = _fit_all(model, x, y, lk.replace(lk.Gaussian(), sigma=torch.as_tensor(sig)), structure)
+    swapped = lk.replace(gp, likelihood=_MaskedGaussian(sig, learned=True))
     out = swapped.at(x_test())
 
     want = dense_ggn_outputs(
-        model, copy.replace(lk.Gaussian(), sigma=torch.as_tensor(sig)), x[keep], x_test()
+        model, lk.replace(lk.Gaussian(), sigma=torch.as_tensor(sig)), x[keep], x_test()
     )
 
     torch.testing.assert_close(out.cov.per_input(), want, rtol=0, atol=1e-10)
@@ -947,7 +946,7 @@ def test_sod_evidence_tunes_prior():
     x, y = waves(24)
     model = trained(x, y, 2, nn.functional.mse_loss)
     sigma = torch.tensor(0.3, dtype=torch.float64)
-    gp = _fit_all(model, x, y, copy.replace(lk.Gaussian(), sigma=torch.as_tensor(sigma)))
+    gp = _fit_all(model, x, y, lk.replace(lk.Gaussian(), sigma=torch.as_tensor(sigma)))
 
     f, r, k = _dense_gp_terms(model, x, lk.priors.Isotropic(torch.tensor(1.0, dtype=torch.float64)))
     mean = (f - r).reshape(-1)
@@ -973,7 +972,7 @@ def test_sod_evidence_tunes_prior():
 def test_diagonal_equals_joint_for_gaussian():
     x, y = waves(24)
     model = trained(x, y, 2, nn.functional.mse_loss)
-    lik = copy.replace(
+    lik = lk.replace(
         lk.Gaussian(), sigma=torch.as_tensor(torch.tensor([0.2, 0.6], dtype=torch.float64))
     )
 
@@ -1021,7 +1020,7 @@ def test_sod_evidence_needs_one_tensor():
     model, x, y = classifier()
     full = fs.laplace(model, loader(x, y), likelihood=lk.Categorical(), method=fs.SubsetOfData(24))
     inner = full.model
-    dicted = copy.replace(
+    dicted = lk.replace(
         full, model=lk.core.ModelFn(lambda p, xs: {"f": inner(p, xs)}, module=inner.module)
     )
 
@@ -1188,7 +1187,7 @@ def test_at_skips_the_mask_forward_without_mask_fn(lik, calls):
         method=fs.SubsetOfData(6),
         prior=isotropic(),
     )
-    gp = copy.replace(gp, likelihood=lik)
+    gp = lk.replace(gp, likelihood=lik)
     seen.clear()
 
     gp.at(x_test())

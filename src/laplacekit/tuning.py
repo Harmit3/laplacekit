@@ -14,7 +14,6 @@ A tuner changes the posterior's hyperparameters: the prior precision of a
 `sigma` of `lk.Gaussian()`). Both are applied after the fit, so no tune refits.
 """
 
-import copy
 import math
 from abc import abstractmethod
 from collections.abc import Iterable, Mapping
@@ -33,6 +32,7 @@ from laplacekit.core import (
     StructureError,
     TunablePrior,
     pytree,
+    replace,
     static,
 )
 
@@ -89,7 +89,7 @@ def _record[P](posterior: P, tuner: object) -> P:
     if row not in rows:
         rows.append(row)
 
-    return cast(P, copy.replace(posterior, provenance=tuple(rows)))
+    return cast(P, replace(posterior, provenance=tuple(rows)))
 
 
 def _tuned[P](what: str, posterior: P, leaves: Mapping[str, Tensor]) -> dict[str, Tensor]:

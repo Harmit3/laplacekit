@@ -4,7 +4,6 @@ Numbers are checked against independent references (closed forms, dense matrices
 against the library's own helpers.
 """
 
-import copy
 import inspect
 import io
 import math
@@ -150,7 +149,7 @@ def test_gaussian_sigma_none_is_learned_and_a_value_is_fixed():
 
 
 def test_learned_per_output_sigma_is_left_to_marglik():
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.ones(3)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.ones(3)))
 
     assert lik.learned and lik.tunable() == {}
     assert lik.unit() is lik

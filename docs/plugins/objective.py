@@ -26,7 +26,6 @@
 # We add another, the Brier score on held-out data.
 
 # %%
-import copy
 
 import torch
 import torch.nn.functional as F
@@ -141,7 +140,7 @@ def test_brier():
 
     lk.testing.check_objective(brier(val), post)
 
-    sharp = copy.replace(post, prior=lk.priors.Isotropic(1e8))
+    sharp = lk.replace(post, prior=lk.priors.Isotropic(1e8))
 
     with torch.no_grad():
         probs = model(x_val).softmax(-1)

@@ -1,6 +1,5 @@
 """The front door: `lk.laplace` and `lk.predict`, thin compositions of public steps."""
 
-import copy
 import dataclasses
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, cast
@@ -31,6 +30,7 @@ from laplacekit.core import (
     Subset,
     as_pytree,
     fit_curvature,
+    replace,
     spawn_generator,
     tree_leaves,
     tree_map,
@@ -348,7 +348,7 @@ def laplace[L: Likelihood](
         return dataclasses.replace(post, provenance=rows)
 
     # One eigendecomposition per dense curvature, so the tune does no Cholesky per step.
-    post = copy.replace(post, curvature=core.with_eigen(post.curvature))
+    post = replace(post, curvature=core.with_eigen(post.curvature))
 
     return hyper_tuner(post)
 
@@ -503,7 +503,7 @@ def predict[P: Posterior](
         def selected(p: Params, x: Inputs) -> Outputs:
             return pick(model(p, x), x)
 
-        posterior = copy.replace(cast(Any, posterior), model=ModelFn(selected, model.module))
+        posterior = replace(cast(Any, posterior), model=ModelFn(selected, model.module))
 
     chosen: Predictive[P] = Linearized() if method is None else method
 

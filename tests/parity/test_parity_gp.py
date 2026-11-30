@@ -11,7 +11,6 @@ laplace-torch's `VaLLA` takes its inducing inputs and output coordinates through
 `lk.gp.fit_variational`: the lower factor, log λ, log σ² and the inducing inputs.
 """
 
-import copy
 import json
 from pathlib import Path
 
@@ -62,7 +61,7 @@ def test_ella_regression():
     _check(
         model,
         [(x, y)],
-        copy.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.3))),
+        lk.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.3))),
         x,
         x_test,
         ELLA["regression"],
@@ -112,12 +111,12 @@ def test_valla_covariance_at_random_factor():
     gp = fs.laplace(
         model,
         [(x, y)],
-        likelihood=copy.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.3))),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(0.3))),
         method=lk.gp.VaLLA(points),
         subset=lk.subsets.all,
         prior=lk.priors.Isotropic(_tensor(1.0)),
     )
-    gp = copy.replace(gp, factor=_tensor(ref["factor"]))
+    gp = lk.replace(gp, factor=_tensor(ref["factor"]))
     out = lk.predict_outputs(gp, x_test)
     cov = out.cov.per_input()
     ref_mu, ref_var = _tensor(ref["f_mu"]), _tensor(ref["f_var"])
@@ -139,7 +138,7 @@ def _regression_valla(sigma: float = 0.3):
     gp = fs.laplace(
         model,
         [(x, y)],
-        likelihood=copy.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(sigma))),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(sigma))),
         method=lk.gp.VaLLA(points),
         subset=lk.subsets.all,
         prior=lk.priors.Isotropic(_tensor(1.0)),
@@ -194,9 +193,9 @@ def _objective_and_grads(gp, batch, alpha):
     if isinstance(lik, lk.Gaussian):
         log_var = (2 * lik.sigma.log()).clone().requires_grad_()
         leaves["log_noise_variance"] = log_var
-        lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor((0.5 * log_var).exp()))
+        lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor((0.5 * log_var).exp()))
 
-    gp = copy.replace(
+    gp = lk.replace(
         gp, factor=factor, prior=lk.priors.Isotropic(log_prec.exp()), inducing=z, likelihood=lik
     )
     loss = lk.gp.variational_loss(gp, batch, alpha=alpha)

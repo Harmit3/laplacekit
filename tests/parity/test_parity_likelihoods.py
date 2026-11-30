@@ -11,7 +11,6 @@ Per-output sigma: a two-output regression with sigma [0.1, 0.5], prior precision
 tuning, through `lk.laplace`. KFAC fits use the bias-free network.
 """
 
-import copy
 import dataclasses
 import json
 from pathlib import Path
@@ -109,7 +108,7 @@ def _vector_sigma(subset, approx, bias: bool):
     return lk.laplace(
         model.eval(),
         [(x, y)],
-        likelihood=copy.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(ref["sigma"]))),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(_tensor(ref["sigma"]))),
         hessian_approx=approx,
         subset=subset,
         prior=lk.priors.Isotropic(_tensor(1.0)),

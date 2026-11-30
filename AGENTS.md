@@ -83,7 +83,7 @@ Quarto comes from the `quarto-cli` package in the docs group; no system install.
   objects or `Literal`s. Dispatch with `isinstance` on (runtime-checkable)
   protocols, never `hasattr`/`getattr` on names.
 - **Immutable objects.** Components are `@pytree` frozen dataclasses (`static()`
-  for non-tensor fields); steps return new objects (`copy.replace`).
+  for non-tensor fields); steps return new objects (`lk.replace`).
 - **Curvature conventions.** Statistics are monoids (`init` is the identity, `+`
   combines; test `fold(a ++ b) == fold(a) + fold(b)`). `finalize` returns
   per-example averages; posteriors multiply by `n_data` (the effective data size).

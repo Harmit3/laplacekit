@@ -1,6 +1,5 @@
 """Curvature templates: a data-free zero operator with `finalize`'s structure."""
 
-import copy
 from typing import Any
 
 import pytest
@@ -27,6 +26,7 @@ from laplacekit.core import (
     chain,
     per_block,
     pytree,
+    replace,
     static,
 )
 from laplacekit.likelihoods import Gaussian
@@ -224,36 +224,36 @@ def test_per_block_joint_member_at_init() -> None:
 
 
 def test_replace_on_a_per_block_follows_the_new_rules() -> None:
-    """`copy.replace` with new rules gives what `per_block` would build from them."""
+    """`lk.replace` with new rules gives what `per_block` would build from them."""
 
     params, ctx = _setup()
     pb = per_block({"b": _DenseTemplate(), "*": _DiagTemplate()})
-    plain = copy.replace(pb, rules={"b": _DenseTemplate(), "*": _NoTemplate()})
+    plain = replace(pb, rules={"b": _DenseTemplate(), "*": _NoTemplate()})
 
     assert type(plain) is PerBlockCurvature
     assert not isinstance(plain, HasTemplate)
 
-    again = copy.replace(plain, rules={"*": _DiagTemplate(5.0)})
+    again = replace(plain, rules={"*": _DiagTemplate(5.0)})
 
     assert (
         type(again) is PerBlockCurvature
     )  # a directly built PerBlockCurvature stays without a template
 
-    templated = copy.replace(pb, rules={"*": _DiagTemplate(5.0)})
+    templated = replace(pb, rules={"*": _DiagTemplate(5.0)})
 
     assert isinstance(templated, HasTemplate)
     assert bool((templated.template(params, ctx).blocks["b"].diag == 5).all())
 
     spb = per_block({"b": _StagedTemplate(), "*": _DiagTemplate()})
-    staged_plain = copy.replace(spb, rules={"b": _StagedTemplate(), "*": _NoTemplate()})
+    staged_plain = replace(spb, rules={"b": _StagedTemplate(), "*": _NoTemplate()})
 
     assert type(staged_plain) is StagedPerBlock
     assert not isinstance(staged_plain, HasTemplate)
 
-    staged = copy.replace(spb, rules={"b": _StagedTemplate(), "*": _DiagTemplate(4.0)})
+    staged = replace(spb, rules={"b": _StagedTemplate(), "*": _DiagTemplate(4.0)})
 
     assert isinstance(staged, HasTemplate)
     assert bool((staged.template(params, ctx).blocks["c"].diag == 4).all())
 
     with pytest.raises(TypeError):
-        copy.replace(pb, other=1)
+        replace(pb, other=1)

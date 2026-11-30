@@ -1,6 +1,5 @@
 """The conformance kit: built-ins pass, broken doubles fail naming the broken law."""
 
-import copy
 import dataclasses
 import math
 from typing import Any, Self, cast
@@ -60,7 +59,7 @@ def _lik(kind: str) -> Any:
     return (
         lk.Categorical()
         if kind == "cat"
-        else copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.7, dtype=F64)))
+        else lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.7, dtype=F64)))
     )
 
 
@@ -1193,16 +1192,16 @@ def _lik_data(kind: str) -> tuple[Tensor, Tensor]:
     ("lik", "kind"),
     [
         (lk.Categorical(), "cat"),
-        (copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.7, dtype=F64))), "gauss"),
+        (lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(0.7, dtype=F64))), "gauss"),
         (
-            copy.replace(
+            lk.replace(
                 lk.Gaussian(), sigma=torch.as_tensor(torch.tensor([0.7, 0.2, 1.3], dtype=F64))
             ),
             "gauss",
         ),
         (lk.Gaussian(1.0), "gauss"),
         (
-            copy.replace(
+            lk.replace(
                 lk.Gaussian(event_dims=1), sigma=torch.as_tensor(torch.tensor(0.7, dtype=F64))
             ),
             "gauss",

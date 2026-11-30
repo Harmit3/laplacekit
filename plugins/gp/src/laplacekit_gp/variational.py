@@ -7,7 +7,6 @@ factor $L$ that starts at the identity. `fit_variational` then trains $L$ by Ada
 `variational_loss`, together with the prior's precision, $\sigma$ and the inducing inputs.
 """
 
-import copy
 import dataclasses
 import math
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -364,7 +363,7 @@ class Count:
         else:
             seen = batch.weights.sum()
 
-        return copy.replace(stat, weight=stat.weight + seen.to(stat.weight))
+        return lk.replace(stat, weight=stat.weight + seen.to(stat.weight))
 
     def finalize(self, stat: CountStat, /) -> CountStat:
         """Return the count unchanged.

@@ -8,7 +8,6 @@ passes and generators as `lk.laplace` and returns a function-space posterior. `g
 Gaussian over the outputs at `x`, and `gp.log_marglik()` the GP evidence of the subset.
 """
 
-import copy
 import dataclasses
 import math
 from abc import abstractmethod
@@ -57,6 +56,7 @@ from laplacekit.core import (
     fit_curvature,
     output_hessian,
     pytree,
+    replace,
     spawn_generator,
     stat_dtype,
     static,
@@ -109,7 +109,7 @@ class FunctionSpaceMethod(Protocol[_B_co]):  # explicit variance, as for `Staged
 
     The posterior is a GP whose kernel contains the prior's covariance ($J \Sigma_0 J^\top$),
     so `plan` takes the prior. Passes, statistics and generators are those of a weight-space
-    `Staged`. `fs.laplace` swaps the real likelihood in with `copy.replace`, so the posterior
+    `Staged`. `fs.laplace` swaps the real likelihood in with `lk.replace`, so the posterior
     must be a dataclass with a `likelihood` field.
     """
 
@@ -1028,4 +1028,4 @@ def laplace[B: FunctionPosterior](
 
     result = tree_map(own, step.result)
 
-    return copy.replace(result, likelihood=likelihood)
+    return replace(result, likelihood=likelihood)

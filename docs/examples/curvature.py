@@ -38,7 +38,6 @@
 # A curvature in **laplacekit** is a way to approximate it.
 
 # %%
-import copy
 import time
 
 import matplotlib.pyplot as plt
@@ -401,7 +400,7 @@ except lk.StructureError as e:
 
 # %%
 for name, post in joint.items():
-    stiffer = copy.replace(post, prior=lk.priors.Isotropic(20.0))
+    stiffer = lk.replace(post, prior=lk.priors.Isotropic(20.0))
     print(
         f"{name}, lambda = 20: log marginal likelihood "
         f"{stiffer.log_marglik():.1f}"

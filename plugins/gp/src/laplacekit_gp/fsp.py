@@ -6,7 +6,6 @@
 supported on the directions that the context points constrain.
 """
 
-import copy
 import math
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Generic, Self, TypeVar, cast
@@ -375,7 +374,7 @@ class RangePrecision:
             A `RangePrecision` with the same $V$ and $s d$.
         """
 
-        return copy.replace(self, evals=s * self.evals)
+        return lk.replace(self, evals=s * self.evals)
 
     def add_isotropic(self, precision: Tensor, /) -> Self:
         """Not available, because FSP-Laplace's posterior has no full-rank precision.
@@ -1000,4 +999,4 @@ def fsp_laplace[L: Likelihood](
     result = tree_map(own, step.result)
 
     # The fit's posterior is typed with any likelihood; with `likelihood` swapped in, it is L.
-    return cast(FSPPosterior[L], copy.replace(result, likelihood=likelihood))
+    return lk.replace(result, likelihood=likelihood)

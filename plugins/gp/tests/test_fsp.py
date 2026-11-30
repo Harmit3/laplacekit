@@ -1,7 +1,6 @@
 """`lk.gp` FSP-Laplace: the function-space prior, its RKHS norm and the posterior, against
 dense references."""
 
-import copy
 import math
 
 import laplacekit_gp.points
@@ -236,7 +235,7 @@ def fold_gram(net: nn.Module, x: torch.Tensor, y: torch.Tensor, basis: torch.Ten
     params = params_of(net)
     ctx = FitContext(
         core.ModelFn.from_module(net),
-        copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0))),
+        lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0))),
         Layout.by_module(params),
         Capabilities(),
     )
@@ -257,7 +256,7 @@ def build(net, basis, prior_evals, gram, scale, context_jac, prior_var, **kw) ->
     fn = core.ModelFn.from_module(net)
     lik = kw.pop(
         "likelihood",
-        copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(SIGMA, dtype=DT))),
+        lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(SIGMA, dtype=DT))),
     )
     caps = kw.pop("caps", Capabilities())
 
@@ -424,7 +423,7 @@ def hand_built(net: nn.Module, r: int, d: torch.Tensor, a: torch.Tensor, seed: i
     scale = torch.tensor(4.0, dtype=DT)
     gram = (a - torch.diag(d)) / scale
     jac = torch.randn(3, r, generator=g, dtype=DT)
-    lik = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0, dtype=DT)))
+    lik = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1.0, dtype=DT)))
     var = torch.full((3,), math.inf, dtype=DT)
 
     return u, build(net, u, d, gram, scale, jac, var, likelihood=lik, **kw)
@@ -480,8 +479,8 @@ def test_truncation_bounds_prior_variance():
     # variance at C exceeds the prior.
     d = fb.prior_evals.clone()
     d[0] = d[0] * 1e-8
-    weak = copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(100.0, dtype=DT)))
-    broken = copy.replace(post, prior_evals=d, likelihood=weak)
+    weak = lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(100.0, dtype=DT)))
+    broken = lk.replace(post, prior_evals=d, likelihood=weak)
     a = torch.diag(d) + post.n_data / 100.0**2 * post.gram
 
     dd, w = torch.linalg.eigh(a)
@@ -510,9 +509,9 @@ def test_truncation_ignores_rounding_at_the_prior_variance():
     No column may be dropped for that."""
 
     net, x, c, jac_c, k, fb, post = toy(ell=0.3)
-    weak = copy.replace(
+    weak = lk.replace(
         post,
-        likelihood=copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1e6, dtype=DT))),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(1e6, dtype=DT))),
     )
 
     # Dense reference, untruncated: J_C U A⁻¹ Uᵀ J_Cᵀ on P_prior's range.
@@ -665,9 +664,7 @@ def front(net, data, sigma: float = SIGMA, **kw) -> FSPPosterior:
     return lk.gp.fsp_laplace(
         net,
         data,
-        likelihood=copy.replace(
-            lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(sigma, dtype=DT))
-        ),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(sigma, dtype=DT))),
         **kw,
     )
 
@@ -681,9 +678,7 @@ def test_mean_outputs_guards_plugin_posterior():
     post = lk.gp.fsp_laplace(
         net,
         halves(x, y),
-        likelihood=copy.replace(
-            lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(SIGMA, dtype=DT))
-        ),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(SIGMA, dtype=DT))),
         prior=prior(),
         context=context8(),
         rank=8,
@@ -841,7 +836,7 @@ def test_fsp_posterior_as_prior_before_data():
         lk.laplace(
             net,
             data,
-            likelihood=copy.replace(
+            likelihood=lk.replace(
                 lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(SIGMA, dtype=DT))
             ),
             subset=lk.subsets.all,
@@ -1051,7 +1046,7 @@ def test_bad_arguments_refused_before_data():
         (1, lk.Bernoulli(), lambda y: torch.full_like(y, 3.0), ValueError, r"in \[0, 1\]", 2),
         (
             2,
-            copy.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(SIGMA, dtype=DT))),
+            lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(SIGMA, dtype=DT))),
             lambda y: y[:, 0],
             StructureError,
             "targets shaped",
@@ -1059,7 +1054,7 @@ def test_bad_arguments_refused_before_data():
         ),
         (
             2,
-            copy.replace(
+            lk.replace(
                 lk.Gaussian(), sigma=torch.as_tensor(torch.tensor([0.1, 0.2, 0.3], dtype=DT))
             ),
             lambda y: y.repeat(1, 2),
@@ -1104,9 +1099,7 @@ def test_last_layer_by_default():
     post = lk.gp.fsp_laplace(
         net,
         halves(x, y),
-        likelihood=copy.replace(
-            lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(SIGMA, dtype=DT))
-        ),
+        likelihood=lk.replace(lk.Gaussian(), sigma=torch.as_tensor(torch.tensor(SIGMA, dtype=DT))),
         prior=prior(),
         context=context8(),
         rank=8,

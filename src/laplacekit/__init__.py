@@ -40,6 +40,7 @@ from laplacekit.core import (
     load,
     per_block,
     predict_outputs,
+    replace,
     sample_outputs,
     save,
 )
@@ -106,6 +107,7 @@ __all__ = [
     "predict_outputs",
     "predictive",
     "priors",
+    "replace",
     "sample_outputs",
     "save",
     "subsets",

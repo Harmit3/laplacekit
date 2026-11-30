@@ -1,7 +1,6 @@
 """`lk.marglik.train`: the hyperparameter steps against a dense marginal likelihood built
 here, the refusals before training, and the early stopping on the evidence."""
 
-import copy
 import math
 
 import pytest
@@ -642,7 +641,7 @@ def test_noise_update_weighted_matches_dense():
     post = lk.laplace(
         model,
         [(x, y)],
-        likelihood=copy.replace(lk.Gaussian(), sigma=sigma),
+        likelihood=lk.replace(lk.Gaussian(), sigma=sigma),
         hessian_approx=lk.DenseGGN(joint=True),
         subset=lk.subsets.all,
         prior=lk.priors.Isotropic(lam),

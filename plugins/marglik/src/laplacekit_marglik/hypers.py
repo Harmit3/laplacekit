@@ -6,7 +6,6 @@ marginal likelihood. A per-output $\sigma$ stays fixed during a fit, and MacKay'
 closed-form update (`_noise_update`) sets it after each estimation.
 """
 
-import copy
 import dataclasses
 import math
 from collections.abc import Mapping
@@ -123,7 +122,7 @@ def _penalty(hypers: _Hypers, prec: tuple[Tensor, ...], params: Params) -> Tenso
 def _with_sigma[L: Likelihood](lik: L, sigma: Tensor | None) -> L:
     """`lik` with `sigma` replaced. Only an `lk.Gaussian` is ever given a σ."""
 
-    return lik if sigma is None else cast(L, copy.replace(cast(Any, lik), sigma=sigma))
+    return lik if sigma is None else lk.replace(lik, sigma=sigma)
 
 
 def _noise_update(
