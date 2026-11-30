@@ -1,11 +1,11 @@
 [project]
 name = "laplacekit-heteroscedastic"
-version = "0.1a0"
+version = "1.0.0"
 description = "Heteroscedastic regression for laplacekit: a Gaussian likelihood in natural parameters"
 authors = [{ name = "Agustinus Kristiadi", email = "agustinus@kristia.de" }]
 license = "MIT"
 requires-python = ">=3.11"
-dependencies = ["laplacekit>=0.1a0,<0.2"]
+dependencies = ["laplacekit>=1.0,<2"]
 
 [project.entry-points."laplacekit.plugins"]
 laplacekit_heteroscedastic = "laplacekit_heteroscedastic:plugin"

@@ -29,5 +29,5 @@ from laplacekit_subnet.swag import swag_variance
 __all__ = ["largest_magnitude", "largest_variance", "random", "rescaled_prior", "swag_variance"]
 
 
-plugin = lk.Plugin(supports=">=0.1a0,<0.2")
+plugin = lk.Plugin(supports=">=1.0,<2")
 """The record behind the `laplacekit.plugins` entry point."""

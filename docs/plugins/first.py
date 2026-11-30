@@ -140,12 +140,12 @@ print(post)
 # ```{.toml filename="pyproject.toml"}
 # [project]
 # name = "laplacekit-example"
-# version = "0.1a0"
+# version = "1.0.0"
 # description = "The docs' example plugin: the last n layers as a subset"
 # authors = [{ name = "Agustinus Kristiadi", email = "agustinus@kristia.de" }]
 # license = "MIT"
 # requires-python = ">=3.11"
-# dependencies = ["laplacekit>=0.1a0,<0.2"]
+# dependencies = ["laplacekit>=1.0,<2"]
 #
 # [project.entry-points."laplacekit.plugins"]
 # laplacekit_example = "laplacekit_example:plugin"

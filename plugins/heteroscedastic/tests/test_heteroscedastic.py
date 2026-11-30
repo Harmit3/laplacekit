@@ -13,4 +13,4 @@ def test_entry_point_loads_the_plugin_record():
     ]
 
     assert ep.load() is lk.heteroscedastic.plugin
-    assert ep.load() == lk.Plugin(supports=">=0.1a0,<0.2")
+    assert ep.load() == lk.Plugin(supports=">=1.0,<2")

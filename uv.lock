@@ -1866,7 +1866,7 @@ wheels = [
 
 [[package]]
 name = "laplacekit"
-version = "0.1a0"
+version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "curvlinops-for-pytorch" },
@@ -2024,7 +2024,7 @@ docs = [
 
 [[package]]
 name = "laplacekit-diffusers"
-version = "0.1a0"
+version = "1.0.0"
 source = { editable = "plugins/diffusers" }
 dependencies = [
     { name = "diffusers" },
@@ -2039,15 +2039,15 @@ requires-dist = [
 
 [[package]]
 name = "laplacekit-example"
-version = "0.1a0"
-source = { git = "https://github.com/laplacekit/laplacekit-plugin-example#fad9f9dec295085b7a497588757f5ffbd2395712" }
+version = "1.0.0"
+source = { git = "https://github.com/laplacekit/laplacekit-plugin-example#fb1f5891bd31ed62a99805558ed7524f0c62278d" }
 dependencies = [
     { name = "laplacekit" },
 ]
 
 [[package]]
 name = "laplacekit-gp"
-version = "0.1a0"
+version = "1.0.0"
 source = { editable = "plugins/gp" }
 dependencies = [
     { name = "laplacekit" },
@@ -2058,7 +2058,7 @@ requires-dist = [{ name = "laplacekit", editable = "." }]
 
 [[package]]
 name = "laplacekit-heteroscedastic"
-version = "0.1a0"
+version = "1.0.0"
 source = { editable = "plugins/heteroscedastic" }
 dependencies = [
     { name = "laplacekit" },
@@ -2069,7 +2069,7 @@ requires-dist = [{ name = "laplacekit", editable = "." }]
 
 [[package]]
 name = "laplacekit-marglik"
-version = "0.1a0"
+version = "1.0.0"
 source = { editable = "plugins/marglik" }
 dependencies = [
     { name = "laplacekit" },
@@ -2080,7 +2080,7 @@ requires-dist = [{ name = "laplacekit", editable = "." }]
 
 [[package]]
 name = "laplacekit-reward"
-version = "0.1a0"
+version = "1.0.0"
 source = { editable = "plugins/reward" }
 dependencies = [
     { name = "laplacekit" },
@@ -2091,7 +2091,7 @@ requires-dist = [{ name = "laplacekit", editable = "." }]
 
 [[package]]
 name = "laplacekit-subnet"
-version = "0.1a0"
+version = "1.0.0"
 source = { editable = "plugins/subnet" }
 dependencies = [
     { name = "laplacekit" },
@@ -2102,7 +2102,7 @@ requires-dist = [{ name = "laplacekit", editable = "." }]
 
 [[package]]
 name = "laplacekit-transformers"
-version = "0.1a0"
+version = "1.0.0"
 source = { editable = "plugins/transformers" }
 dependencies = [
     { name = "laplacekit" },

@@ -287,7 +287,7 @@ def test_entry_point_loads_the_plugin_record():
     ]
 
     assert ep.load() is lk.reward.plugin
-    assert ep.load() == lk.Plugin(supports=">=0.1a0,<0.2")
+    assert ep.load() == lk.Plugin(supports=">=1.0,<2")
 
 
 def test_plain_tuple_is_not_a_pair():

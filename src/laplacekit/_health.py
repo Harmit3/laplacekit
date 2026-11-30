@@ -113,7 +113,7 @@ class Plugin:
 
     Args:
         supports: PEP 440 specifier set of the laplacekit versions the plugin works with,
-            such as `">=0.1a0,<0.2"`. Pre-releases count.
+            such as `">=1.0,<2"`. Pre-releases count.
         health: Returns the plugin's own checks for `lk.health()`. The default returns
             none. If it raises, or returns anything but `HealthCheck` objects, `lk.health()`
             reports one `error` check in their place.
@@ -130,7 +130,7 @@ class Plugin:
             SpecifierSet(self.supports)
         except InvalidSpecifier:
             raise ValueError(
-                "Plugin supports must be a PEP 440 specifier set such as '>=0.1a0,<0.2', "
+                "Plugin supports must be a PEP 440 specifier set such as '>=1.0,<2', "
                 f"got {self.supports!r}"
             ) from None
 

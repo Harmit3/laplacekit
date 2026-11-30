@@ -45,4 +45,4 @@ __all__ = [
 ]
 
 
-plugin = lk.Plugin(supports=">=0.1a0,<0.2")
+plugin = lk.Plugin(supports=">=1.0,<2")

@@ -1,11 +1,11 @@
 [project]
 name = "laplacekit-subnet"
-version = "0.1a0"
+version = "1.0.0"
 description = "Subnetwork selection for laplacekit: random, largest magnitude, largest marginal variance"
 authors = [{ name = "Agustinus Kristiadi", email = "agustinus@kristia.de" }]
 license = "MIT"
 requires-python = ">=3.11"
-dependencies = ["laplacekit>=0.1a0,<0.2"]
+dependencies = ["laplacekit>=1.0,<2"]
 
 [project.entry-points."laplacekit.plugins"]
 laplacekit_subnet = "laplacekit_subnet:plugin"

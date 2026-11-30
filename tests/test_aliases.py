@@ -140,7 +140,7 @@ def test_subnet_alias_and_plugin_record(monkeypatch):
     import laplacekit_subnet
 
     assert lk.subnet is laplacekit_subnet
-    assert lk.subnet.plugin == lk.Plugin(supports=">=0.1a0,<0.2")
+    assert lk.subnet.plugin == lk.Plugin(supports=">=1.0,<2")
     assert "subnet" in metadata.metadata("laplacekit").get_all("Provides-Extra", [])
 
     (info,) = [p for p in lk.plugins() if p.name == "laplacekit-subnet"]
@@ -167,7 +167,7 @@ def test_heteroscedastic_alias_and_plugin_record(monkeypatch):
     import laplacekit_heteroscedastic
 
     assert lk.heteroscedastic is laplacekit_heteroscedastic
-    assert lk.heteroscedastic.plugin == lk.Plugin(supports=">=0.1a0,<0.2")
+    assert lk.heteroscedastic.plugin == lk.Plugin(supports=">=1.0,<2")
     assert "heteroscedastic" in metadata.metadata("laplacekit").get_all("Provides-Extra", [])
 
     (info,) = [p for p in lk.plugins() if p.name == "laplacekit-heteroscedastic"]
@@ -195,7 +195,7 @@ def test_reward_alias_and_plugin_record(monkeypatch):
     import laplacekit_reward
 
     assert lk.reward is laplacekit_reward
-    assert lk.reward.plugin == lk.Plugin(supports=">=0.1a0,<0.2")
+    assert lk.reward.plugin == lk.Plugin(supports=">=1.0,<2")
     assert "reward" in metadata.metadata("laplacekit").get_all("Provides-Extra", [])
 
     (info,) = [p for p in lk.plugins() if p.name == "laplacekit-reward"]
@@ -223,7 +223,7 @@ def test_gp_alias_and_plugin_record(monkeypatch):
     import laplacekit_gp
 
     assert lk.gp is laplacekit_gp
-    assert lk.gp.plugin == lk.Plugin(supports=">=0.1a0,<0.2")
+    assert lk.gp.plugin == lk.Plugin(supports=">=1.0,<2")
     assert "gp" in metadata.metadata("laplacekit").get_all("Provides-Extra", [])
 
     (info,) = [p for p in lk.plugins() if p.name == "laplacekit-gp"]
@@ -274,7 +274,7 @@ def test_marglik_alias_and_plugin_record(monkeypatch):
     import laplacekit_marglik
 
     assert lk.marglik is laplacekit_marglik
-    assert lk.marglik.plugin == lk.Plugin(supports=">=0.1a0,<0.2")
+    assert lk.marglik.plugin == lk.Plugin(supports=">=1.0,<2")
     assert "marglik" in metadata.metadata("laplacekit").get_all("Provides-Extra", [])
 
     (info,) = [p for p in lk.plugins() if p.name == "laplacekit-marglik"]

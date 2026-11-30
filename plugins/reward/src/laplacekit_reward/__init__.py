@@ -59,4 +59,4 @@ from laplacekit_reward.preferences import prepare_preferences
 __all__ = ["Pair", "bradley_terry", "pair", "pairwise", "prepare_pairs", "prepare_preferences"]
 
 
-plugin = lk.Plugin(supports=">=0.1a0,<0.2")
+plugin = lk.Plugin(supports=">=1.0,<2")

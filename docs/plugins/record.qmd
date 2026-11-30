@@ -24,7 +24,7 @@ def health() -> tuple[lk.HealthCheck, ...]:
     return tuple(checks)
 
 
-plugin = lk.Plugin(supports=">=0.1a0,<0.2", health=health)
+plugin = lk.Plugin(supports=">=1.0,<2", health=health)
 ```
 
 That is all the registration there is.
@@ -34,8 +34,7 @@ The record is read only when `lk.plugins()` or `lk.health()` runs.
 ## `supports`
 
 `supports` is a [PEP 440](https://peps.python.org/pep-0440/#version-specifiers) specifier set: the **laplacekit** versions the plugin works with.
-Pre-releases count, so `">=0.1a0,<0.2"` takes the current alpha.
-The API changes between minor versions until 1.0, so an upper bound at the next minor version is a safe default.
+Pre-releases count, so `">=1.0,<2"` takes every 1.x release and pre-release.
 A plugin outside its range still loads, but `lk.plugins()` marks it "not supported" and `lk.health()` reports an error.
 
 ## `lk.plugins()`
