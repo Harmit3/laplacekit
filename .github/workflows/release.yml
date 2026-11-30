@@ -28,7 +28,8 @@ jobs:
       # Without `tool.uv.sources`, as an install from PyPI resolves.
       - run: uv build --all-packages --no-sources
       # The wheels install with their dependencies, as `laplacekit[all]` would, on the oldest
-      # and the newest Python laplacekit supports. Torch comes from its CPU index.
+      # and the newest Python laplacekit supports. Torch comes from its CPU index. `uv build`
+      # made each wheel from its sdist, so this checks both.
       - run: |
           oldest=$(sed -n 's/^requires-python = ">=\(.*\)"$/\1/p' pyproject.toml)
           for python in "$oldest" 3.14; do
