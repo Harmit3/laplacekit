@@ -286,3 +286,30 @@ def test_one_prediction_warns_once_at_the_call():
 
     assert len(mine) == 1
     assert mine[0].filename == __file__
+
+
+def test_a_group_keeps_both_buffers_within_the_budget():
+    from laplacekit.core.posteriors import _JACOBIAN_ENTRIES, _input_group
+
+    for n, chunk, p in [(1000, 256, 65536), (1000, 10, 79510), (3, 4, 10)]:
+        group = _input_group(n, chunk, p)
+
+        assert 1 <= group <= n
+        assert group == 1 or 2 * group * chunk * p <= _JACOBIAN_ENTRIES
+
+
+def test_minimize_rejects_an_infinite_trial_without_a_graph():
+    post, _, _ = _branchy_post()
+    start = lk.replace(post, prior=lk.priors.Isotropic(torch.tensor(1000.0)))
+
+    def objective(p):
+        lam = p.prior.prior_precision
+
+        if float(lam.detach()) < 1e-3:
+            return torch.tensor(float("inf"))
+
+        return lam.log()
+
+    tuned = lk.tune(start, lk.Minimize(objective))
+
+    assert 1e-3 <= float(tuned.prior.prior_precision) < 1.0

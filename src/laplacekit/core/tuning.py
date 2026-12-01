@@ -381,14 +381,15 @@ def minimize_on_logs(
         except ValueError as e:
             raise _TrialFailed from e
 
+        # A non-finite loss is a failed trial even without a graph (a constant inf, say).
+        if not bool(torch.isfinite(loss.detach())):
+            raise _TrialFailed
+
         if not loss.requires_grad:
             raise ValueError(
                 f"the objective has no gradient with respect to {', '.join(names)}; a "
                 "detached objective (such as ece) goes with lk.GridSearch"
             )
-
-        if not bool(torch.isfinite(loss)):
-            raise _TrialFailed
 
         grads = torch.autograd.grad(loss, logs)
 

@@ -1418,13 +1418,15 @@ def mean_outputs(posterior: Posterior, inputs: Inputs, /) -> Outputs:
 
 
 _JACOBIAN_ENTRIES = 2**24
-"""Most Jacobian entries the exact reverse-mode `predict_outputs` holds at once."""
+"""Most Jacobian entries the exact reverse-mode `predict_outputs` holds at once: a chunk's
+rows and their product with the covariance, two buffers of the same size."""
 
 
 def _input_group(n: int, chunk: int, n_params: int, /) -> int:
     """Inputs per group of the exact reverse-mode pushforward.
 
-    Each group holds `group * chunk * n_params` Jacobian entries at a time, at most
+    A group holds two buffers of `group * chunk * n_params` entries at a time, a chunk's
+    Jacobian rows and their product with the covariance, together at most
     `_JACOBIAN_ENTRIES` unless one input alone needs more.
 
     Args:
@@ -1436,7 +1438,7 @@ def _input_group(n: int, chunk: int, n_params: int, /) -> int:
         The group size, between 1 and `n`.
     """
 
-    return max(1, min(n, _JACOBIAN_ENTRIES // max(1, chunk * n_params)))
+    return max(1, min(n, _JACOBIAN_ENTRIES // max(1, 2 * chunk * n_params)))
 
 
 _OUTPUT_CHUNK = 256
@@ -1664,9 +1666,10 @@ def predict_outputs(
 
     `n_samples="exact"` is exact. With `strategy="reverse-mode"` it gives a `PerInputCov`
     and needs vjp and vmap. Its Jacobian is streamed in chunks of `chunk_size` output
-    entries, and the inputs go in groups, so without autograd at most $2^{24}$ Jacobian
-    entries are held at once, whatever the batch size, or $\text{chunk} \cdot P$ when one
-    input needs more (with autograd recording, the graph keeps more). Smaller chunks use less
+    entries, and the inputs go in groups, so without autograd a chunk's rows and their
+    product with $\Sigma$ hold at most $2^{24}$ entries together, whatever the batch size,
+    or $2 \cdot \text{chunk} \cdot P$ when one input needs more (with autograd recording,
+    the graph keeps more, and the covariance product may hold its own temporaries). Smaller chunks use less
     memory and take more VJPs.
     Each chunk's rows are recomputed for every later chunk, so with $E$ output entries the
     cost is $(E / \text{chunk} + 1) / 2$ times one Jacobian.
