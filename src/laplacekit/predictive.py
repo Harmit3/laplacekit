@@ -10,6 +10,7 @@ $f \sim \mathcal{N}(\bar f, V)$, with $K$ classes for a `Categorical`.
 
 import dataclasses
 import math
+import sys
 import warnings
 from typing import Any, Literal, cast
 
@@ -834,7 +835,9 @@ class Linearized:
 
         return dataclasses.replace(self, link=link, n_samples="exact")
 
-    def _resolve(self, posterior: WeightPosterior, event_size: int | None, /) -> "Linearized":
+    def _resolve(
+        self, posterior: WeightPosterior, event_size: int | None, /, *, warn: bool = True
+    ) -> "Linearized":
         check_outputs_args(self.n_samples, self.chunk_size, self.strategy)
         _check_distribution(posterior.likelihood, "Linearized")
 
@@ -860,7 +863,7 @@ class Linearized:
 
             # Over the size budget, sampled outputs are the documented default. A model that
             # can't run an exact path at any size gets them too, but not silently.
-            if not exact_possible:
+            if not exact_possible and warn:
                 warnings.warn(
                     f"Linearized: the model lacks vmap for the exact output covariance, so the "
                     f"default predictive samples {draws} outputs instead, and two calls differ "
@@ -868,7 +871,7 @@ class Linearized:
                     f"{draws}) to choose this and silence the warning, or predict with "
                     "lk.WeightSamples(100)",
                     UserWarning,
-                    stacklevel=2,
+                    stacklevel=_outside_level(),
                 )
 
             fits = exact_fits(caps, event_size, strategy=strategy, n_params=n_params)
@@ -966,7 +969,7 @@ class Linearized:
             )
 
         # The event size of these outputs, which may differ from the probe's (`select`).
-        me = self._resolve(posterior, math.prod(mu.shape[1:]))
+        me = self._resolve(posterior, math.prod(mu.shape[1:]), warn=False)
         out = predict_outputs(
             posterior,
             inputs,
@@ -1111,3 +1114,14 @@ class WeightSamples:
         f = torch.stack([first, *(forward(i) for i in range(1, self.n_samples))])  # [S, N, ...]
 
         return _average(lik, f)
+
+
+def _outside_level() -> int:
+    """The `stacklevel` of the first frame outside laplacekit, so a warning names the caller."""
+
+    frame, level = sys._getframe(1), 1
+
+    while frame is not None and frame.f_globals.get("__name__", "").startswith("laplacekit"):
+        frame, level = frame.f_back, level + 1
+
+    return level

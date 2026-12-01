@@ -250,3 +250,39 @@ def test_exact_predict_memory_does_not_grow_with_the_batch():
     small, large = peak(20), peak(160)
 
     assert large < 1.5 * small + 100_000, (small, large)
+
+
+def test_restarts_share_the_iteration_cap():
+    post, _, _ = _branchy_post()
+    start = lk.replace(post, prior=lk.priors.Isotropic(torch.tensor(1000.0)))
+    calls = []
+
+    def objective(p):
+        calls.append(1)
+        lam = p.prior.prior_precision
+
+        if float(lam.detach()) < 1e-3:
+            raise ValueError("negative logit variances")
+
+        return lam.log()
+
+    lk.tune(start, lk.Minimize(objective, n_steps=3))
+
+    # L-BFGS evaluates at most 1.25 times per iteration over the shared 3 iterations,
+    # plus the one failed trial that ends each attempt.
+    from laplacekit.core.tuning import _RESTARTS
+
+    assert len(calls) <= 3 * 1.25 + _RESTARTS
+
+
+def test_one_prediction_warns_once_at_the_call():
+    post, x, _ = _branchy_post()
+
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        lk.predict(post, x[:4])
+
+    mine = [w for w in seen if "lacks vmap" in str(w.message)]
+
+    assert len(mine) == 1
+    assert mine[0].filename == __file__

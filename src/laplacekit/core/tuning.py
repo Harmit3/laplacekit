@@ -333,8 +333,8 @@ def minimize_on_logs(
         posterior: The posterior, already detached (`detach_leaves`).
         objective: The loss to minimize. It needs a gradient with respect to the leaves.
         leaves: The leaves to tune, by name, each a positive leaf of `posterior`.
-        n_steps: Cap on the L-BFGS iterations. L-BFGS stops earlier once the gradient or
-            the change in the logs is negligible.
+        n_steps: Cap on the L-BFGS iterations, restarts included. L-BFGS stops earlier
+            once the gradient or the change in the logs is negligible.
         lr: Initial step of the strong-Wolfe line search each iteration runs.
         what: The tuner, for messages.
 
@@ -405,6 +405,8 @@ def minimize_on_logs(
     # A trial point where the objective fails (a float32 predictive at a tiny prior
     # precision, say) is a rejected step: L-BFGS starts again from the best point so far,
     # with a shorter first step. A failure at the start propagates.
+    used = 0
+
     for attempt in range(_RESTARTS + 1):
         try:
             opt.step(closure)
@@ -416,6 +418,12 @@ def minimize_on_logs(
                 )
                 raise cause from None
 
+            # The restarts share the n_steps iterations.
+            used += int(opt.state[logs[0]].get("n_iter", 0))
+
+            if used >= n_steps:
+                break
+
             with torch.no_grad():
                 for x, b in zip(logs, best[1], strict=True):
                     x.copy_(b)
@@ -423,7 +431,7 @@ def minimize_on_logs(
             opt = torch.optim.LBFGS(
                 logs,
                 lr=lr / 10 ** (attempt + 1),
-                max_iter=n_steps,
+                max_iter=n_steps - used,
                 tolerance_grad=1e-9,
                 tolerance_change=1e-12,
                 line_search_fn="strong_wolfe",

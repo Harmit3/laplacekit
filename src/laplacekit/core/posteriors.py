@@ -11,6 +11,7 @@ thing: today's posterior is tomorrow's prior. What differs is the space a poster
 
 import dataclasses
 import math
+import sys
 import warnings
 from abc import abstractmethod
 from collections.abc import Mapping
@@ -1684,7 +1685,7 @@ def predict_outputs(
             f"a generator. Pass n_samples={DEFAULT_OUTPUT_SAMPLES} to choose this and "
             "silence the warning",
             UserWarning,
-            stacklevel=2,
+            stacklevel=_outside_level(),
         )
 
     mean = posterior.mean
@@ -2062,3 +2063,14 @@ def _push_draws(
     out = [push({k: v[i] for k, v in z.items()}) for i in range(s)]
 
     return torch.stack(out).to(stat_dtype(f.dtype))
+
+
+def _outside_level() -> int:
+    """The `stacklevel` of the first frame outside laplacekit, so a warning names the caller."""
+
+    frame, level = sys._getframe(1), 1
+
+    while frame is not None and frame.f_globals.get("__name__", "").startswith("laplacekit"):
+        frame, level = frame.f_back, level + 1
+
+    return level
