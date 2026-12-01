@@ -1,13 +1,13 @@
 [project]
 name = "laplacekit"
-version = "1.0.0"
+version = "1.0.1"
 description = "Extensible, modern Laplace-approximation library for PyTorch, built on a plugin system."
 readme = "README.md"
 authors = [{ name = "Agustinus Kristiadi", email = "agustinus@kristia.de" }]
 license = "MIT"
 requires-python = ">=3.11"
 classifiers = [
-  "Development Status :: 3 - Alpha",
+  "Development Status :: 5 - Production/Stable",
   "Operating System :: OS Independent",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",

@@ -1,7 +1,7 @@
 # AGENTS.md
 
 **laplacekit**: an extensible, modern Laplace-approximation library for PyTorch,
-built on a plugin system. Alpha (0.1a): the API changes without deprecation.
+built on a plugin system. Stable (1.x).
 
 ## Where things are
 
