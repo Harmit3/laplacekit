@@ -143,8 +143,10 @@ print(post)
 # name = "laplacekit-example"
 # version = "1.0.0"
 # description = "The docs' example plugin: the last n layers as a subset"
+# readme = "README.md"
 # authors = [{ name = "Agustinus Kristiadi", email = "agustinus@kristia.de" }]
 # license = "MIT"
+# license-files = ["LICENSE"]
 # requires-python = ">=3.11"
 # dependencies = ["laplacekit>=1.0,<2"]
 #

@@ -35,9 +35,8 @@ Pin the wrapped library as tightly as the plugin needs.
 
 ## The metadata
 
-There is no `readme` or `license-files` in the template's `pyproject.toml`, and its `authors` and `LICENSE` name the template's author.
-Built as it is, the package gets an empty PyPI page, and there is no license file in the wheel.
-Add your own:
+The template's `pyproject.toml` already has `readme` and `license-files`, but its `authors`, `README.md` and `LICENSE` are the template's.
+Make them yours:
 
 ```toml
 [project]
