@@ -23,7 +23,7 @@ jobs:
           print(json.dumps([tomllib.load(open(f, "rb"))["project"]["name"] for f in sys.argv[1:]]))
           ' pyproject.toml plugins/*/pyproject.toml)
           echo "packages=$packages" >> "$GITHUB_OUTPUT"
-      # Tags look like `1.0.1: every package's version must equal the tag.
+      # Tags look like `1.0.1`: every package's version must equal the tag.
       - if: github.event_name == 'release'
         env:
           TAG: ${{ github.event.release.tag_name }}

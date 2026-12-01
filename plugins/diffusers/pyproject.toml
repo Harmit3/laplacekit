@@ -1,6 +1,6 @@
 [project]
 name = "laplacekit-diffusers"
-version = "1.0.1"
+version = "1.1.0"
 description = "Hugging Face diffusers presets for laplacekit: last-layer Laplace on denoisers with DDPM-family schedulers"
 authors = [{ name = "Agustinus Kristiadi", email = "agustinus@kristia.de" }]
 license = "MIT"

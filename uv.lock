@@ -1866,7 +1866,7 @@ wheels = [
 
 [[package]]
 name = "laplacekit"
-version = "1.0.1"
+version = "1.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "curvlinops-for-pytorch" },
@@ -2024,7 +2024,7 @@ docs = [
 
 [[package]]
 name = "laplacekit-diffusers"
-version = "1.0.1"
+version = "1.1.0"
 source = { editable = "plugins/diffusers" }
 dependencies = [
     { name = "diffusers" },
@@ -2047,7 +2047,7 @@ dependencies = [
 
 [[package]]
 name = "laplacekit-gp"
-version = "1.0.1"
+version = "1.1.0"
 source = { editable = "plugins/gp" }
 dependencies = [
     { name = "laplacekit" },
@@ -2058,7 +2058,7 @@ requires-dist = [{ name = "laplacekit", editable = "." }]
 
 [[package]]
 name = "laplacekit-heteroscedastic"
-version = "1.0.1"
+version = "1.1.0"
 source = { editable = "plugins/heteroscedastic" }
 dependencies = [
     { name = "laplacekit" },
@@ -2069,7 +2069,7 @@ requires-dist = [{ name = "laplacekit", editable = "." }]
 
 [[package]]
 name = "laplacekit-marglik"
-version = "1.0.1"
+version = "1.1.0"
 source = { editable = "plugins/marglik" }
 dependencies = [
     { name = "laplacekit" },
@@ -2080,7 +2080,7 @@ requires-dist = [{ name = "laplacekit", editable = "." }]
 
 [[package]]
 name = "laplacekit-reward"
-version = "1.0.1"
+version = "1.1.0"
 source = { editable = "plugins/reward" }
 dependencies = [
     { name = "laplacekit" },
@@ -2091,7 +2091,7 @@ requires-dist = [{ name = "laplacekit", editable = "." }]
 
 [[package]]
 name = "laplacekit-subnet"
-version = "1.0.1"
+version = "1.1.0"
 source = { editable = "plugins/subnet" }
 dependencies = [
     { name = "laplacekit" },
@@ -2102,7 +2102,7 @@ requires-dist = [{ name = "laplacekit", editable = "." }]
 
 [[package]]
 name = "laplacekit-transformers"
-version = "1.0.1"
+version = "1.1.0"
 source = { editable = "plugins/transformers" }
 dependencies = [
     { name = "laplacekit" },
