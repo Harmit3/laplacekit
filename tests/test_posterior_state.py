@@ -321,3 +321,37 @@ def test_load_checks_the_root_posterior_wrapper_not_its_prior():
     loaded = lk.load(io.BytesIO(_saved_bytes(second)), module)
 
     torch.testing.assert_close(lk.predict(loaded, x[:3]).mean, lk.predict(second, x[:3]).mean)
+
+
+def recursive(module):
+    """A wrapper whose forward calls itself on halves of the batch."""
+
+    call = lk.core.ModelFn.from_module(module)
+
+    def forward(params, inputs):
+        if inputs.shape[0] > 8:
+            half = inputs.shape[0] // 2
+            return torch.cat([forward(params, inputs[:half]), forward(params, inputs[half:])])
+
+        return call(params, inputs)
+
+    return lk.core.ModelFn(forward, module)
+
+
+def test_a_copy_keeps_a_self_referencing_forward():
+    torch.manual_seed(0)
+    x, y = torch.randn(32, 2), torch.randn(32, 1)
+    module = nn.Sequential(nn.Linear(2, 8), nn.ReLU(), nn.Linear(8, 1))
+    post = lk.laplace(recursive(module), [(x, y)], lk.Gaussian())
+
+    twin = copy.deepcopy(post)
+
+    with torch.no_grad():
+        module[0].weight.add_(1.0)
+
+    torch.testing.assert_close(lk.predict(twin, x).mean, lk.predict(copy.deepcopy(twin), x).mean)
+    cells = dict(
+        zip(twin.model.forward.__code__.co_freevars, twin.model.forward.__closure__, strict=True)
+    )
+
+    assert cells["forward"].cell_contents is twin.model.forward

@@ -125,26 +125,32 @@ class _ModuleForward:
 
 
 def _copy_callable(f: Any, memo: dict[int, Any]) -> Any:
-    """`copy.deepcopy` that also copies a function's closure, with the same `memo`."""
+    """`copy.deepcopy` that also copies a function's closure, with the same `memo`.
+
+    The copy enters `memo` before its cells are filled, so a function that refers to
+    itself gets a copy that refers to the copy.
+    """
 
     if not isinstance(f, types.FunctionType) or not f.__closure__:
         return copy.deepcopy(f, memo)
 
-    cells = []
+    if id(f) in memo:
+        return memo[id(f)]
 
-    for cell in f.__closure__:
-        try:
-            contents = cell.cell_contents
-        except ValueError:  # an empty cell
-            cells.append(cell)
-            continue
-
-        cells.append(types.CellType(_copy_callable(contents, memo)))
-
-    g = types.FunctionType(f.__code__, f.__globals__, f.__name__, f.__defaults__, tuple(cells))
+    cells = tuple(types.CellType() for _ in f.__closure__)
+    g = types.FunctionType(f.__code__, f.__globals__, f.__name__, f.__defaults__, cells)
     g.__kwdefaults__ = copy.copy(f.__kwdefaults__)
     g.__qualname__ = f.__qualname__
     g.__module__ = f.__module__
     g.__dict__.update(f.__dict__)
+    memo[id(f)] = g
+
+    for new, old in zip(cells, f.__closure__, strict=True):
+        try:
+            contents = old.cell_contents
+        except ValueError:  # an empty cell stays empty
+            continue
+
+        new.cell_contents = _copy_callable(contents, memo)
 
     return g
