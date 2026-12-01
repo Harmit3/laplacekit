@@ -1,5 +1,7 @@
 """Package metadata: laplacekit and its plugins state the same status, and it fits the version."""
 
+import re
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -27,3 +29,19 @@ def test_a_release_from_1_0_on_is_stable():
 @pytest.mark.parametrize("path", PLUGINS, ids=lambda p: p.parent.name)
 def test_plugins_share_laplacekits_classifiers(path):
     assert _project(path).get("classifiers") == _project(ROOT / "pyproject.toml")["classifiers"]
+
+
+def test_no_text_calls_laplacekit_alpha():
+    """Docs, docstrings and errors that users read describe the released version."""
+
+    files = subprocess.run(
+        ["git", "ls-files", "src", "plugins/*/src", "docs/*.qmd", "docs/**/*.qmd", "docs/**/*.py"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    stale = re.compile(r"\b0\.1a\b|first alpha")
+    found = [f for f in files if stale.search((ROOT / f).read_text(encoding="utf-8"))]
+
+    assert found == []

@@ -41,7 +41,7 @@ The [Plugins](plugins/overview.qmd) tab shows the contracts, and [Curvatures](pl
 | Marginal-likelihood tuning                      | yes                                                                                                     | yes                                                     | yes                                              | no                                                             |
 | Marglik training                                | yes (`lk.marglik`)                                                                                      | yes                                                     | ?                                                | ?                                                              |
 
-"planned" means on the roadmap for the first alpha.
+"planned" means on the roadmap.
 "?" means not checked yet.
 The other columns come from each library's documentation and source as of November 2026.
 Corrections are welcome.
@@ -64,7 +64,7 @@ Corrections are welcome.
 
 The table maps the public API of `laplace-torch` (as of November 2026) to **laplacekit**.
 `fs` is `laplacekit.function_space`.
-"Not in 0.1a" marks what **laplacekit** doesn't have yet.
+"Not yet" marks what **laplacekit** doesn't have yet.
 
 | [`laplace-torch`](https://github.com/aleximmer/Laplace) | **laplacekit** |
 | --- | --- |
@@ -76,7 +76,7 @@ The table maps the public API of `laplace-torch` (as of November 2026) to **lapl
 | `enable_backprop=True` | always on |
 | `temperature` | none |
 | `state_dict()`, `load_state_dict()` | `lk.save(post, f)`, `lk.load(f, model)` |
-| `progress_bar`, `verbose` | not in 0.1a |
+| `progress_bar`, `verbose` | not yet |
 | **Curvature** | |
 | `hessian_structure="full"` | `hessian_approx=lk.DenseGGN(joint=True)` |
 | `"kron"` | `lk.KFAC()` |
