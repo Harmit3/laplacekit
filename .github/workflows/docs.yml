@@ -1,13 +1,37 @@
 name: docs
+# laplacekit.org documents the latest release: publishing a release deploys the docs at its tag.
+# A manual run redeploys a tag, by default the latest release.
 on:
-  push:
-    branches: [main]
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Tag to deploy (default the latest release)
+        required: false
+        default: ""
+# One deploy at a time, so an older tag never lands after a newer one.
+concurrency:
+  group: docs
+  cancel-in-progress: false
 jobs:
   deploy:
+    # Pre-releases keep the site on the latest stable release.
+    if: ${{ !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     steps:
+      - id: ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event.release.tag_name || inputs.ref }}
+        run: |
+          if [ -z "$REF" ]; then
+            REF=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.ref.outputs.ref }}
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true

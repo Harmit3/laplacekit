@@ -409,9 +409,22 @@ def test_docs_workflow_renders_the_freeze_and_deploys_it():
     runs = [step.get("run") for step in job["steps"]]
     deploy = [s for s in job["steps"] if str(s.get("uses", "")).startswith("cloudflare/wrangler")]
 
-    assert workflow[True]["push"]["branches"] == ["main"]  # YAML reads `on` as True
     assert "make docs" in runs and "make docs-full" not in runs
     assert len(deploy) == 1 and "pages deploy docs/_site" in deploy[0]["with"]["command"]
+
+
+def test_docs_workflow_deploys_releases_only():
+    """laplacekit.org documents the latest release, not `main`."""
+
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "docs.yml").read_text())
+    triggers = workflow[True]  # YAML reads `on` as True
+    (job,) = workflow["jobs"].values()
+    (checkout,) = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout")]
+
+    assert set(triggers) == {"release", "workflow_dispatch"}
+    assert triggers["release"]["types"] == ["published"]
+    assert "prerelease" in job["if"]
+    assert "ref" in checkout["with"]
 
 
 def test_ci_runs_each_gate_as_its_own_job():
