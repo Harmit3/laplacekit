@@ -35,13 +35,15 @@ def test_no_text_calls_laplacekit_alpha():
     """Docs, docstrings and errors that users read describe the released version."""
 
     files = subprocess.run(
-        ["git", "ls-files", "src", "plugins/*/src", "docs/*.qmd", "docs/**/*.qmd", "docs/**/*.py"],
+        ["git", "ls-files", "src", "plugins/*/src/*", "docs/*.qmd", "docs/*.py", "docs/**/*.qmd"]
+        + ["docs/**/*.py"],
         cwd=ROOT,
         capture_output=True,
         text=True,
         check=True,
     ).stdout.split()
-    stale = re.compile(r"\b0\.1a\b|first alpha")
+    stale = re.compile(r"(?<![\d.])0\.1a|first alpha")
     found = [f for f in files if stale.search((ROOT / f).read_text(encoding="utf-8"))]
 
+    assert any(f.startswith("plugins/") for f in files)
     assert found == []
