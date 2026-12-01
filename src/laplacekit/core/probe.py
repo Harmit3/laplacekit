@@ -280,7 +280,7 @@ def probe(
     else:
         chosen = params
 
-    order, fired, event_size = _order_pass(model, lik, chosen, inputs, targets, n, failures)
+    order, fired, event_size = _order_pass(model, lik, chosen, inputs, targets, n, failures, batch)
 
     if params is not None and not params:
         for name in TRANSFORMS:
@@ -321,11 +321,14 @@ def _order_pass(
     targets: PyTree | None,
     n: int,
     failures: dict[str, str],
+    batch: Batch,
 ) -> tuple[tuple[str, ...], dict[str, type[nn.Module]], int | None]:
     """One forward under `no_grad`: module order, hooked types, and the event size.
 
     The likelihood's output check runs on that forward's output, and with targets its
-    `log_prob` too (`_check_log_prob`); a `StructureError` from either propagates.
+    `log_prob` too (`_check_log_prob`); a `StructureError` from either propagates. The
+    probe sees the first `n` examples only, so when the targets don't fit, their check runs
+    again on the whole `batch`, and its error, with the batch's own shapes, replaces it.
     """
 
     module = model.module
@@ -356,7 +359,13 @@ def _order_pass(
         _check_outputs(lik, out[0])
 
         if targets is not None:
-            _check_log_prob(lik, out[0], targets)
+            try:
+                _check_log_prob(lik, out[0], targets)
+            except StructureError:
+                if batch.size > n:
+                    _check_targets_on(model, lik, params, batch)
+
+                raise
 
     try:
         event_size = _event_size(out[0], n)
@@ -368,6 +377,23 @@ def _order_pass(
         return order, fired, None
 
     return order, fired, event_size
+
+
+def _check_targets_on(model: ModelFn, lik: LikelihoodTree, params: Params, batch: Batch) -> None:
+    """`_check_log_prob` on the whole batch, whose error shows the batch's own shapes."""
+
+    if batch.targets is None:
+        return
+
+    try:
+        f = model(params, batch.inputs)
+    except Exception:  # noqa: BLE001
+        return  # the whole batch doesn't run: the probe's error stands
+
+    try:
+        _check_log_prob(lik, f, batch.targets)
+    except StructureError as whole:
+        raise whole from None
 
 
 def _try_transforms(
