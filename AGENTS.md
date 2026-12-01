@@ -51,6 +51,8 @@ Always go through `uv` (never global Python). The machine is CPU only.
 
 ```bash
 make sync        # uv sync --group docs
+make version     # print the version; `make version 1.2.0` sets it in every
+                 # package and updates uv.lock (the author's call only)
 make check       # ruff check + format check, ty, import-linter, pytest (the CI gate)
 make test TESTS=tests/test_front.py ARGS="-k tune"
 make fix         # ruff fixes, then format

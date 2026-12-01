@@ -9,10 +9,31 @@ ARGS ?=
 # Port for `make docs-serve`; override with `make docs-serve PORT=...`.
 PORT ?= 4200
 
-.PHONY: sync test lint fix typecheck imports check docs-reference docs docs-full docs-serve clean
+# The word after `make version` is the new version, not a target.
+ifeq (version,$(firstword $(MAKECMDGOALS)))
+NEW_VERSION := $(word 2,$(MAKECMDGOALS))
+$(eval $(NEW_VERSION):;@:)
+endif
+
+# laplacekit and the plugins release together, so they share one version.
+VERSIONED = pyproject.toml $(wildcard plugins/*/pyproject.toml)
+
+.PHONY: sync version test lint fix typecheck imports check docs-reference docs docs-full docs-serve clean
 
 sync:
 	uv sync --group docs
+
+# `make version` prints the version; `make version 1.2.0` sets it in laplacekit
+# and every plugin, then updates uv.lock, as `uv version` does.
+version:
+ifeq ($(NEW_VERSION),)
+	@sed -n 's/^version = "\(.*\)"$$/\1/p' pyproject.toml
+else
+	@echo '$(NEW_VERSION)' | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$$' || { echo 'usage: make version [x.y.z]'; exit 2; }
+	sed -i.bak 's/^version = ".*"$$/version = "$(NEW_VERSION)"/' $(VERSIONED)
+	rm -f $(addsuffix .bak,$(VERSIONED))
+	uv lock --quiet
+endif
 
 # Examples:
 #   make test
