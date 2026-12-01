@@ -104,3 +104,65 @@ def test_eval_mode_still_fits_and_predicts():
     post = lk.laplace(model, data, lk.Categorical())
 
     assert lk.predict(post, x[:4]).probs.shape == (4, 3)
+
+
+class _Buffered(nn.Module):
+    """Writes each forward into the same output tensor, with dropout on."""
+
+    def __init__(self):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(5, 32), nn.ReLU(), nn.Dropout(0.5), nn.Linear(32, 3))
+        self.out = torch.zeros(0)
+
+    def forward(self, x):
+        y = self.net(x)
+
+        if self.out.shape != y.shape:
+            self.out = torch.empty_like(y)
+
+        return self.out.copy_(y)
+
+
+def test_a_random_forward_into_one_buffer_is_refused():
+    _, data, _ = _dropout()
+    model = _Buffered()
+
+    with pytest.raises(lk.CapabilityError, match=r"random.*model\.eval\(\)"):
+        lk.laplace(model, data, lk.Categorical(), hessian_approx=lk.KFAC())
+
+
+def test_target_error_stands_when_the_whole_batch_does_not_run():
+    class Small(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Linear(5, 1)
+
+        def forward(self, x):
+            if x.shape[0] > 2:
+                raise RuntimeError("out of memory")
+
+            return self.fc(x)
+
+    batch = lk.Batch(torch.randn(8, 5), torch.randn(8))
+
+    with pytest.raises(lk.StructureError, match=r"targets shaped \(2, 1\)"):
+        lk.core.probe(lk.core.ModelFn.from_module(Small()), lk.Gaussian(), batch)
+
+
+def test_predict_on_a_function_posterior_runs_its_covariance_once(monkeypatch):
+    model, x, y = _regression()
+    gp = lk.function_space.laplace(
+        model, [(x, y)], lk.Gaussian(), method=lk.function_space.SubsetOfData(n_subset=16)
+    )
+    calls = []
+    at = type(gp).at
+
+    def counted(self, inputs):
+        calls.append(1)
+
+        return at(self, inputs)
+
+    monkeypatch.setattr(type(gp), "at", counted)
+    lk.predict(gp, x[:4])
+
+    assert len(calls) == 1

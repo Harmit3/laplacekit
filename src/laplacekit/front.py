@@ -2,7 +2,7 @@
 
 import dataclasses
 from collections.abc import Callable, Iterable, Mapping
-from typing import Any, cast
+from typing import Any, Protocol, cast, runtime_checkable
 
 import torch
 from torch import nn
@@ -432,6 +432,17 @@ def _check_prior_fits(
         raise core.StructureError(f"before the data pass: {e}") from e
 
 
+@runtime_checkable
+class _HasMean(Protocol):
+    """A posterior with a mean in weight space and the model it plugs into."""
+
+    @property
+    def mean(self) -> Params: ...
+
+    @property
+    def model(self) -> ModelFn: ...
+
+
 _DETERMINISM_EXAMPLES = 2
 """The random-forward check runs the model on this many inputs, twice."""
 
@@ -451,8 +462,13 @@ def _check_deterministic(what: str, run: Callable[[Inputs], Outputs], inputs: In
 
     x = tree_map(head, inputs)
 
+    def snapshot(t: object) -> object:
+        return t.clone() if isinstance(t, torch.Tensor) else t
+
+    # The first outputs are cloned, since a model may write each forward into one buffer.
     with torch.no_grad():
-        a, b = tree_leaves(run(x)), tree_leaves(run(x))
+        a = [snapshot(t) for t in tree_leaves(run(x))]
+        b = tree_leaves(run(x))
 
     for u, v in zip(a, b, strict=True):
         if isinstance(u, torch.Tensor) and not torch.allclose(u, v, rtol=1e-4, atol=1e-6):
@@ -543,7 +559,14 @@ def predict(
         posterior = replace(cast(Any, posterior), model=ModelFn(selected, model.module))
 
     chosen: Predictive[P] = Linearized() if method is None else method
-    mean = core.mean_outputs
+
+    def forward(x: Inputs) -> Outputs:
+        # The plain forward at the mean: a function-space posterior's `at` would also pay
+        # for its covariance.
+        if isinstance(posterior, _HasMean):
+            return posterior.model(posterior.mean, x)
+
+        return core.mean_outputs(posterior, x)
 
     # After the method, so its own refusals come first: a random forward either fails in
     # the method (under vmap) or gives a noisy result.
@@ -552,9 +575,9 @@ def predict(
     except core.CapabilityError:
         raise
     except RuntimeError:
-        _check_deterministic("predict", lambda x: mean(posterior, x), inputs)
+        _check_deterministic("predict", forward, inputs)
         raise
 
-    _check_deterministic("predict", lambda x: mean(posterior, x), inputs)
+    _check_deterministic("predict", forward, inputs)
 
     return result

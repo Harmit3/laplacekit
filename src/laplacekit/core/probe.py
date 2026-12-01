@@ -386,7 +386,12 @@ def _check_targets_on(model: ModelFn, lik: LikelihoodTree, params: Params, batch
         return
 
     try:
-        _check_log_prob(lik, model(params, batch.inputs), batch.targets)
+        f = model(params, batch.inputs)
+    except Exception:  # noqa: BLE001
+        return  # the whole batch doesn't run: the probe's error stands
+
+    try:
+        _check_log_prob(lik, f, batch.targets)
     except StructureError as whole:
         raise whole from None
 
