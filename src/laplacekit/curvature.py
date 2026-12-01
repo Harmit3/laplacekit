@@ -1033,7 +1033,12 @@ class DiagGGN(_Delegating[BlockDiag[core.Diag]]):
 
     `fisher` picks $H_n$ (see `Fisher`):
 
-    - `"exact"`: the closed form, through $E$ VJPs per example (needs vjp and vmap).
+    - `"exact"`: the closed form, through $E$ VJPs per example (needs vjp and vmap). It
+      forms the $E$ per-example gradients, so a batch of $N$ examples costs about $N E$
+      backward passes of one example and holds $N P$ numbers per output entry. On a large
+      network that is far slower than `KFAC()` or `"mc"`, which cost a few backward passes
+      of the whole batch: an MLP with 235,000 parameters and $E = 10$ takes about a minute
+      on 5,000 examples on a CPU, against under a second for `KFAC()`.
     - `"mc"`: the Monte Carlo Fisher from plain backward passes: for each of the
       $S$ draws $\tilde{y}_n \sim p(y \mid f_n)$, one backward of
       $\sum_n \sqrt{w_n} \log p(\tilde{y}_n \mid f_n)$, squared. Needs nothing from the

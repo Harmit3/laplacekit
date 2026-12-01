@@ -8,6 +8,7 @@ them without refitting. The helpers `detach_leaves`, `replace_leaves` and
 tunes the same way.
 """
 
+import math
 from abc import abstractmethod
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol, cast, runtime_checkable
@@ -301,6 +302,14 @@ def replace_leaves(tree: P, old: tuple[Tensor, ...], new: tuple[Tensor, ...]) ->
     return cast(P, tree_map(swap, tree))
 
 
+_RESTARTS = 4
+"""How often `minimize_on_logs` starts L-BFGS again after a failed trial point."""
+
+
+class _TrialFailed(Exception):
+    """The objective failed, or was not finite, at an L-BFGS trial point."""
+
+
 def minimize_on_logs(
     posterior: P,
     objective: Objective[P],
@@ -324,8 +333,8 @@ def minimize_on_logs(
         posterior: The posterior, already detached (`detach_leaves`).
         objective: The loss to minimize. It needs a gradient with respect to the leaves.
         leaves: The leaves to tune, by name, each a positive leaf of `posterior`.
-        n_steps: Cap on the L-BFGS iterations. L-BFGS stops earlier once the gradient or
-            the change in the logs is negligible.
+        n_steps: Cap on the L-BFGS iterations, restarts included. L-BFGS stops earlier
+            once the gradient or the change in the logs is negligible.
         lr: Initial step of the strong-Wolfe line search each iteration runs.
         what: The tuner, for messages.
 
@@ -355,6 +364,8 @@ def minimize_on_logs(
         line_search_fn="strong_wolfe",
     )
 
+    best: list[Any] = [math.inf, [x.detach().clone() for x in logs]]
+
     def closure() -> Tensor:
         opt.zero_grad()
         # A 0-dim float64 leaf leaves the operator's dtype alone under torch's promotion; a
@@ -362,7 +373,17 @@ def minimize_on_logs(
         current = tuple(
             x.exp() if t.ndim == 0 else x.exp().to(t.dtype) for x, t in zip(logs, old, strict=True)
         )
-        loss = objective(replace_leaves(posterior, old, current))
+
+        try:
+            loss = objective(replace_leaves(posterior, old, current))
+        except StructureError:
+            raise
+        except ValueError as e:
+            raise _TrialFailed from e
+
+        # A non-finite loss is a failed trial even without a graph (a constant inf, say).
+        if not bool(torch.isfinite(loss.detach())):
+            raise _TrialFailed
 
         if not loss.requires_grad:
             raise ValueError(
@@ -375,9 +396,52 @@ def minimize_on_logs(
         for x, g in zip(logs, grads, strict=True):
             x.grad = g
 
+        value = float(loss.detach())
+
+        if value < best[0]:
+            best[0], best[1] = value, [x.detach().clone() for x in logs]
+
         return loss.detach()
 
-    opt.step(closure)
+    # A trial point where the objective fails (a float32 predictive at a tiny prior
+    # precision, say) is a rejected step: L-BFGS starts again from the best point so far,
+    # with a shorter first step. A failure at the start propagates.
+    used = 0
+
+    for attempt in range(_RESTARTS + 1):
+        try:
+            opt.step(closure)
+            break
+        except _TrialFailed as e:
+            if math.isinf(best[0]):
+                cause = e.__cause__ or ValueError(
+                    f"{what}: the objective is not finite at the start"
+                )
+                raise cause from None
+
+            # The restarts share the n_steps iterations.
+            used += int(opt.state[logs[0]].get("n_iter", 0))
+
+            if used >= n_steps:
+                break
+
+            with torch.no_grad():
+                for x, b in zip(logs, best[1], strict=True):
+                    x.copy_(b)
+
+            opt = torch.optim.LBFGS(
+                logs,
+                lr=lr / 10 ** (attempt + 1),
+                max_iter=n_steps - used,
+                tolerance_grad=1e-9,
+                tolerance_change=1e-12,
+                line_search_fn="strong_wolfe",
+            )
+
+    # The lowest point seen: the last one, unless the last attempt failed too.
+    with torch.no_grad():
+        for x, b in zip(logs, best[1], strict=True):
+            x.copy_(b)
 
     tuned = tuple(_cast_like(x.exp(), t) for x, t in zip(logs, old, strict=True))
 

@@ -23,6 +23,8 @@ from laplacekit.core import (
     Predictive,
     StructureError,
     WeightPosterior,
+    generator_for_batch,
+    spawn_generator,
 )
 from laplacekit.data import Data, as_data
 from laplacekit.likelihoods import _can_mask
@@ -68,7 +70,11 @@ def _batches(data: object, what: str, /) -> list[Batch]:
 
 
 def predictive_nll(
-    data: Data | Iterable[Any], /, predictive: Predictive[Posterior] | None = None
+    data: Data | Iterable[Any],
+    /,
+    predictive: Predictive[Posterior] | None = None,
+    *,
+    generator: torch.Generator | None = None,
 ) -> Objective[Posterior]:
     r"""Mean negative log predictive density of the batches' targets, per example.
 
@@ -93,6 +99,10 @@ def predictive_nll(
             must be shaped like the predictive distribution's batch and event shapes together.
         predictive: The predictive method. `None` means `Linearized()`, resolved against
             the posterior.
+        generator: Seeds the draws of a sampled predictive (`lk.Linearized(n_samples=64)`,
+            say). One seed is drawn when the objective is built, and every call reuses it,
+            so the objective is a function of the posterior alone, as `lk.Minimize` needs.
+            `None` draws the seed from torch's global RNG.
 
     Returns:
         The objective, a function of a posterior to a 0-dim tensor. When called, it raises
@@ -103,6 +113,7 @@ def predictive_nll(
 
     data = _batches(data, "predictive_nll")
     pred: Predictive[Posterior] = Linearized() if predictive is None else predictive
+    root = spawn_generator(generator)
 
     def objective(posterior: Posterior) -> torch.Tensor:
         total = torch.zeros(())
@@ -112,7 +123,7 @@ def predictive_nll(
             if b.targets is None:
                 raise ValueError("predictive_nll needs batches with targets")
 
-            d = pred(posterior, b.inputs)
+            d = pred(posterior, b.inputs, generator=generator_for_batch(root, n))
             y = cast(torch.Tensor, b.targets)
             want = d.batch_shape + d.event_shape
 
@@ -253,7 +264,11 @@ def _check_targets(name: str, p: Tensor, classes: bool, y: Tensor) -> None:
 
 
 def brier(
-    data: Data | Iterable[Any], /, predictive: Predictive[Posterior] | None = None
+    data: Data | Iterable[Any],
+    /,
+    predictive: Predictive[Posterior] | None = None,
+    *,
+    generator: torch.Generator | None = None,
 ) -> Objective[Posterior]:
     r"""Brier score: the squared error between predictive probabilities and targets, per example.
 
@@ -275,6 +290,10 @@ def brier(
             or values in $[0, 1]$ shaped like the probabilities (`Bernoulli`).
         predictive: The predictive method. `None` means `Linearized()`, resolved against
             the posterior.
+        generator: Seeds the draws of a sampled predictive (`lk.Linearized(n_samples=64)`,
+            say). One seed is drawn when the objective is built, and every call reuses it,
+            so the objective is a function of the posterior alone, as `lk.Minimize` needs.
+            `None` draws the seed from torch's global RNG.
 
     Returns:
         The objective, a function of a posterior to a 0-dim tensor. When called, it raises
@@ -286,6 +305,7 @@ def brier(
 
     data = _batches(data, "brier")
     pred: Predictive[Posterior] = Linearized() if predictive is None else predictive
+    root = spawn_generator(generator)
 
     def objective(posterior: Posterior) -> torch.Tensor:
         total = torch.zeros(())
@@ -293,7 +313,8 @@ def brier(
 
         for b in data:
             y = _targets("brier", b)
-            p, classes = _probs("brier", pred(posterior, b.inputs))
+            d = pred(posterior, b.inputs, generator=generator_for_batch(root, n))
+            p, classes = _probs("brier", d)
             _check_targets("brier", p, classes, y)
 
             if classes:
@@ -314,6 +335,8 @@ def ece(
     /,
     predictive: Predictive[Posterior] | None = None,
     n_bins: int = 15,
+    *,
+    generator: torch.Generator | None = None,
 ) -> Objective[Posterior]:
     r"""Expected calibration error with equal-width bins, positions pooled.
 
@@ -337,6 +360,10 @@ def ece(
         predictive: The predictive method. `None` means `Linearized()`, resolved against
             the posterior.
         n_bins: The number of equal-width bins on $[0, 1]$, at least 1.
+        generator: Seeds the draws of a sampled predictive (`lk.Linearized(n_samples=64)`,
+            say). One seed is drawn when the objective is built, and every call reuses it,
+            so the objective is a function of the posterior alone, as `lk.Minimize` needs.
+            `None` draws the seed from torch's global RNG.
 
     Returns:
         The objective, a function of a posterior to a detached 0-dim tensor. When called, it
@@ -351,14 +378,18 @@ def ece(
 
     data = _batches(data, "ece")
     pred: Predictive[Posterior] = Linearized() if predictive is None else predictive
+    root = spawn_generator(generator)
 
     def objective(posterior: Posterior) -> torch.Tensor:
         sums: Tensor | None = None
+        n = 0
 
         with torch.no_grad():
             for b in data:
                 y = _targets("ece", b)
-                p, classes = _probs("ece", pred(posterior, b.inputs))
+                d = pred(posterior, b.inputs, generator=generator_for_batch(root, n))
+                p, classes = _probs("ece", d)
+                n += b.size
                 _check_targets("ece", p, classes, y)
 
                 if classes:
