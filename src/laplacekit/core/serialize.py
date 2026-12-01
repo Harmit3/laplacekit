@@ -20,6 +20,7 @@ shape, dtype and a hash of its bytes), and `load` checks the model against it.
 import dataclasses
 import hashlib
 import importlib
+import inspect
 import os
 from collections.abc import Callable, Mapping
 from importlib import metadata
@@ -32,7 +33,7 @@ from typing_extensions import TypeVar
 from laplacekit.core._pytree import PYTREE_CLASSES
 from laplacekit.core.layout import Layout
 from laplacekit.core.likelihoods import Likelihood
-from laplacekit.core.model import ModelFn
+from laplacekit.core.model import ModelFn, _ModuleForward
 from laplacekit.core.posteriors import LaplacePosterior, param_versions
 from laplacekit.core.subsets import Selection, select
 from laplacekit.core.types import StructureError
@@ -123,6 +124,53 @@ def _fingerprint(module: nn.Module | None) -> list[list[str]] | None:
     return out
 
 
+_PLAIN = "module"
+"""The wrapper name of `ModelFn.from_module`, the model of `lk.laplace(module, ...)`."""
+
+
+def _wrapper(model: ModelFn) -> str:
+    """Where the model's forward comes from: `_PLAIN`, or the function that built it.
+
+    A forward defined inside a function (as `lk.transformers.sequence_classification`
+    does) is named by that function, so the name is the same in every process.
+    """
+
+    forward = model.forward
+
+    if isinstance(forward, _ModuleForward):
+        return _PLAIN
+
+    plain = inspect.isfunction(forward) or inspect.ismethod(forward)
+    named: Any = forward if plain else type(forward)
+    qual = str(named.__qualname__).split(".<locals>")[0]
+
+    return f"{named.__module__}:{qual}"
+
+
+def _describe(wrapper: str) -> str:
+    if wrapper == _PLAIN:
+        return "the plain module (lk.laplace(module, ...))"
+
+    module, _, qual = wrapper.partition(":")
+
+    return f"the model {qual}(module) builds (from {module})"
+
+
+def _check_wrapper(saved: str | None, model: ModelFn) -> None:
+    """The model has the forward of the fit; files without the record pass."""
+
+    if saved is None or saved == _wrapper(model):
+        return
+
+    qual = saved.partition(":")[2]
+    fix = "the module" if saved == _PLAIN else f"{qual}(module)"
+
+    raise StructureError(
+        f"load: the posterior was fitted on {_describe(saved)}, and load got "
+        f"{_describe(_wrapper(model))}; pass the same kind of model: lk.load(f, {fix})"
+    )
+
+
 def _check_fingerprint(saved: Any, module: nn.Module | None) -> None:
     """The model is the saved one, as `load_state_dict(strict=True)` checks a module."""
 
@@ -184,7 +232,7 @@ class _Writer:
             return {"tensor": key}
 
         if isinstance(obj, ModelFn):
-            return {"model": _fingerprint(obj.module)}
+            return {"model": {"fingerprint": _fingerprint(obj.module), "forward": _wrapper(obj)}}
 
         if isinstance(obj, torch.dtype):
             return {"dtype": str(obj).removeprefix("torch.")}
@@ -271,6 +319,7 @@ class _Reader:
         self.roots = _trusted_roots()
         self.missing: list[str] = []
         self.checked = False
+        self.wrapper: str | None = None
 
     def _class(self, key: str) -> type:
         """A registered class: imported in this process, or in a trusted package."""
@@ -314,6 +363,16 @@ class _Reader:
 
         if kind == "model":
             if not self.checked:
+                # Files from before 1.1 hold the fingerprint alone.
+                if isinstance(value, dict):
+                    if set(value) != {"fingerprint", "forward"} or not isinstance(
+                        value["forward"], str
+                    ):
+                        raise StructureError("load: malformed model entry")
+
+                    self.wrapper = value["forward"]
+                    value = value["fingerprint"]
+
                 _check_fingerprint(value, self.model.module)
                 self.checked = True
 
@@ -581,7 +640,9 @@ def load(
         ValueError: The file is not a `save` file.
         StructureError: The file is malformed, or names a class or function outside
             laplacekit and its registered plugins; the model differs from the saved one
-            (a parameter or buffer missing, added, or of another shape, dtype or value);
+            (a parameter or buffer missing, added, or of another shape, dtype or value),
+            or is of another kind than the fit's (the plain module for a fit that took
+            `lk.transformers.sequence_classification(model)`, say);
             the saved likelihood lacks a function and no `likelihood` is given; or
             `likelihood` is of another class or has other tensors than the saved one.
     """
@@ -612,6 +673,11 @@ def load(
 
     if not reader.checked and fn.module is not None and _holds_model(obj):
         raise StructureError("load: malformed file, without the model's fingerprint")
+
+    # A posterior over a `Selection` saved its scattering model, which `_attach` rebuilds
+    # around the given one, so only whole-tensor posteriors compare the wrapper.
+    if isinstance(obj, LaplacePosterior) and isinstance(obj.index, Mapping) and not obj.index:
+        _check_wrapper(reader.wrapper, fn)
 
     if likelihood is not None and isinstance(obj, LaplacePosterior):
         _check_likelihood(likelihood, obj.likelihood)

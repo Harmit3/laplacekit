@@ -78,23 +78,29 @@ class ModelFn:
             are neither a tensor nor a mapping.
         """
 
-        def forward(params: Params, inputs: Inputs) -> Outputs:
-            # Only the passed params are variables. The rest of the module is fixed, so it is
-            # passed detached and outputs never depend on it through autograd. A tensor
-            # passed under one name reaches its other names through functional_call's
-            # tying, so none of its names goes into `fixed`.
-            passed = {
-                id(p) for k, p in module.named_parameters(remove_duplicate=False) if k in params
-            }
-            fixed = {k: v.detach() for k, v in module.named_parameters() if id(v) not in passed}
-            merged = {**fixed, **params}
+        return ModelFn(_ModuleForward(module), module)
 
-            if isinstance(inputs, Tensor):
-                return functional_call(module, merged, (inputs,))
 
-            if isinstance(inputs, Mapping):
-                return functional_call(module, merged, (), dict(inputs))
+@dataclasses.dataclass(frozen=True, eq=False)
+class _ModuleForward:
+    """The forward of `ModelFn.from_module`, a class so that posteriors can be pickled."""
 
-            raise TypeError(f"from_module takes a tensor or a mapping, got {type(inputs).__name__}")
+    module: nn.Module
 
-        return ModelFn(forward, module)
+    def __call__(self, params: Params, inputs: Inputs) -> Outputs:
+        # Only the passed params are variables. The rest of the module is fixed, so it is
+        # passed detached and outputs never depend on it through autograd. A tensor passed
+        # under one name reaches its other names through functional_call's tying, so none
+        # of its names goes into `fixed`.
+        module = self.module
+        passed = {id(p) for k, p in module.named_parameters(remove_duplicate=False) if k in params}
+        fixed = {k: v.detach() for k, v in module.named_parameters() if id(v) not in passed}
+        merged = {**fixed, **params}
+
+        if isinstance(inputs, Tensor):
+            return functional_call(module, merged, (inputs,))
+
+        if isinstance(inputs, Mapping):
+            return functional_call(module, merged, (), dict(inputs))
+
+        raise TypeError(f"from_module takes a tensor or a mapping, got {type(inputs).__name__}")

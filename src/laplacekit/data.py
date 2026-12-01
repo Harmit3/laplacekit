@@ -110,8 +110,10 @@ def from_loader(
             `lk.core.generator_for_batch(pass_gen, count)`, where `pass_gen` is
             `lk.core.spawn_generator` of the pass's generator and `count` the examples
             before the item in this pass, so it draws the same numbers on every rerun.
-        n_data: The number of examples over all processes: on several ranks, pass the
-            global count, not this rank's. `None` means unknown.
+        n_data: The number of examples the data stand for. `lk.laplace` scales the
+            curvature and the data fit to it, so a fit on a subsample stands for all
+            `n_data` examples. On several ranks, pass the global count, not this rank's.
+            `None` means the examples seen.
 
     Returns:
         The `Data` source.
