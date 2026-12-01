@@ -29,7 +29,6 @@ from laplacekit.core import (
     Prior,
     Selection,
     Subset,
-    as_pytree,
     fit_curvature,
     replace,
     spawn_generator,
@@ -287,6 +286,7 @@ def laplace(
     # attaching to the user's autograd graph. The posterior gets its own copy below.
     chosen = {k: v.detach() for k, v in chosen.items()}
 
+    _check_deterministic("laplace", lambda x: fn(chosen, x), first.inputs)
     caps: Capabilities = core.probe(fn, likelihood, first, params=chosen)
 
     chosen_approx: HessianApprox[Any] = (
@@ -432,6 +432,37 @@ def _check_prior_fits(
         raise core.StructureError(f"before the data pass: {e}") from e
 
 
+_DETERMINISM_EXAMPLES = 2
+"""The random-forward check runs the model on this many inputs, twice."""
+
+
+def _check_deterministic(what: str, run: Callable[[Inputs], Outputs], inputs: Inputs) -> None:
+    """Raise `CapabilityError` when two runs on the same inputs give other outputs.
+
+    A random forward pass (dropout in training mode, say) makes every curvature and every
+    predictive noisy. The check runs `run` twice on the first inputs, under `no_grad`.
+    """
+
+    def head(t: object) -> object:
+        if isinstance(t, torch.Tensor) and t.ndim > 0:
+            return t[:_DETERMINISM_EXAMPLES]
+
+        return t
+
+    x = tree_map(head, inputs)
+
+    with torch.no_grad():
+        a, b = tree_leaves(run(x)), tree_leaves(run(x))
+
+    for u, v in zip(a, b, strict=True):
+        if isinstance(u, torch.Tensor) and not torch.allclose(u, v, rtol=1e-4, atol=1e-6):
+            raise core.CapabilityError(
+                f"{what}: the model's forward pass is random, since two runs on the same "
+                "inputs give other outputs. Dropout in training mode does this; call "
+                f"model.eval() before {what}"
+            )
+
+
 def predict(
     posterior: P,
     inputs: Inputs,
@@ -500,7 +531,7 @@ def predict(
 
     # A mapping that is not a pytree node (a tokenizer's `BatchEncoding`) becomes a dict, so
     # `select` and the predictive see the same inputs, and `vmap` sees their tensors.
-    inputs = as_pytree(inputs)
+    inputs = core.as_inputs(inputs, "predict")
 
     if select is not None:
         model = posterior.model
@@ -512,5 +543,18 @@ def predict(
         posterior = replace(cast(Any, posterior), model=ModelFn(selected, model.module))
 
     chosen: Predictive[P] = Linearized() if method is None else method
+    mean = core.mean_outputs
 
-    return chosen(posterior, inputs, generator=generator)
+    # After the method, so its own refusals come first: a random forward either fails in
+    # the method (under vmap) or gives a noisy result.
+    try:
+        result = chosen(posterior, inputs, generator=generator)
+    except core.CapabilityError:
+        raise
+    except RuntimeError:
+        _check_deterministic("predict", lambda x: mean(posterior, x), inputs)
+        raise
+
+    _check_deterministic("predict", lambda x: mean(posterior, x), inputs)
+
+    return result

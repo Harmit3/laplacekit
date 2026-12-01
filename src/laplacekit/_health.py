@@ -17,7 +17,6 @@ Discovery reads the installed metadata. A plugin is imported only when `lk.healt
 
 import importlib
 import inspect
-import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from importlib import metadata
@@ -150,7 +149,7 @@ class PluginInfo:
             plugin could not be loaded.
         supports: The record's `supports` range (`""` when the plugin could not be loaded).
         provides: Each name in the plugin module's `__all__`, other than its `Plugin`
-            record and `health` function, paired with the first sentence of its docstring
+            record and `health` function, paired with the first line of its docstring
             (`""` without one).
         error: Why the plugin could not be loaded; `provides` is then empty. `None` when
             it loaded.
@@ -344,7 +343,7 @@ def _plugin(ep: metadata.EntryPoint) -> tuple[HealthCheck, ...]:
 
 
 def _first_line(obj: object) -> str:
-    """The first sentence of the docstring, joined across wrapped lines."""
+    """The first line of the docstring, its summary line."""
 
     # Any other value would show the docstring of its type.
     if not (inspect.isclass(obj) or inspect.isroutine(obj) or inspect.ismodule(obj)):
@@ -355,9 +354,7 @@ def _first_line(obj: object) -> str:
     if not doc:
         return ""
 
-    paragraph = " ".join(doc.split("\n\n")[0].split())
-
-    return re.split(r"(?<=[.!?])\s", paragraph, maxsplit=1)[0]
+    return doc.splitlines()[0].strip()
 
 
 def _provides(ep: metadata.EntryPoint, plugin: Plugin) -> tuple[tuple[str, str], ...]:
