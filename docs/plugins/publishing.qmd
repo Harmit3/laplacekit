@@ -50,7 +50,8 @@ license-files = ["LICENSE"]
 
 `readme` becomes the PyPI page, so write the `README.md` for users: what the plugin adds and the smallest code that uses it.
 `license` is an SPDX expression, and `license-files` puts the license text into the wheel.
-Put your name and the year in `LICENSE`, or replace it with the text of the license you chose.
+In `LICENSE`, add a copyright line with your name and the year, and keep the template's line, since the MIT license asks for it in code that keeps parts of the template.
+Under another license, keep the template's notice for those parts.
 
 ## Getting listed
 
