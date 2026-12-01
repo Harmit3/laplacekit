@@ -259,8 +259,9 @@ def as_pytree(tree: Any) -> Any:
 def same_tree(a: Any, b: Any) -> bool:
     """Whether two pytrees have the same structure and the same leaf values.
 
-    Tensor leaves compare by value in the lower precision of the two, so a float32 and a
-    float64 tensor of the same number are the same. Other leaves compare with `==`.
+    Two floating tensor leaves compare by value in the lower precision of the two, so a
+    float32 and a float64 tensor of the same number are the same. Other tensor pairs compare
+    in their promoted dtype, and other leaves with `==`.
 
     Args:
         a: A pytree.
@@ -281,7 +282,12 @@ def same_tree(a: Any, b: Any) -> bool:
             if u.shape != v.shape:
                 return False
 
-            low = u.dtype if u.element_size() <= v.element_size() else v.dtype
+            # Two floats compare in the lower precision; anything else in the promoted dtype,
+            # so an integer 1 never equals a float 1.5.
+            if u.is_floating_point() and v.is_floating_point():
+                low = u.dtype if u.element_size() <= v.element_size() else v.dtype
+            else:
+                low = torch.promote_types(u.dtype, v.dtype)
 
             if not torch.equal(u.detach().to(low), v.detach().to(low).to(u.device)):
                 return False

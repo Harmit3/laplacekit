@@ -319,7 +319,8 @@ class _Reader:
         self.roots = _trusted_roots()
         self.missing: list[str] = []
         self.checked = False
-        self.wrapper: str | None = None
+        self.wrapper: str | None = None  # of the model entry read last
+        self.wrappers: dict[int, str | None] = {}  # of each posterior's own model, by id
 
     def _class(self, key: str) -> type:
         """A registered class: imported in this process, or in a trusted package."""
@@ -362,17 +363,19 @@ class _Reader:
         down = depth + 1
 
         if kind == "model":
+            # Files from before 1.1 hold the fingerprint alone.
+            self.wrapper = None
+
+            if isinstance(value, dict):
+                if set(value) != {"fingerprint", "forward"} or not isinstance(
+                    value["forward"], str
+                ):
+                    raise StructureError("load: malformed model entry")
+
+                self.wrapper = value["forward"]
+                value = value["fingerprint"]
+
             if not self.checked:
-                # Files from before 1.1 hold the fingerprint alone.
-                if isinstance(value, dict):
-                    if set(value) != {"fingerprint", "forward"} or not isinstance(
-                        value["forward"], str
-                    ):
-                        raise StructureError("load: malformed model entry")
-
-                    self.wrapper = value["forward"]
-                    value = value["fingerprint"]
-
                 _check_fingerprint(value, self.model.module)
                 self.checked = True
 
@@ -453,6 +456,9 @@ class _Reader:
 
         for name, sub in fields.items():
             object.__setattr__(obj, name, self(sub, depth))
+
+            if name == "model":
+                self.wrappers[id(obj)] = self.wrapper
 
         return obj
 
@@ -677,7 +683,7 @@ def load(
     # A posterior over a `Selection` saved its scattering model, which `_attach` rebuilds
     # around the given one, so only whole-tensor posteriors compare the wrapper.
     if isinstance(obj, LaplacePosterior) and isinstance(obj.index, Mapping) and not obj.index:
-        _check_wrapper(reader.wrapper, fn)
+        _check_wrapper(reader.wrappers.get(id(obj)), fn)
 
     if likelihood is not None and isinstance(obj, LaplacePosterior):
         _check_likelihood(likelihood, obj.likelihood)

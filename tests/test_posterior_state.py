@@ -271,3 +271,53 @@ def test_a_file_without_the_wrapper_record_still_loads():
     buf.seek(0)
 
     lk.load(buf, halved(module))
+
+
+# --- review of #22: copies of closures, mixed dtypes, nested posteriors -------------------
+
+
+@pytest.mark.parametrize("kind", ["selection", "wrapper"])
+def test_a_copy_reads_its_own_module(kind):
+    if kind == "selection":
+        torch.manual_seed(0)
+        x, y = torch.randn(32, 2), torch.randn(32, 1)
+        module = nn.Sequential(nn.Linear(2, 8), nn.ReLU(), nn.Linear(8, 1))
+        mask = {"2.weight": torch.tensor([[True, False] * 4])}
+        post = lk.laplace(module, [(x, y)], lk.Gaussian(), subset=lk.subsets.from_mask(mask))
+    else:
+        post, module, x = _wrapped_fit()
+
+    twin = copy.deepcopy(post)
+    want = lk.predict(twin, x[:3]).mean
+
+    with torch.no_grad():
+        module[0].weight.add_(1.0)  # the original's module only
+
+    torch.testing.assert_close(lk.predict(twin, x[:3]).mean, want)
+
+    with torch.no_grad():
+        twin.model.module[0].weight.add_(1.0)
+
+    with pytest.raises(RuntimeError, match="changed in place"):
+        lk.predict(twin, x[:3])
+
+
+def test_same_tree_compares_an_int_and_a_float_by_value():
+    from laplacekit.core._pytree import same_tree
+
+    one, one_and_a_half = torch.tensor(1, dtype=torch.int32), torch.tensor(1.5)
+
+    assert not same_tree(one, one_and_a_half)
+    assert not same_tree(one_and_a_half, one)
+    assert same_tree(one, torch.tensor(1.0))
+
+
+def test_load_checks_the_root_posterior_wrapper_not_its_prior():
+    first, module, x = _wrapped_fit()
+    torch.manual_seed(1)
+    x2, y2 = torch.randn(32, 2), torch.randn(32, 1)
+    second = lk.laplace(module, [(x2, y2)], lk.Gaussian(), prior=first)
+
+    loaded = lk.load(io.BytesIO(_saved_bytes(second)), module)
+
+    torch.testing.assert_close(lk.predict(loaded, x[:3]).mean, lk.predict(second, x[:3]).mean)
