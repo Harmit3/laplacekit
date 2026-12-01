@@ -196,9 +196,10 @@ class MarginalLikelihood:
     r"""Maximize the Laplace marginal likelihood of the fit data. The default tuner.
 
     It tunes the prior precision and the likelihood's learned hyperparameters (the `sigma`
-    of `lk.Gaussian()`) jointly, with L-BFGS on their logs, as laplace-torch's
-    `optimize_prior_precision(method="marglik")`. The marginal likelihood needs the data
-    fit term, so the data must have targets.
+    of `lk.Gaussian()`) together, with L-BFGS on their logs. laplace-torch's
+    `optimize_prior_precision(method="marglik")` tunes the prior precision alone, with
+    Adam, so the two agree only when sigma is fixed, as in `lk.Gaussian(sigma=1.0)`. The
+    marginal likelihood needs the data fit term, so the data must have targets.
 
     Args:
         n_steps: Cap on the L-BFGS iterations.

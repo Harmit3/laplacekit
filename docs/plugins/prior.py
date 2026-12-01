@@ -17,12 +17,15 @@
 # We write a prior with two precisions, one for the weights and one for the biases, and let `lk.laplace` tune both.
 #
 # ```python
+# Op = TypeVar("Op", bound=Operator)
+#
+#
 # class Prior(Protocol):
 #     def log_prob(self, params: Params, /) -> Tensor: ...
 #
 #     def location(self, like: Params, /) -> Params: ...
 #
-#     def add_precision_to[Op: Operator](self, op: Op, /) -> Op: ...
+#     def add_precision_to(self, op: Op, /) -> Op: ...
 #
 #
 # class PriorWithCovariance(Prior, Protocol):
@@ -31,14 +34,20 @@
 #
 # class TunablePrior(Prior, Protocol):
 #     def tunable(self) -> Tensor | Mapping[str, Tensor]: ...
+#
+#
+# class HasExpand(Protocol):
+#     def expand(self, params: Params, /) -> Self: ...
 # ```
 #
 # `cov_mv` lets the predictives push the prior forward.
 # `tunable` tells the hyper tuners which hyperparameters to tune.
+# `expand` builds the prior for the parameters that get the posterior.
+# `subset` picks them, so a prior with one precision per parameter only knows its size once `lk.laplace` calls `expand`.
 
 # %%
 from collections.abc import Mapping
-from typing import TypeVar
+from typing import Self, TypeVar
 
 import torch
 from sklearn.datasets import make_blobs
@@ -55,14 +64,26 @@ class WeightBias:
     """Zero-mean Gaussian prior, one precision for weights, one for biases."""
 
     prior_precision: Mapping[str, Tensor]  # {"weight": ..., "bias": ...}
-    # 1.0 at each bias entry, 0.0 elsewhere, flat over the parameters
-    is_bias: Tensor
+    # 1.0 at each bias entry, 0.0 elsewhere, flat over the parameters;
+    # `expand` sets it
+    is_bias: Tensor | None = None
 
     def __repr__(self) -> str:
         lam = self.prior_precision
         return f"WeightBias(weight={lam['weight']:.3g}, bias={lam['bias']:.3g})"
 
+    def expand(self, params: Params, /) -> Self:
+        parts = [
+            torch.full((p.numel(),), float(p.ndim == 1), dtype=p.dtype)
+            for p in params.values()
+        ]
+
+        return lk.replace(self, is_bias=torch.cat(parts))
+
     def _diagonal(self) -> lk.priors.Diagonal:
+        if self.is_bias is None:
+            raise lk.StructureError("WeightBias needs expand(params) first")
+
         w, b = self.prior_precision["weight"], self.prior_precision["bias"]
 
         return lk.priors.Diagonal(w * (1 - self.is_bias) + b * self.is_bias)
@@ -83,27 +104,21 @@ class WeightBias:
         return self.prior_precision
 
 
-def weight_bias(
-    params: Params, weight: float = 1.0, bias: float = 1.0
-) -> WeightBias:
-    """A `WeightBias` prior over `params`; the 1-d tensors are the biases."""
+def weight_bias(weight: float = 1.0, bias: float = 1.0) -> WeightBias:
+    """A `WeightBias` prior; the 1-d tensors are the biases."""
 
-    parts = [
-        torch.full((p.numel(),), float(p.ndim == 1), dtype=p.dtype)
-        for p in params.values()
-    ]
-    prior_precision = {
-        "weight": torch.tensor(weight),
-        "bias": torch.tensor(bias),
-    }
-
-    return WeightBias(prior_precision, torch.cat(parts))
+    return WeightBias(
+        {"weight": torch.tensor(weight), "bias": torch.tensor(bias)}
+    )
 
 
 # %% [markdown]
 # The prior is a [`@lk.core.pytree`](pytrees.qmd), so a tuner can find its tensors.
 # Every method hands the work to a built-in `Diagonal` with the right entries.
+# Which entries are biases depends on the parameters, and `weight_bias` doesn't see them.
+# `lk.laplace` calls `expand` with the parameters it fits, and `expand` marks the biases among them.
 # We fit an MLP on four blobs and put the posterior on all its parameters, once with our prior and once with the default `Isotropic`.
+# There is no scikit-learn in the template, so add it first with `uv add --dev scikit-learn`.
 
 # %%
 x_np, y_np = make_blobs(
@@ -122,9 +137,7 @@ for _ in range(300):
     nn.functional.cross_entropy(model(x), y).backward()
     opt.step()
 
-params = dict(model.named_parameters())
-
-for prior in (weight_bias(params), lk.priors.Isotropic(1.0)):
+for prior in (weight_bias(), lk.priors.Isotropic(1.0)):
     post = lk.laplace(
         model,
         [(x, y)],
@@ -145,6 +158,23 @@ for prior in (weight_bias(params), lk.priors.Isotropic(1.0)):
 # The marginal likelihood goes up by a few nats.
 # Since `Isotropic` is the special case of equal precisions, the best `WeightBias` can't do worse.
 # Here, the second precision buys only a little.
+#
+# Since `lk.laplace` expands the prior, the same `weight_bias()` works on any subset.
+# On the last layer alone:
+
+# %%
+post = lk.laplace(
+    model,
+    [(x, y)],
+    likelihood=lk.Categorical(),
+    subset=lk.subsets.last_layer,
+    hessian_approx=lk.DiagGGN(),
+    prior=weight_bias(),
+)
+print(post.prior)
+
+# %% [markdown]
+# A prior built for all the parameters would have the wrong size here, and `lk.laplace` would raise `StructureError` before the fit.
 #
 # We used `lk.DiagGGN()` on purpose.
 # A vector precision has to be added to the curvature entry by entry, and a Kronecker-factored curvature such as KFAC has no room for that.
@@ -167,6 +197,7 @@ for prior in (weight_bias(params), lk.priors.Isotropic(1.0)):
 # ## The test
 #
 # `lk.testing.check_prior` checks the contract in float64.
+# There is no `lk.laplace` here to expand the prior, so we call `expand` ourselves.
 # The `log_prob` must be finite, `add_precision_to` must keep each operator's type, and `cov_mv` must be the inverse of the precision.
 # Since our prior is a `TunablePrior`, `tunable` must also return its own positive leaves.
 # On top of that, we compare the density and the precision against a reference built from `torch.distributions`.
@@ -174,12 +205,13 @@ for prior in (weight_bias(params), lk.priors.Isotropic(1.0)):
 
 # %%
 def test_weight_bias():
-    p64 = {k: v.detach().double() for k, v in params.items()}
-    prior = weight_bias(p64, weight=2.0, bias=0.5)
+    p64 = {k: v.detach().double() for k, v in model.named_parameters()}
+    prior = weight_bias(weight=2.0, bias=0.5).expand(p64)
 
     lk.testing.check_prior(prior, p64)
 
     assert isinstance(prior, lk.core.TunablePrior)
+    assert isinstance(prior, lk.core.HasExpand)
 
     std = {k: (0.5 if p.ndim == 1 else 2.0) ** -0.5 for k, p in p64.items()}
     want = sum(

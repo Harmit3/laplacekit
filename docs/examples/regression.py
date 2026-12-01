@@ -147,6 +147,13 @@ print(
 )
 
 # %% [markdown]
+# To flag inputs unlike the training data, we use the epistemic standard deviation, not the total.
+# Near the data, $\sigma^2$ makes up most of the total variance, so the total grows much less than the epistemic part on such inputs.
+#
+# On held-out data, the intervals of the default last-layer posterior can cover fewer targets than they should.
+# If so, we can put the posterior on every weight with `subset=lk.subsets.all`.
+# If the noise grows with the target, [Heteroscedastic regression](heteroscedastic.py) learns the noise per input instead.
+#
 # ## Noise per output
 #
 # A network with $C$ outputs can have a different noise level on each, $p(y \mid f) = \mathcal{N}(y \mid f, \mathrm{diag}(\sigma^2))$ with $\sigma = (\sigma_1, \dots, \sigma_C)$.

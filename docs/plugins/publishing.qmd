@@ -9,6 +9,8 @@ uv build
 uv publish
 ```
 
+Fill in [the metadata](#the-metadata) first, or the PyPI page is empty.
+
 ## Names and dependencies
 
 Name the distribution `laplacekit-<name>` and the import package `laplacekit_<name>`, where `<name>` is usually the library the plugin wraps.
@@ -30,6 +32,26 @@ Then a class that misses a protocol method is marked in red for everyone who ope
 
 Pin the wrapped library as tightly as the plugin needs.
 **laplacekit** itself pins `curvlinops-for-pytorch==3.0.1`, since its KFAC adapter reads private attributes of that version.
+
+## The metadata
+
+There is no `readme` or `license-files` in the template's `pyproject.toml`, and its `authors` and `LICENSE` name the template's author.
+Built as it is, the package gets an empty PyPI page, and there is no license file in the wheel.
+Add your own:
+
+```toml
+[project]
+name = "laplacekit-mylib"
+description = "What it adds, in one sentence"
+readme = "README.md"
+authors = [{ name = "Your Name", email = "you@example.com" }]
+license = "MIT"
+license-files = ["LICENSE"]
+```
+
+`readme` becomes the PyPI page, so write the `README.md` for users: what the plugin adds and the smallest code that uses it.
+`license` is an SPDX expression, and `license-files` puts the license text into the wheel.
+Put your name and the year in `LICENSE`, or replace it with the text of the license you chose.
 
 ## Getting listed
 

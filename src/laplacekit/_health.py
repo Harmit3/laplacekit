@@ -410,7 +410,7 @@ def plugins() -> Plugins:
 
 
 def health() -> HealthReport:
-    """HealthCheck the install: the core, then each plugin registered under `laplacekit.plugins`.
+    """Check the install: the core, then each plugin registered under `laplacekit.plugins`.
 
     Core checks: the torch version floor, the exact Curvlinops pin, a probe of a 2-layer
     CPU MLP (vjp, jvp, vmap, vjp_twice) and float64 support. Each plugin gets a `supports`

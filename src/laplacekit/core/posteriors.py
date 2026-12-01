@@ -394,18 +394,18 @@ class Prior(Protocol):
     """Anything that can be the prior of a Laplace update."""
 
     def log_prob(self, params: Params, /) -> Tensor:
-        r"""Log density of the posterior at `params`.
+        r"""Log density of the prior at `params`.
 
         Args:
-            params: Parameter mapping with the posterior's keys and shapes.
+            params: Parameter mapping with the prior's keys and shapes.
 
         Returns:
-            A 0-dim tensor, $\log q(\theta)$.
+            A 0-dim tensor, $\log p(\theta)$.
         """
 
     @abstractmethod
     def location(self, like: Params, /) -> Params:
-        """The posterior's mean, shaped like `like`.
+        """The prior's mean, shaped like `like`.
 
         Args:
             like: Parameter mapping whose names, shapes, dtypes and devices the mean must
@@ -422,7 +422,7 @@ class Prior(Protocol):
 
     @abstractmethod
     def add_precision_to(self, op: Op, /) -> Op:
-        r"""The operator plus the posterior's precision $\Lambda_0$.
+        r"""The operator plus the prior's precision $\Lambda_0$.
 
         A Laplace update calls it on the scaled curvature to form the posterior precision
         (see `LaplacePosterior`).
@@ -442,14 +442,14 @@ class Prior(Protocol):
 
 @runtime_checkable
 class PriorWithCovariance(Prior, Protocol):
-    """A weight posterior that can be pushed forward: it multiplies by its covariance."""
+    """A prior that the predictives can push forward, because it multiplies by its covariance."""
 
     @abstractmethod
     def cov_mv(self, v: Params, /) -> Params:
-        r"""The product $\Sigma v$ with the posterior's covariance $\Sigma$.
+        r"""The product $\Sigma_0 v$ with the prior's covariance $\Sigma_0$.
 
         Args:
-            v: Parameter mapping with the posterior's keys and shapes.
+            v: Parameter mapping with the prior's keys and shapes.
 
         Returns:
             $\Sigma v$, a parameter mapping.
