@@ -159,7 +159,8 @@ for prior in (weight_bias(), lk.priors.Isotropic(1.0)):
 # Since `Isotropic` is the special case of equal precisions, the best `WeightBias` can't do worse.
 # Here, the second precision buys only a little.
 #
-# Since `lk.laplace` expands the prior, the same `weight_bias()` works on any subset.
+# Since `lk.laplace` expands the prior, the same `weight_bias()` works on any subset of whole tensors.
+# A subset of single entries (`lk.subsets.from_mask`, say) turns each selection into a 1-d tensor, and `WeightBias` would take them all for biases.
 # On the last layer alone:
 
 # %%
