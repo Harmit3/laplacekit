@@ -295,3 +295,47 @@ def same_tree(a: Any, b: Any) -> bool:
             return False
 
     return True
+
+
+@runtime_checkable
+class _ArrayLike(Protocol):
+    """An array that is not a tensor (a NumPy array, say)."""
+
+    def __array__(self, *args: Any, **kwargs: Any) -> Any: ...
+
+
+def as_inputs(inputs: Any, what: str) -> Any:
+    """Inputs of a prediction as a pytree, with no array that isn't a tensor.
+
+    A mapping that torch's pytree treats as a leaf becomes a `dict` (see `as_pytree`).
+    Leaves that are not arrays (an `int` time step, say) pass as they are.
+
+    ```python
+    inputs = lk.core.as_inputs(inputs, "my_predictive")
+    ```
+
+    Args:
+        inputs: A tensor, or a pytree of them (a mapping, say).
+        what: The name of the caller, for the error.
+
+    Returns:
+        The inputs, after `as_pytree`.
+
+    Raises:
+        TypeError: A leaf is an array but not a tensor (a NumPy array, say).
+    """
+
+    tree = as_pytree(inputs)
+
+    for path, leaf in _pt.tree_flatten_with_path(tree)[0]:
+        if isinstance(leaf, torch.Tensor) or not isinstance(leaf, _ArrayLike):
+            continue
+
+        where = f" at {_pt.keystr(path).removeprefix('[').removesuffix(']')}" if path else ""
+
+        raise TypeError(
+            f"{what} takes inputs as a tensor or a mapping of tensors, got "
+            f"{type(leaf).__name__}{where}; convert it with torch.as_tensor"
+        )
+
+    return tree

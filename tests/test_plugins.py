@@ -96,6 +96,14 @@ class Instance:
     """The type of an instance."""
 
 
+def cited():
+    """ELLA (Deng et al., 2024), a GP with a low-rank kernel. Then more detail."""
+
+
+def abbreviated():
+    """A prior over e.g. convolutions, scaled by fan-in."""
+
+
 def good_health():
     return (HealthCheck("dep", "ok", "1.2"),)
 
@@ -298,12 +306,16 @@ def test_first_party_plugins_define_their_names_in_modules(name):
         assert set(module.__all__) <= set(pkg.__all__), info.name
 
 
-def test_provides_shows_the_whole_first_sentence(monkeypatch):
+def test_provides_shows_the_first_line(monkeypatch):
+    """The summary line, as the docs and the plugin template's test read it (issue #18)."""
+
     installed(monkeypatch, "0.1a0")
     fake_module(
         monkeypatch,
         "fake_c",
         wrapped=wrapped,
+        cited=cited,
+        abbreviated=abbreviated,
         instance=Instance(),
         plugin=lk.Plugin(supports=SUPPORTS),
     )
@@ -314,7 +326,9 @@ def test_provides_shows_the_whole_first_sentence(monkeypatch):
     (c,) = lk.plugins()
 
     assert c.provides == (
-        ("wrapped", "Make a thing from a long description that wraps onto a second line."),
+        ("wrapped", "Make a thing from a long description that wraps"),
+        ("cited", "ELLA (Deng et al., 2024), a GP with a low-rank kernel. Then more detail."),
+        ("abbreviated", "A prior over e.g. convolutions, scaled by fan-in."),
         ("instance", ""),
     )
 

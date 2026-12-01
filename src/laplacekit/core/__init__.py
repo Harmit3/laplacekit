@@ -1,7 +1,15 @@
 """Core protocols and shared machinery."""
 
 from laplacekit.core._functorch import is_transformed
-from laplacekit.core._pytree import as_pytree, pytree, replace, static, tree_leaves, tree_map
+from laplacekit.core._pytree import (
+    as_inputs,
+    as_pytree,
+    pytree,
+    replace,
+    static,
+    tree_leaves,
+    tree_map,
+)
 from laplacekit.core.curvature import (
     BlockRule,
     BlockStat,
@@ -238,6 +246,7 @@ __all__ = [
     "Strategy",
     "Prior",
     "WeightPosterior",
+    "as_inputs",
     "as_pytree",
     "check_function_args",
     "check_outputs_args",
