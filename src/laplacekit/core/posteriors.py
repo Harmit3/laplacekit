@@ -1669,8 +1669,8 @@ def predict_outputs(
     entries, and the inputs go in groups, so without autograd a chunk's rows and their
     product with $\Sigma$ hold at most $2^{24}$ entries together, whatever the batch size,
     or $2 \cdot \text{chunk} \cdot P$ when one input needs more (with autograd recording,
-    the graph keeps more, and the covariance product may hold its own temporaries). Smaller chunks use less
-    memory and take more VJPs.
+    the graph keeps more, and the covariance product may hold its own temporaries).
+    Smaller chunks use less memory and take more VJPs.
     Each chunk's rows are recomputed for every later chunk, so with $E$ output entries the
     cost is $(E / \text{chunk} + 1) / 2$ times one Jacobian.
 
