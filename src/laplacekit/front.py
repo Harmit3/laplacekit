@@ -324,9 +324,14 @@ def laplace(
     stats = tree_map(_detach, done.stats)
     last = stats[-1]
 
+    # An example of weight w counts as w examples, so the data seen weigh the curvature's
+    # total weight. A given `n_data` scales the data fit as it scales the curvature; on
+    # several ranks the statistics are all-reduced, so the global count gives a factor of 1.
     size = src.n_data
     dtype = core.stat_dtype(next(iter(chosen.values())).dtype)
-    n_data = torch.tensor(float(size), dtype=dtype) if size is not None else done.count.to(dtype)
+    seen = last.curvature.total_weight.to(dtype)
+    n_data = torch.tensor(float(size), dtype=dtype) if size is not None else seen
+    scale = None if size is None else n_data / seen
 
     provenance = (
         ("subset", f"{subset_name} {_shapes(chosen)}"),
@@ -342,6 +347,9 @@ def laplace(
         fit.posterior(result, prior=chosen_prior, n_data=n_data).snapshot(),
     )
     data_fit = () if last.data_fit is None else (last.data_fit,)
+
+    if scale is not None and last.data_fit is not None:
+        data_fit = (last.data_fit * scale.to(last.data_fit.dtype),)
     post = dataclasses.replace(fitted, provenance=provenance, data_fit=data_fit, index=index)
 
     if hyper_tuner is None:

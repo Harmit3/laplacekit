@@ -325,7 +325,10 @@ class Diagonal:
             if lam.numel() != sum(sizes):
                 raise StructureError(
                     f"Diagonal prior has {lam.numel()} entries, the per-block operator "
-                    f"(BlockDiag or Joint) needs {sum(sizes)}"
+                    f"(BlockDiag or Joint) needs {sum(sizes)}, so the prior is for other "
+                    "parameters than the posterior's (another subset?). Build it for the "
+                    "posterior's parameters, or give the prior an `expand(params)` method "
+                    "(lk.core.HasExpand) so that lk.laplace builds it for them"
                 )
 
             parts = dict(zip(by_block, torch.split(lam, sizes), strict=True))

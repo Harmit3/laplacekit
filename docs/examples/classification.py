@@ -39,9 +39,10 @@ import laplacekit as lk
 #
 # First, we create a toy 4-class dataset $\mathcal{D}$ with $N = 500$ points.
 # The network is a two-layer ReLU feature extractor with batch norm, followed by a linear last layer without bias.
-# We train it full batch with weight decay $5 \times 10^{-4}$.
+# We train it full batch with weight decay $\delta = 5 \times 10^{-4}$.
 # Note that the weight decay can be seen as the precision of a Gaussian prior.
-# We use it as $\lambda$ for the Laplace approximation below.
+# The training objective, the mean cross-entropy plus the weight decay term, is the negative log posterior divided by $N$.
+# So the prior precision that matches the weight decay is $\lambda = N \delta = 0.25$, and we use it below.
 
 # %%
 x_np, y_np = make_blobs(
@@ -81,14 +82,14 @@ print("final loss:", round(loss.item(), 3))
 # ## One line
 #
 # `lk.laplace` takes the trained model, an iterable of `(inputs, targets)` batches, and a likelihood.
-# We set $\lambda$ to the weight decay and switch off its tuning for now; we come back to it later.
+# We set $\lambda = N \delta$ and switch off its tuning for now; we come back to it later.
 
 # %%
 post = lk.laplace(
     model,
     loader,
     likelihood=lk.Categorical(),
-    prior=lk.priors.Isotropic(5e-4),
+    prior=lk.priors.Isotropic(len(x) * 5e-4),
     hyper_tuner=None,
 )
 print(post)
@@ -113,10 +114,12 @@ print(post)
 # The default predictive then uses the probit approximation,
 #
 # $$
-#   p(y = k \mid x, \mathcal{D}) \approx \mathrm{softmax}_k \left( \frac{m(x)}{\sqrt{1 + \frac{\pi}{8} \, \mathrm{diag} \, V(x)}} \right) ,
+#   p(y = k \mid x, \mathcal{D}) \approx \mathrm{softmax}_k \left( \frac{C m(x)}{\sqrt{1 + \frac{\pi}{8} \, \mathrm{diag} \big( C V(x) C \big)}} \right) ,
 # $$
 #
-# with the division taken elementwise, after subtracting the mean over the classes from the logits.
+# with the division taken elementwise.
+# The matrix $C = I - \frac{1}{K} \mathbf{1} \mathbf{1}^\top$ subtracts the mean over the $K$ classes from the logits.
+# The softmax ignores that mean, so the probit takes the mean and the variance of the centered logits $C f$.
 #
 # The plots show the confidence, i.e., the highest class probability, on a grid that reaches well past the data.
 # Both panels share the same color levels.
@@ -171,8 +174,9 @@ plt.show()
 
 # %% [markdown]
 # Notice how the MAP network is confident almost everywhere, even far from the data.
-# The Laplace predictive is confident only near the training points and falls toward chance, $0.25$, away from them.
+# The Laplace predictive is less confident away from the training points, and toward the bottom left, it falls to chance, $0.25$.
 # This is because, for a ReLU network, $\lVert \phi(x) \rVert$ grows as $x$ moves away from the data, and with it the variance $V(x)$.
+# The logit mean $m(x)$ grows too, though, so in some directions, here toward the top and the right, the predictive stays almost as confident as the MAP network.
 # To put numbers on this, we compute the mean confidence on the training points and on the grid points more than 5 units away from every training point.
 
 # %%
@@ -191,11 +195,11 @@ summarize("Laplace", lap_on, lap_conf)
 # %% [markdown]
 # ## The prior
 #
-# So far, $\lambda$ was the weight decay.
+# So far, $\lambda$ was $N \delta$.
 # By default, `lk.laplace` instead picks $\lambda$ by maximizing the log marginal likelihood (see [Choosing a curvature](curvature.py) for its formula).
-# Here, it picks a $\lambda$ much larger than the weight decay, printed below.
+# Here, it picks a $\lambda$ about four times $N \delta$, printed below.
 # A larger $\lambda$ shrinks $\Lambda^{-1}$, and with it $V(x)$.
-# So the predictive is confident over a much wider region, and the mean confidence far away goes up.
+# So the predictive is confident over a wider region, and the mean confidence far away goes up.
 # That is, the prior decides how fast the confidence falls off away from the data.
 
 # %%
@@ -204,11 +208,11 @@ print("tuned prior precision:", float(tuned.prior.prior_precision))
 tuned_conf = lk.predict(tuned, grid).probs.max(-1).values
 tuned_on = lk.predict(tuned, x).probs.max(-1).values
 summarize("Laplace (tuned prior)", tuned_on, tuned_conf)
-fig2 = show([lap_conf, tuned_conf], ["Prior = weight decay", "Tuned prior"])
+fig2 = show([lap_conf, tuned_conf], [r"$\lambda = N\delta$", "Tuned prior"])
 plt.show()
 
 # %% [markdown]
-# The tuned $\lambda$ is about 1.05, and the mean confidence far away goes from 0.33 to 0.76.
+# The tuned $\lambda$ is about 1.05, and the mean confidence far away goes from 0.63 to 0.76.
 # The marginal likelihood only looks at the training data, so nothing in it asks for low confidence far from the data.
 # If we want the faster fall-off, we keep a small $\lambda$ of our own with `prior=` and `hyper_tuner=None`, as above.
 #
@@ -281,9 +285,9 @@ for name, p in {"weight decay": post, **picked}.items():
 # On the grid, the marginal likelihood picks $\lambda = 1$, next to the 1.05 that the default tuner found above.
 # All three held-out objectives go for more: the NLL picks $\lambda \approx 178$, the ECE $\lambda = 10$, and the Brier score $\lambda = 10^6$.
 # At $\lambda = 10^6$, the posterior has almost no variance left, and the predictive is the MAP network's.
-# With `lk.Minimize` instead of the grid, the Brier score keeps raising $\lambda$ to about $1.2 \times 10^6$.
+# With `lk.Minimize` instead of the grid, the Brier score keeps raising $\lambda$ to about $3 \times 10^5$.
 # The scores of the three choices barely differ: the NLL is 0.082 or 0.083, and the Brier score 0.036 or 0.037.
-# Against the weight decay, which gives an NLL of 0.170 and an ECE of 0.089, every tuned $\lambda$ does better on the validation points.
+# Against $N \delta$, which gives an NLL of 0.095 and an ECE of 0.034, every tuned $\lambda$ does better on the validation points.
 #
 # Far from the data, the picture is different.
 # The validation points come from the same blobs as the training points, so none of these objectives sees that region.
@@ -321,7 +325,7 @@ for name, p in {"weight decay": post, **picked}.items():
 # It divides $\mu'$ by $\sqrt{c}$, with $c = \bar{v}' / \sqrt{K / 2}$ and $\bar{v}'$ the average of the $v'_k$.
 #
 # The bridge is a link, like the probit, so we pass it to `lk.Linearized`.
-# We use the posterior with the weight decay as the prior again, and compare the three links on the confidence plots from before.
+# We use the posterior with $\lambda = N \delta$ again, and compare the three links on the confidence plots from before.
 
 # %%
 bridge = lk.Linearized(link=lk.Bridge())
@@ -357,10 +361,10 @@ print(
 )
 
 # %% [markdown]
-# Far away, the corrected variances are huge, 4165 on average, but they are all huge: the largest is, by the median, only 2.1 times the smallest.
+# Far away, the corrected variances are large, 114 on average, but they are all large: the largest is, by the median, only 1.6 times the smallest.
 # Their size cancels in the mean of the plain bridge, and what is left is close to the softmax of $\mu'$.
-# The normalized bridge divides the logits by the root of that size, and its confidence far away drops to 0.32, close to the probit's 0.33.
-# On the data, though, it is the least confident of the three, at 0.73.
+# The normalized bridge divides the logits by the root of that size, and its confidence far away drops to 0.43, below the probit's 0.63.
+# On the data, though, it is the least confident of the three, at 0.92.
 #
 # With two classes, $v'_1 = v'_2$ always, since $\mathbf{1}^\top f = 0$ ties $f_2$ to $-f_1$.
 # Then $\alpha_k \propto e^{\mu'_k}$, and the plain bridge is the softmax of $\mu'$, whatever the covariance.

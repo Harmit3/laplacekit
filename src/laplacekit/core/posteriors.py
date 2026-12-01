@@ -23,11 +23,24 @@ from torch import Tensor
 from torch.func import jvp, vjp, vmap
 from typing_extensions import TypeAliasType, TypeVar
 
-from laplacekit.core._pytree import as_inputs, pytree, replace, static, tree_map
+from laplacekit.core._pytree import (
+    as_inputs,
+    pytree,
+    replace,
+    same_tree,
+    static,
+    tree_map,
+)
 from laplacekit.core._seed import _Seed
 from laplacekit.core.curvature import stat_dtype
 from laplacekit.core.layout import Layout
-from laplacekit.core.likelihoods import MAX_DENSE_EVENT, Likelihood, curvature_scale, log_lik
+from laplacekit.core.likelihoods import (
+    MAX_DENSE_EVENT,
+    Likelihood,
+    curvature_scale,
+    log_lik,
+    unit,
+)
 from laplacekit.core.model import ModelFn
 from laplacekit.core.ops import BlockDiag, HasBlocks, Joint, Operator
 from laplacekit.core.types import (
@@ -396,18 +409,18 @@ class Prior(Protocol):
     """Anything that can be the prior of a Laplace update."""
 
     def log_prob(self, params: Params, /) -> Tensor:
-        r"""Log density of the posterior at `params`.
+        r"""Log density of the prior at `params`.
 
         Args:
-            params: Parameter mapping with the posterior's keys and shapes.
+            params: Parameter mapping with the prior's keys and shapes.
 
         Returns:
-            A 0-dim tensor, $\log q(\theta)$.
+            A 0-dim tensor, $\log p(\theta)$.
         """
 
     @abstractmethod
     def location(self, like: Params, /) -> Params:
-        """The posterior's mean, shaped like `like`.
+        """The prior's mean, shaped like `like`.
 
         Args:
             like: Parameter mapping whose names, shapes, dtypes and devices the mean must
@@ -424,7 +437,7 @@ class Prior(Protocol):
 
     @abstractmethod
     def add_precision_to(self, op: Op, /) -> Op:
-        r"""The operator plus the posterior's precision $\Lambda_0$.
+        r"""The operator plus the prior's precision $\Lambda_0$.
 
         A Laplace update calls it on the scaled curvature to form the posterior precision
         (see `LaplacePosterior`).
@@ -444,14 +457,14 @@ class Prior(Protocol):
 
 @runtime_checkable
 class PriorWithCovariance(Prior, Protocol):
-    """A weight posterior that can be pushed forward: it multiplies by its covariance."""
+    """A prior that the predictives can push forward, because it multiplies by its covariance."""
 
     @abstractmethod
     def cov_mv(self, v: Params, /) -> Params:
-        r"""The product $\Sigma v$ with the posterior's covariance $\Sigma$.
+        r"""The product $\Sigma_0 v$ with the prior's covariance $\Sigma_0$.
 
         Args:
-            v: Parameter mapping with the posterior's keys and shapes.
+            v: Parameter mapping with the prior's keys and shapes.
 
         Returns:
             $\Sigma v$, a parameter mapping.
@@ -907,6 +920,80 @@ class LaplacePosterior(Generic[_Op, _Pr, _L_co]):  # noqa: UP046
         versions = {**self.versions, **{k: v._version for k, v in mean.items()}}
 
         return replace(self, mean=mean, versions=versions)
+
+    def __replace__(self, /, **changes: Any) -> Self:
+        """A copy with `changes`, refusing a likelihood that the curvature doesn't hold.
+
+        The fit applies the likelihood's fit-time part (`unit()`, a fixed sigma, say) to the
+        curvature, so a new likelihood must have the same one. Late hyperparameters (a
+        learned sigma) may change.
+
+        Args:
+            **changes: The new values, by field name.
+
+        Returns:
+            The copy.
+
+        Raises:
+            StructureError: The new likelihood's fit-time part differs from the fit's.
+        """
+
+        if "likelihood" in changes:
+            new = changes["likelihood"]
+
+            if not same_tree(_fit_time(self.likelihood), _fit_time(new)):
+                raise StructureError(
+                    f"replace: the likelihood {new!r} applies other values at fit time than "
+                    f"the fit's {self.likelihood!r}, so the curvature holds the old ones; refit "
+                    "with the new likelihood. A learned sigma changes late: after a fit with "
+                    "lk.Gaussian(), use lk.replace(post, likelihood=lk.replace(post.likelihood, "
+                    "sigma=...))"
+                )
+
+        return dataclasses.replace(self, **changes)
+
+    def _counters(self) -> dict[str, int | None]:
+        """The current version counter of each name in `versions` (`None` when gone)."""
+
+        module = self.model.module
+        live = dict(module.named_parameters()) if module is not None else {}
+        params = {**live, **self.mean}
+
+        return {n: params[n]._version if n in params else None for n in self.versions}
+
+    def __getstate__(self) -> dict[str, Any]:
+        """The fields, with each counter's drift since the fit in place of `versions`.
+
+        A copy (`copy.deepcopy`, `pickle`, `torch.save`) gets new tensors with new
+        counters. `__setstate__` adds the drift to those, so the copy is stale exactly when
+        the original is.
+        """
+
+        state = dict(self.__dict__)
+        now = self._counters()
+        state["versions"] = {
+            n: (None if now[n] is None else cast(int, now[n]) - v) for n, v in self.versions.items()
+        }
+
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Restore the fields, and `versions` from the copy's counters and the drift."""
+
+        drift = state["versions"]
+
+        for k, v in state.items():
+            object.__setattr__(self, k, v)
+
+        now = self._counters()
+        object.__setattr__(
+            self,
+            "versions",
+            {
+                n: (now[n] - d if now[n] is not None and d is not None else -1)
+                for n, d in drift.items()
+            },
+        )
 
     def check_versions(self) -> None:
         """Raise `RuntimeError` if a parameter changed in place since the fit.
@@ -2074,3 +2161,12 @@ def _outside_level() -> int:
         frame, level = frame.f_back, level + 1
 
     return level
+
+
+def _fit_time(lik: Any) -> Any:
+    """The likelihood tree with each leaf likelihood replaced by its `unit()`."""
+
+    if isinstance(lik, Mapping):
+        return {k: _fit_time(v) for k, v in lik.items()}
+
+    return unit(lik)

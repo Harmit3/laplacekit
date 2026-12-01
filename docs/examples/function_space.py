@@ -78,11 +78,10 @@ from laplacekit import function_space as fs
 # %% [markdown]
 # ## Data and model
 #
-# The data and the training are those of the classification page: $N = 500$ points in 4 classes, and a ReLU network with batch norm trained with weight decay $5 \times 10^{-4}$.
+# The data and the training are those of the classification page: $N = 500$ points in 4 classes, and a ReLU network with batch norm trained with weight decay $\delta = 5 \times 10^{-4}$.
 # We also draw 200 validation points from the same four clusters, which we use later to tune the prior.
 # After training, we switch the model to float64.
-# With $\lambda = 5 \times 10^{-4}$, the prior variance is $2000$ and the covariance entries reach the hundreds of thousands.
-# So in float32, the comparison below would mostly show rounding errors.
+# In float32, the comparisons below would mostly show rounding errors.
 
 # %%
 x_np, y_np, centers = make_blobs(
@@ -126,14 +125,14 @@ val = [lk.Batch(torch.tensor(xv_np), torch.tensor(yv_np))]
 # %% [markdown]
 # ## Weight space and function space
 #
-# The weight-space posterior is the one of the classification page: the dense GGN of the last layer, with $\lambda$ set to the weight decay.
+# The weight-space posterior is the one of the classification page: the dense GGN of the last layer, with $\lambda = N \delta = 0.25$.
 # The function-space version is `fs.laplace`, with `fs.SubsetOfData(n_subset=...)` as the method.
 # It draws $m$ training inputs uniformly without replacement and returns a GP conditioned on them.
 # We take $m \in \{50, 200, 500\}$, where $m = 500$ is the whole training set.
 
 # %%
 lik = lk.Categorical()
-prior = lk.priors.Isotropic(torch.tensor(5e-4, dtype=torch.float64))
+prior = lk.priors.Isotropic(torch.tensor(500 * 5e-4, dtype=torch.float64))
 
 post = lk.laplace(
     model,
@@ -302,8 +301,8 @@ print(f"SoD, m = 50      validation NLL {float(nll(tuned_gp)):.4f} (tuned)")
 
 # %% [markdown]
 # The tuned GP on 50 points matches the tuned weight posterior on the validation data.
-# Both pick a $\lambda$ between 10 and 20, far above the weight decay.
-# The mean confidence far from the data goes from $0.28$ (the GP) and $0.33$ (the weights) to $0.89$.
+# Both pick a $\lambda$ between 10 and 20, far above $N \delta = 0.25$.
+# The mean confidence far from the data goes from $0.54$ (the GP) and $0.63$ (the weights) to $0.89$.
 # That is, far away, both are now close to the MAP.
 # The validation points come from the four clusters, so the NLL rewards confidence and can't see what happens away from them.
 # It barely tells the tuned GP from the MAP itself: $0.1346$ against $0.1360$.

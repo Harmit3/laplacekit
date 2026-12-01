@@ -483,11 +483,16 @@ for i, text in enumerate(ood):
 # The validation sentences come from the same distribution as the training data, so their NLL rewards a sharp predictive, and the MAP model is already sharp.
 #
 # `laplace_lora` tunes $\lambda$ on the marginal likelihood by default, which here costs NLL on the clean test sentences: 0.827, against 0.343 for MAP.
-# When that matters more than the far-OOD sentences, we can fix $\lambda$ in the call, or minimize the validation NLL `nll` from above with `lk.Minimize` instead of `lk.GridSearch`:
+# When that matters more than the far-OOD sentences, we can fix $\lambda$ in the call, here to 1000, or minimize the validation NLL `nll` from above with `lk.Minimize` instead of `lk.GridSearch`:
 #
 # ```python
 # post = lk.transformers.laplace_lora(
-#     model, batches, task=task, n_data=len(train), prior=lk.priors.Isotropic(λ), hyper_tuner=None
+#     model,
+#     batches,
+#     task=task,
+#     n_data=len(train),
+#     prior=lk.priors.Isotropic(1000.0),
+#     hyper_tuner=None,
 # )
 # post = lk.tune(post, lk.Minimize(nll))
 # ```

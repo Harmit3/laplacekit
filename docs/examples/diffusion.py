@@ -136,7 +136,7 @@ print(post)
 
 # %% [markdown]
 # `lk.curvature.default` picked the dense GGN, i.e., the full $289 \times 289$ matrix, since the block has at most 4096 parameters.
-# The marginal likelihood chose $\lambda \approx 650$.
+# The marginal likelihood chose $\lambda \approx 700$.
 #
 # ### Under the hood
 #

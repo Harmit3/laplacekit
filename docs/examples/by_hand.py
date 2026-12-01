@@ -51,9 +51,10 @@ import laplacekit as lk
 # %% [markdown]
 # ## Data and model
 #
-# The data and the training are those of the classification page: $N = 500$ points in 4 classes, and a ReLU network with batch norm trained with weight decay $5 \times 10^{-4}$.
+# The data and the training are those of the classification page: $N = 500$ points in 4 classes, and a ReLU network with batch norm trained with weight decay $\delta = 5 \times 10^{-4}$.
+# As there, the prior precision is $\lambda = N \delta = 0.25$.
 # After training, we switch the model to float64.
-# With $\lambda = 5 \times 10^{-4}$, the prior variance is $2000$, and in float32, the comparisons below would mostly show rounding errors.
+# In float32, the comparisons below would mostly show rounding errors.
 # We also cut the data into five batches of 100 points.
 
 # %%
@@ -162,7 +163,7 @@ print("log-likelihood:", f"{float(stat.data_fit):.4f}")
 one = fit.update(fit.init(), lk.Batch(x, y))
 first, second = lk.Batch(x[:250], y[:250]), lk.Batch(x[250:], y[250:])
 halves = fit.update(fit.init(), first) + fit.update(fit.init(), second)
-prior = lk.priors.Isotropic(torch.tensor(5e-4, dtype=torch.float64))
+prior = lk.priors.Isotropic(torch.tensor(500 * 5e-4, dtype=torch.float64))
 
 
 def probs(s):

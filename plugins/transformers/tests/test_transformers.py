@@ -974,3 +974,19 @@ def test_health_transformers_missing_is_error(monkeypatch):
 
     assert checks["transformers"].status == "error"
     assert "not installed" in checks["transformers"].detail
+
+
+def test_load_names_the_wrapper_when_given_the_peft_module():
+    """Issue #11: the fit took `sequence_classification(model)`, so load refuses `model`."""
+
+    import io
+
+    model = tiny_classifier()
+    post = laplace_lora(model, classifier_loader(), task=SequenceClassification(), hyper_tuner=None)
+    buf = io.BytesIO()
+    lk.save(post, buf)
+
+    with pytest.raises(lk.StructureError, match=r"sequence_classification"):
+        lk.load(io.BytesIO(buf.getvalue()), model)
+
+    lk.load(io.BytesIO(buf.getvalue()), sequence_classification(model))
