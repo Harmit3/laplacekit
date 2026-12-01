@@ -138,8 +138,7 @@ print(torch.equal(lk.predict(loaded, x[:3]).probs, probs))
 # ## Pitfalls
 #
 # - Call `model.eval()` before the fit.
-#   In training mode, dropout makes the model random.
-#   The default then skips the methods that need a deterministic model, and asking for one of them explicitly raises an error (the first one below).
+#   In training mode, dropout makes the model random, so `lk.laplace` and `lk.predict` raise a `CapabilityError` (the first one below).
 # - The data is a loader (or a list) of `(inputs, targets)` pairs, as in training.
 #   One pair on its own, or a `Dataset`, raises a `TypeError` that says what to pass.
 # - `lk.Categorical()` is for class labels, with logits as the model's outputs.
@@ -152,7 +151,7 @@ print(torch.equal(lk.predict(loaded, x[:3]).probs, probs))
 model.train()  # dropout is on again
 
 try:
-    lk.laplace(model, loader, lk.Categorical(), hessian_approx=lk.DiagGGN())
+    lk.laplace(model, loader, lk.Categorical())
 except lk.CapabilityError as e:
     print("CapabilityError:", e)
 

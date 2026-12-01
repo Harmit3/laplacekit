@@ -23,7 +23,7 @@ from torch import Tensor
 from torch.func import jvp, vjp, vmap
 from typing_extensions import TypeAliasType, TypeVar
 
-from laplacekit.core._pytree import as_pytree, pytree, replace, static, tree_map
+from laplacekit.core._pytree import as_inputs, pytree, replace, static, tree_map
 from laplacekit.core._seed import _Seed
 from laplacekit.core.curvature import stat_dtype
 from laplacekit.core.layout import Layout
@@ -1320,7 +1320,7 @@ def mean_outputs(posterior: Posterior, inputs: Inputs, /) -> Outputs:
             since the fit.
     """
 
-    inputs = as_pytree(inputs)
+    inputs = as_inputs(inputs, "mean_outputs")
 
     if isinstance(posterior, FunctionPosterior):
         return posterior.at(inputs).mean
@@ -1646,7 +1646,7 @@ def predict_outputs(
 
     check_outputs_args(n_samples, chunk_size, strategy)
     size = _OUTPUT_CHUNK if chunk_size is None else chunk_size
-    inputs = as_pytree(inputs)
+    inputs = as_inputs(inputs, "predict_outputs")
 
     if isinstance(posterior, FunctionPosterior):
         check_function_args(
@@ -1877,7 +1877,7 @@ def sample_outputs(
         raise ValueError(f"sample_outputs kind must be 'linearized' or 'network', got {kind!r}")
 
     seed = _Seed.draw(generator)
-    inputs = as_pytree(inputs)
+    inputs = as_inputs(inputs, "sample_outputs")
 
     if isinstance(posterior, FunctionPosterior):
         if kind == "network":
