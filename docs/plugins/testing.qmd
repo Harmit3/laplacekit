@@ -55,7 +55,7 @@ loss = my_objective(lk.core.replace_leaves(posterior, old, new))
 
 ## Imports
 
-A plugin imports `laplacekit` and `laplacekit.core`, never a submodule such as `laplacekit.core.layout`.
+A plugin imports `laplacekit` and `laplacekit.core`, never another module such as `laplacekit.priors` or `laplacekit.core.layout`.
 The submodules change without notice, while the public API is what the plugin can rely on.
 `import-linter` checks it in CI:
 
@@ -71,9 +71,17 @@ type = forbidden
 source_modules =
     laplacekit_example
 forbidden_modules =
+    laplacekit.*
     laplacekit.core.*
+ignore_imports =
+    laplacekit_example -> laplacekit.core
+    laplacekit_example.** -> laplacekit.core
+unmatched_ignore_imports_alerting = none
 allow_indirect_imports = true
 ```
+
+`laplacekit.*` forbids every module of **laplacekit**, `laplacekit.core` included, so `ignore_imports` lets the plugin import `laplacekit.core` itself again.
+A plugin that never imports it directly matches neither line, and `unmatched_ignore_imports_alerting = none` keeps that from being an error.
 
 `laplacekit` has to be among the `root_packages`.
 Without it, `import-linter` sees only the top-level package and keeps the contract even when the plugin imports a submodule.

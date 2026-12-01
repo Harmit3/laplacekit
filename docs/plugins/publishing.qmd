@@ -35,9 +35,8 @@ Pin the wrapped library as tightly as the plugin needs.
 
 ## The metadata
 
-There is no `readme` or `license-files` in the template's `pyproject.toml`, and its `authors` and `LICENSE` name the template's author.
-Built as it is, the package gets an empty PyPI page, and there is no license file in the wheel.
-Add your own:
+The template's `pyproject.toml` already has `readme` and `license-files`, but its `authors`, `README.md` and `LICENSE` are the template's.
+Make them yours:
 
 ```toml
 [project]
@@ -51,7 +50,8 @@ license-files = ["LICENSE"]
 
 `readme` becomes the PyPI page, so write the `README.md` for users: what the plugin adds and the smallest code that uses it.
 `license` is an SPDX expression, and `license-files` puts the license text into the wheel.
-Put your name and the year in `LICENSE`, or replace it with the text of the license you chose.
+In `LICENSE`, add a copyright line with your name and the year, and keep the template's line, since the MIT license asks for it in code that keeps parts of the template.
+Under another license, keep the template's whole MIT text, its copyright line and its permission notice, for those parts.
 
 ## Getting listed
 
