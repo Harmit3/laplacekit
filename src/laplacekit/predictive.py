@@ -10,6 +10,7 @@ $f \sim \mathcal{N}(\bar f, V)$, with $K$ classes for a `Categorical`.
 
 import dataclasses
 import math
+import warnings
 from typing import Any, Literal, cast
 
 import torch
@@ -378,7 +379,7 @@ def _nonnegative(var: Tensor) -> Tensor:
 
     if bad:
         raise ValueError(
-            f"Probit got {bad} negative logit variances (down to {float(var.min()):.3g}): "
+            f"Probit got {bad} negative logit variances (down to {float(var.detach().min()):.3g}): "
             f"cancellation in the {var.dtype} [K, K] blocks, typical of float32 under a large "
             'shared-shift variance. Use float64, or Linearized(strategy="forward-mode"), whose '
             "factor is "
@@ -853,6 +854,23 @@ class Linearized:
 
         if self.n_samples is None:
             draws = max(DEFAULT_OUTPUT_SAMPLES, given.n_samples if isinstance(given, MC) else 0)
+            exact_possible = any(
+                exact_fits(caps, None, strategy=m) for m in ("reverse-mode", "forward-mode")
+            )
+
+            # Over the size budget, sampled outputs are the documented default. A model that
+            # can't run an exact path at any size gets them too, but not silently.
+            if not exact_possible:
+                warnings.warn(
+                    f"Linearized: the model lacks vmap for the exact output covariance, so the "
+                    f"default predictive samples {draws} outputs instead, and two calls differ "
+                    "unless lk.predict gets a generator. Pass lk.Linearized(n_samples="
+                    f"{draws}) to choose this and silence the warning, or predict with "
+                    "lk.WeightSamples(100)",
+                    UserWarning,
+                    stacklevel=2,
+                )
+
             fits = exact_fits(caps, event_size, strategy=strategy, n_params=n_params)
             n_samples = "exact" if fits else draws
         else:

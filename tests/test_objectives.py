@@ -29,7 +29,7 @@ class _Stored:
     def requires(self) -> Requirements:
         return Requirements()
 
-    def __call__(self, posterior: Any, inputs: Any, /) -> Distribution:
+    def __call__(self, posterior: Any, inputs: Any, /, *, generator: Any = None) -> Distribution:
         if not self.binary:
             return Categorical(probs=inputs)
 

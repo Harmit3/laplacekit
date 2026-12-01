@@ -11,6 +11,7 @@ thing: today's posterior is tomorrow's prior. What differs is the space a poster
 
 import dataclasses
 import math
+import warnings
 from abc import abstractmethod
 from collections.abc import Mapping
 from functools import partial
@@ -1328,6 +1329,28 @@ def mean_outputs(posterior: Posterior, inputs: Inputs, /) -> Outputs:
     return posterior.model(posterior.mean, inputs)
 
 
+_JACOBIAN_ENTRIES = 2**24
+"""Most Jacobian entries the exact reverse-mode `predict_outputs` holds at once."""
+
+
+def _input_group(n: int, chunk: int, n_params: int, /) -> int:
+    """Inputs per group of the exact reverse-mode pushforward.
+
+    Each group holds `group * chunk * n_params` Jacobian entries at a time, at most
+    `_JACOBIAN_ENTRIES` unless one input alone needs more.
+
+    Args:
+        n: The number of inputs.
+        chunk: Output entries per chunk.
+        n_params: The number of parameters $P$.
+
+    Returns:
+        The group size, between 1 and `n`.
+    """
+
+    return max(1, min(n, _JACOBIAN_ENTRIES // max(1, chunk * n_params)))
+
+
 _OUTPUT_CHUNK = 256
 """Output entries per Jacobian chunk in `predict_outputs` when `chunk_size` is `None`."""
 
@@ -1553,8 +1576,9 @@ def predict_outputs(
 
     `n_samples="exact"` is exact. With `strategy="reverse-mode"` it gives a `PerInputCov`
     and needs vjp and vmap. Its Jacobian is streamed in chunks of `chunk_size` output
-    entries, so without autograd at most $N \cdot \text{chunk} \cdot P$ Jacobian entries are
-    held at once (with autograd recording, the graph keeps more). Smaller chunks use less
+    entries, and the inputs go in groups, so without autograd at most $2^{24}$ Jacobian
+    entries are held at once, whatever the batch size, or $\text{chunk} \cdot P$ when one
+    input needs more (with autograd recording, the graph keeps more). Smaller chunks use less
     memory and take more VJPs.
     Each chunk's rows are recomputed for every later chunk, so with $E$ output entries the
     cost is $(E / \text{chunk} + 1) / 2$ times one Jacobian.
@@ -1645,11 +1669,23 @@ def predict_outputs(
 
     # Check the capabilities before the forward. The event size budgets wait for the
     # outputs: their event size may differ from the probe's. Without vmap the default is
-    # sampled whatever the event size.
+    # sampled whatever the event size, with a warning.
     if n_samples == "exact":
         caps.check(exact(mode), f"outputs strategy {mode}")
     elif n_samples is not None or not exact_fits(caps, None, strategy=mode):
         caps.check(_sampled_requires(mode), f"sampled outputs strategy {mode}")
+
+    if n_samples is None and not any(
+        exact_fits(caps, None, strategy=m) for m in ("reverse-mode", "forward-mode")
+    ):
+        warnings.warn(
+            f"predict_outputs: the model lacks vmap for the exact covariance, so it samples "
+            f"{DEFAULT_OUTPUT_SAMPLES} outputs instead, and two calls differ unless they get "
+            f"a generator. Pass n_samples={DEFAULT_OUTPUT_SAMPLES} to choose this and "
+            "silence the warning",
+            UserWarning,
+            stacklevel=2,
+        )
 
     mean = posterior.mean
     f = posterior.model(mean, inputs)
@@ -1702,11 +1738,11 @@ def predict_outputs(
     def unsq(t: Any, sh: bool) -> Any:
         return t if sh else t.unsqueeze(0)
 
-    def rows(a: int) -> Params:
-        """Jacobian rows a : a + size of every input: name -> [N, c, *shape]."""
+    def rows(x: Inputs, a: int) -> Params:
+        """Jacobian rows a : a + size of every input in `x`: name -> [n, c, *shape]."""
 
-        def jac(x: Inputs) -> Params:
-            xb = tree_map(unsq, x, shared)
+        def jac(xi: Inputs) -> Params:
+            xb = tree_map(unsq, xi, shared)
             pull = cast(Any, vjp(partial(fwd, xb=xb), dict(mean)))[1]
 
             def row(u: Tensor) -> Params:
@@ -1714,48 +1750,60 @@ def predict_outputs(
 
             return vmap(row)(basis(a))
 
-        return vmap(jac, in_dims=(in_dims,))(inputs)
+        return vmap(jac, in_dims=(in_dims,))(x)
 
     def cov_rows(j: Params) -> Params:
         """Sigma J^T for Jacobian rows `j`, shaped like `j`."""
 
-        c = next(iter(j.values())).shape[1]
-        flat = {k: v.reshape(n * c, *v.shape[2:]) for k, v in j.items()}
+        m, c = next(iter(j.values())).shape[:2]
+        flat = {k: v.reshape(m * c, *v.shape[2:]) for k, v in j.items()}
         sj = (
             posterior.cov_many(flat)
             if isinstance(posterior, HasCovMany)
             else vmap(posterior.cov_mv)(flat)
         )
 
-        return {k: v.reshape(n, c, *v.shape[1:]) for k, v in sj.items()}
+        return {k: v.reshape(m, c, *v.shape[1:]) for k, v in sj.items()}
 
     def tile(j: Params, sj: Params) -> Tensor:
-        """J_a Sigma J_b^T per input: [N, c_a, c_b]."""
+        """J_a Sigma J_b^T per input: [n, c_a, c_b]."""
 
         return cast(
             Tensor,
             sum(torch.einsum("icp,idp->icd", j[k].flatten(2), sj[k].flatten(2)) for k in j),
         )
 
-    # Tile (a, b) of each [E, E] block, for b <= a; the upper ones are transposes.
-    tiles: dict[tuple[int, int], Tensor] = {}
+    def blocks_of(x: Inputs) -> Tensor:
+        """The [n, E, E] blocks of the inputs in `x`."""
 
-    for a in starts:
-        ja = rows(a)
-        sa = cov_rows(ja)
-        tiles[a, a] = tile(ja, sa)
-        del ja
+        # Tile (a, b) of each block, for b <= a; the upper ones are transposes.
+        tiles: dict[tuple[int, int], Tensor] = {}
 
-        for b in range(0, a, size):
-            tiles[a, b] = tile(rows(b), sa).mT
+        for a in starts:
+            ja = rows(x, a)
+            sa = cov_rows(ja)
+            tiles[a, a] = tile(ja, sa)
+            del ja
 
-    blocks = torch.cat(
-        [
-            torch.cat([tiles[a, b] if b <= a else tiles[b, a].mT for b in starts], dim=2)
-            for a in starts
-        ],
-        dim=1,
-    )
+            for b in range(0, a, size):
+                tiles[a, b] = tile(rows(x, b), sa).mT
+
+        return torch.cat(
+            [
+                torch.cat([tiles[a, b] if b <= a else tiles[b, a].mT for b in starts], dim=2)
+                for a in starts
+            ],
+            dim=1,
+        )
+
+    # The inputs go in groups, so the Jacobian rows held at once stay within the budget
+    # whatever the batch size.
+    group = _input_group(n, min(size, e), n_params)
+
+    def part(i: int) -> Inputs:
+        return tree_map(lambda t, sh: t if sh else t[i : i + group], inputs, shared)
+
+    blocks = torch.cat([blocks_of(part(i)) for i in range(0, n, group)], dim=0)
 
     return OutputGaussian(f, PerInputCov(blocks, tuple(event)))
 
