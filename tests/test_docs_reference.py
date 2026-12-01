@@ -46,3 +46,36 @@ def test_makefile_builds_through_the_script() -> None:
     makefile = (ROOT / "makefile").read_text()
 
     assert "docs/quartodoc_build.py build --config docs/_quarto.yml" in makefile
+
+
+def page(name: str) -> str:
+    return quartodoc.MdRenderer().render(
+        quartodoc.blueprint(quartodoc.Auto(name=name), package="laplacekit", parser="google")
+    )
+
+
+@pytest.mark.usefixtures("configured")
+@pytest.mark.parametrize(
+    ("name", "signature"),
+    [
+        ("KFAC", "KFAC(fisher='exact', mc_samples=None)"),
+        ("DiagGGN", "DiagGGN(fisher='exact', mc_samples=None, observed=False)"),
+        ("MC", "MC(n_samples=100)"),
+        ("LowRankGGN", "LowRankGGN(rank"),
+        ("Minimize", "Minimize(objective"),
+    ],
+)
+def test_pytree_signature_shows_fields_and_defaults(name: str, signature: str) -> None:
+    """`@pytree` classes are dataclasses, so the page shows their `__init__` (issue #14)."""
+
+    assert signature in page(name)
+
+
+@pytest.mark.usefixtures("configured")
+def test_defaulted_pytree_field_is_not_required() -> None:
+    table = page("KFAC").split("## Parameters", 1)[1].split("\n## ", 1)[0]
+    rows = [line for line in table.splitlines() if line.startswith("| fisher")]
+
+    assert len(rows) == 1
+    assert "*required*" not in rows[0]
+    assert "`'exact'`" in rows[0]

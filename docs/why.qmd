@@ -79,7 +79,7 @@ The table maps the public API of `laplace-torch` (as of November 2026) to **lapl
 | `progress_bar`, `verbose` | not yet |
 | **Curvature** | |
 | `hessian_structure="full"` | `hessian_approx=lk.DenseGGN(joint=True)` |
-| `"kron"` | `lk.KFAC()` |
+| `"kron"` | `lk.KFAC()`, which folds a layer's bias into the weight's Kronecker factors, where laplace-torch gives the bias its own, so `log_marglik` and the variances differ |
 | `"diag"` | `lk.DiagGGN()` |
 | `"lowrank"` | `lk.LowRankGGN(rank)` |
 | `EFInterface`, `CurvlinopsEF` | `lk.DenseGGN(fisher="empirical")`, `lk.DiagGGN(fisher="empirical")`, `lk.KFAC(fisher="empirical")` |
@@ -97,10 +97,10 @@ The table maps the public API of `laplace-torch` (as of November 2026) to **lapl
 | **Priors and tuning** | |
 | `prior_precision` (scalar, per layer, per weight) | `lk.priors.Isotropic`, `lk.priors.Layerwise`, `lk.priors.Diagonal` |
 | `prior_mean` | `lk.priors.Isotropic(prior_precision, mean=...)` |
-| `optimize_prior_precision(method="marglik")` | the default `hyper_tuner=lk.MarginalLikelihood()` of `lk.laplace`, or `lk.tune(post)` |
+| `optimize_prior_precision(method="marglik")` | the default `hyper_tuner=lk.MarginalLikelihood()` of `lk.laplace`, or `lk.tune(post)`, which also tunes the sigma of `lk.Gaussian()`; with a fixed sigma, such as `lk.Gaussian(sigma=1.0)`, it tunes the prior precision alone |
 | `method="gridsearch"`, `log_prior_prec_min`, `grid_size`, ... | `lk.tune(post, lk.GridSearch(objective, values=torch.logspace(...)))` |
 | `val_loader`, `loss` | `lk.objectives.predictive_nll(val)`, `lk.objectives.brier`, `lk.objectives.ece` |
-| `log_marginal_likelihood(prior_precision, sigma_noise)` | `post.log_marglik()`, on `lk.replace(post, prior=..., likelihood=lk.Gaussian(sigma=...))` |
+| `log_marginal_likelihood(prior_precision, sigma_noise)` | `post.log_marglik()`, on `lk.replace(post, prior=..., likelihood=lk.replace(post.likelihood, sigma=...))` after a fit with `lk.Gaussian()` |
 | **Likelihoods** | |
 | `"regression"`, `sigma_noise` | `lk.Gaussian()` (learned), `lk.Gaussian(sigma=...)` (fixed) |
 | `"classification"` | `lk.Categorical()` |
@@ -109,7 +109,7 @@ The table maps the public API of `laplace-torch` (as of November 2026) to **lapl
 | `HeteroscedasticGaussianLikelihood(eps)` | `lk.heteroscedastic.MeanVarianceGaussian(eps)` |
 | `get_likelihood("...")`, a `Likelihood` subclass | the object itself, `lk.likelihoods.from_log_prob(fn)` |
 | **Predictives** | |
-| `pred_type="glm"`, `link_approx="probit"`, `"mc"`, `"bridge"`, `"bridge_norm"` | `lk.predict(post, x, method=lk.Linearized(link=...))` with `lk.Probit()`, `lk.MC(n)`, `lk.Bridge()`, `lk.Bridge(normalized=True)` |
+| `pred_type="glm"`, `link_approx="probit"`, `"mc"`, `"bridge"`, `"bridge_norm"` | `lk.predict(post, x, method=lk.Linearized(link=...))` with `lk.Probit()`, `lk.MC(n)`, `lk.Bridge()`, `lk.Bridge(normalized=True)`; with three classes or more, `lk.Probit()` centers the logits first, so its probabilities differ from laplace-torch's |
 | `pred_type="nn"` | `lk.WeightSamples(n)` |
 | `functional_variance`, `functional_covariance` | `lk.predict_outputs(post, x)` |
 | `functional_samples`, `predictive_samples` | `lk.sample_outputs(post, x, n, kind="linearized")`, `kind="network"` |

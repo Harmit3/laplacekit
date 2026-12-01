@@ -40,6 +40,7 @@ print(
 #
 # The function goes wherever a built-in subset goes.
 # We fit a small classifier on four blobs and put a posterior on its last two layers.
+# There is no scikit-learn in the template, so add it first with `uv add --dev scikit-learn`.
 
 # %%
 import torch

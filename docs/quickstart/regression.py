@@ -60,6 +60,15 @@ plt.show()
 # The tuned $\sigma$ is close to the $0.3$ we used to make the data.
 # The band is about $\pm 2 \sigma$ on the data and widens past both ends, especially on the left.
 #
+# We use float64 and a seeded `generator` so that the numbers on this page are the same on every run.
+# Neither is needed: the fit works in float32, and without `generator`, it takes its seed from torch's global RNG.
+#
+# ::: {.callout-tip title="If the intervals are too narrow"}
+# The default posterior is on the last layer only, and on held-out data, its intervals can cover fewer targets than they should.
+# Try `subset=lk.subsets.all` first, which puts the posterior on every weight.
+# If the noise grows with the target, one $\sigma$ can't fit it, and [Heteroscedastic regression](heteroscedastic.py) learns the noise per input.
+# :::
+#
 # ## Noise per output
 #
 # A network with several outputs can have a different noise level on each.

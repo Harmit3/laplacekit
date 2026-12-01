@@ -47,7 +47,8 @@ for _ in range(5000):
 
 # %% [markdown]
 # The fit is one call.
-# We take the weight decay as the prior precision and keep it fixed.
+# The loss is a mean over the $N$ points, so the prior precision that matches the weight decay is $N$ times it.
+# We keep it fixed.
 # We also print the prior precision that the default tuning picks.
 
 # %%
@@ -56,7 +57,7 @@ post = lk.laplace(
     model,
     [(x, y)],
     likelihood=lk.Categorical(),
-    prior=lk.priors.Isotropic(5e-4),
+    prior=lk.priors.Isotropic(len(x) * 5e-4),
     hyper_tuner=None,
 )
 print(post)
@@ -110,10 +111,11 @@ plt.show()
 
 # %% [markdown]
 # The MAP network is sure of itself almost everywhere.
-# The Laplace predictive is sure near the data, and its confidence falls off away from it in every direction.
+# The Laplace predictive is sure near the data.
+# Away from it, its confidence falls off toward the bottom left but stays high toward the top and the right.
 # How fast it falls off depends on the prior.
 # By default, `lk.laplace` tunes the prior precision on the marginal likelihood.
-# Here, that gives $\lambda \approx 1.05$ instead of the weight decay $5 \times 10^{-4}$.
+# Here, that gives $\lambda \approx 1.05$, about four times $N \delta = 0.25$.
 # With it, the predictive stays confident far away in more than half of the directions.
 # The full tutorial compares the two.
 #
@@ -167,11 +169,11 @@ for name, p in [
     )
 
 # %% [markdown]
-# With the weight decay as the prior, the ECE is 0.089.
+# With $\lambda = N \delta$, the ECE is 0.034.
 # The marginal-likelihood $\lambda \approx 1.05$ brings it down to 0.023.
 # The grid on the ECE picks $\lambda = 10$, with 0.020.
-# The Brier score falls from 0.060 to 0.037 with either.
-# `lk.Minimize` on the Brier score keeps raising $\lambda$, to about $1.2 \times 10^6$, where the posterior has almost no variance left, and gets 0.036.
+# The Brier score barely moves, from 0.038 to 0.037 with either.
+# `lk.Minimize` on the Brier score keeps raising $\lambda$, to about $3 \times 10^5$, where the posterior has almost no variance left, and gets 0.036.
 # On validation data like the training data, the Brier score prefers the MAP network.
 #
 # ## Laplace bridge
@@ -212,12 +214,12 @@ print(
 )
 
 # %% [markdown]
-# The probit gives 0.446.
+# The probit gives 0.741.
 # But the plain bridge is about as confident as the MAP network: 0.933 on average over the grid, against 0.936.
 # Its mean depends on the logit variances (after removing the shift shared by all logits) only through their ratios across classes.
-# Here, they are all large, 2229 on average with a median max/min ratio of 2.3, so their size mostly cancels.
+# Here, they are all large, 65 on average with a median max/min ratio of 1.7, so their size mostly cancels.
 # The normalized bridge, `lk.Bridge(normalized=True)`, folds the size back in by dividing the logit mean by a factor that grows with the average variance.
-# It gives 0.390.
+# It gives 0.570.
 #
 # The bridge is for three classes or more.
 # With two classes, it ignores the variances, so there we keep the probit, which is the default.
@@ -281,12 +283,15 @@ for pt, a, b in zip(
 #   p(W \mid \mathcal{D}) \approx \mathcal{N}\big(\mathrm{vec}(W) \mid \mathrm{vec}(W_*), (\lambda I + N G)^{-1}\big) ,
 # $$
 #
-# with $G$ the generalized Gauss-Newton matrix of the last layer and $\lambda$ the prior precision, here the weight decay.
+# with $G$ the generalized Gauss-Newton matrix of the last layer and $\lambda$ the prior precision.
+# Here, $\lambda = N \delta$, with $\delta$ the weight decay, since the training objective is the negative log posterior divided by $N$.
 # The logits are linear in $W$, so they are Gaussian with mean $W_* \phi(x)$ and a covariance $V(x)$, and the probit approximation gives
 #
 # $$
-#   p(y \mid x, \mathcal{D}) \approx \mathrm{softmax}\Big(\frac{W_* \phi(x)}{\sqrt{1 + \frac{\pi}{8} \mathrm{diag} V(x)}}\Big) .
+#   p(y \mid x, \mathcal{D}) \approx \mathrm{softmax}\Big(\frac{C W_* \phi(x)}{\sqrt{1 + \frac{\pi}{8} \mathrm{diag} \big( C V(x) C \big)}}\Big) ,
 # $$
+#
+# with $C = I - \frac{1}{K} \mathbf{1} \mathbf{1}^\top$, which subtracts the mean over the $K$ classes from the logits.
 #
 # For a ReLU network, $\lVert \phi(x) \rVert$ grows away from the data, and so does $V(x)$, which pulls the probabilities toward uniform.
 # With two classes, the probit is applied to the difference of the two logits, $f_1 - f_2$, with its variance $v_d = V_{11} + V_{22} - 2 V_{12}$.

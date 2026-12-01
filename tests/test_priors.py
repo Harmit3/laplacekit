@@ -958,3 +958,22 @@ def test_low_rank_sum_location_log_prob_and_repr() -> None:
 
 def test_plain_low_rank_prior_docstrings_point_to_low_rank_sum() -> None:
     assert "LowRankSum" in (LowRankPlusDiag.add_same.__doc__ or "")
+
+
+def test_wrong_size_diagonal_points_at_the_subset_and_expand() -> None:
+    # A prior sized for every parameter, used on the last layer only (issue #19).
+    torch.manual_seed(0)
+    x, y = torch.randn(16, 2), torch.randint(0, 3, (16,))
+    model = nn.Sequential(nn.Linear(2, 8), nn.Tanh(), nn.Linear(8, 3))
+    size = sum(p.numel() for p in model.parameters())
+
+    with pytest.raises(StructureError, match=r"(?s)51 entries.*needs 27.*subset.*expand"):
+        lk.laplace(
+            model,
+            [(x, y)],
+            likelihood=lk.Categorical(),
+            subset=lk.subsets.last_layer,
+            hessian_approx=lk.DiagGGN(),
+            prior=Diagonal(torch.ones(size)),
+            hyper_tuner=None,
+        )
