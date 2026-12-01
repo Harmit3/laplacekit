@@ -1,7 +1,10 @@
 """The model boundary. The library never looks inside `forward`."""
 
+import copy
 import dataclasses
+import types
 from collections.abc import Callable, Mapping
+from typing import Any
 
 from torch import Tensor, nn
 from torch.func import functional_call
@@ -49,6 +52,21 @@ class ModelFn:
     forward: Callable[[Params, Inputs], Outputs]
     module: nn.Module | None = None
 
+    def __deepcopy__(self, memo: dict[int, Any], /) -> "ModelFn":
+        """A copy whose forward reads the copied module.
+
+        A forward that closes over the module (or over another `ModelFn`) gets its closure
+        copied with the same `memo`, so it calls the copied module, which the copy's
+        version guard watches.
+        """
+
+        forward = _copy_callable(self.forward, memo)
+        module = copy.deepcopy(self.module, memo)
+        out = ModelFn(forward, module)
+        memo[id(self)] = out
+
+        return out
+
     def __call__(self, params: Params, inputs: Inputs) -> Outputs:
         """Run `forward`.
 
@@ -78,23 +96,61 @@ class ModelFn:
             are neither a tensor nor a mapping.
         """
 
-        def forward(params: Params, inputs: Inputs) -> Outputs:
-            # Only the passed params are variables. The rest of the module is fixed, so it is
-            # passed detached and outputs never depend on it through autograd. A tensor
-            # passed under one name reaches its other names through functional_call's
-            # tying, so none of its names goes into `fixed`.
-            passed = {
-                id(p) for k, p in module.named_parameters(remove_duplicate=False) if k in params
-            }
-            fixed = {k: v.detach() for k, v in module.named_parameters() if id(v) not in passed}
-            merged = {**fixed, **params}
+        return ModelFn(_ModuleForward(module), module)
 
-            if isinstance(inputs, Tensor):
-                return functional_call(module, merged, (inputs,))
 
-            if isinstance(inputs, Mapping):
-                return functional_call(module, merged, (), dict(inputs))
+@dataclasses.dataclass(frozen=True, eq=False)
+class _ModuleForward:
+    """The forward of `ModelFn.from_module`, a class so that posteriors can be pickled."""
 
-            raise TypeError(f"from_module takes a tensor or a mapping, got {type(inputs).__name__}")
+    module: nn.Module
 
-        return ModelFn(forward, module)
+    def __call__(self, params: Params, inputs: Inputs) -> Outputs:
+        # Only the passed params are variables. The rest of the module is fixed, so it is
+        # passed detached and outputs never depend on it through autograd. A tensor passed
+        # under one name reaches its other names through functional_call's tying, so none
+        # of its names goes into `fixed`.
+        module = self.module
+        passed = {id(p) for k, p in module.named_parameters(remove_duplicate=False) if k in params}
+        fixed = {k: v.detach() for k, v in module.named_parameters() if id(v) not in passed}
+        merged = {**fixed, **params}
+
+        if isinstance(inputs, Tensor):
+            return functional_call(module, merged, (inputs,))
+
+        if isinstance(inputs, Mapping):
+            return functional_call(module, merged, (), dict(inputs))
+
+        raise TypeError(f"from_module takes a tensor or a mapping, got {type(inputs).__name__}")
+
+
+def _copy_callable(f: Any, memo: dict[int, Any]) -> Any:
+    """`copy.deepcopy` that also copies a function's closure, with the same `memo`.
+
+    The copy enters `memo` before its cells are filled, so a function that refers to
+    itself gets a copy that refers to the copy.
+    """
+
+    if not isinstance(f, types.FunctionType) or not f.__closure__:
+        return copy.deepcopy(f, memo)
+
+    if id(f) in memo:
+        return memo[id(f)]
+
+    cells = tuple(types.CellType() for _ in f.__closure__)
+    g = types.FunctionType(f.__code__, f.__globals__, f.__name__, f.__defaults__, cells)
+    g.__kwdefaults__ = copy.copy(f.__kwdefaults__)
+    g.__qualname__ = f.__qualname__
+    g.__module__ = f.__module__
+    g.__dict__.update(f.__dict__)
+    memo[id(f)] = g
+
+    for new, old in zip(cells, f.__closure__, strict=True):
+        try:
+            contents = old.cell_contents
+        except ValueError:  # an empty cell stays empty
+            continue
+
+        new.cell_contents = _copy_callable(contents, memo)
+
+    return g

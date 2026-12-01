@@ -256,6 +256,47 @@ def as_pytree(tree: Any) -> Any:
     return _pt.tree_map(plain, tree, is_leaf=_opaque)
 
 
+def same_tree(a: Any, b: Any) -> bool:
+    """Whether two pytrees have the same structure and the same leaf values.
+
+    Two floating tensor leaves compare by value in the lower precision of the two, so a
+    float32 and a float64 tensor of the same number are the same. Other tensor pairs compare
+    in their promoted dtype, and other leaves with `==`.
+
+    Args:
+        a: A pytree.
+        b: Another pytree.
+
+    Returns:
+        True when the structures (static fields included) and every leaf agree.
+    """
+
+    leaves_a, spec_a = _pt.tree_flatten(a)
+    leaves_b, spec_b = _pt.tree_flatten(b)
+
+    if spec_a != spec_b:
+        return False
+
+    for u, v in zip(leaves_a, leaves_b, strict=True):
+        if isinstance(u, torch.Tensor) and isinstance(v, torch.Tensor):
+            if u.shape != v.shape:
+                return False
+
+            # Two floats compare in the lower precision; anything else in the promoted dtype,
+            # so an integer 1 never equals a float 1.5.
+            if u.is_floating_point() and v.is_floating_point():
+                low = u.dtype if u.element_size() <= v.element_size() else v.dtype
+            else:
+                low = torch.promote_types(u.dtype, v.dtype)
+
+            if not torch.equal(u.detach().to(low), v.detach().to(low).to(u.device)):
+                return False
+        elif isinstance(u, torch.Tensor) or isinstance(v, torch.Tensor) or u != v:
+            return False
+
+    return True
+
+
 @runtime_checkable
 class _ArrayLike(Protocol):
     """An array that is not a tensor (a NumPy array, say)."""

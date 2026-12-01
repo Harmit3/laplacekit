@@ -425,7 +425,11 @@ class Finished(Generic[R]):
 
     @property
     def count(self) -> Tensor:
-        """Examples seen in the last pass: the default `n_data`."""
+        """Examples (rows) seen in the last pass, unweighted.
+
+        `lk.laplace` takes the curvature's total weight as `n_data`, which is this count
+        when the batches carry no weights.
+        """
 
         return self.stats[-1].count
 

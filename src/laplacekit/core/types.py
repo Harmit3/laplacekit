@@ -41,7 +41,10 @@ class Batch:
         inputs: Whatever `forward` takes. Code that knows its input type narrows it with
             `batch.inputs_as(MyType)` or `batch.inputs_as(is_my_type)`.
         targets: Targets, or `None` when the batch has none.
-        weights: Per-example weights. `None` means all ones.
+        weights: Per-example weights. An example of weight $w$ counts as $w$ examples: in
+            the curvature, in the data fit, and in the `n_data` that `lk.laplace` reads from
+            the data. Weight 2 on every example is the data twice, and weight 0 drops an
+            example. `None` means all ones.
     """
 
     inputs: Inputs
