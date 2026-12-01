@@ -790,7 +790,7 @@ class LaplacePosterior(Generic[_Op, _Pr, _L_co]):  # noqa: UP046
 
     Raises:
         StructureError: `layout` is not `Layout.by_module(mean)`. Custom layouts are not
-            supported in 0.1a.
+            supported.
     """
 
     mean: Params
@@ -810,7 +810,7 @@ class LaplacePosterior(Generic[_Op, _Pr, _L_co]):  # noqa: UP046
         if self.layout != Layout.by_module(self.mean):
             raise StructureError(
                 "LaplacePosterior needs layout == Layout.by_module(mean); "
-                "custom layouts are not supported in 0.1a"
+                "custom layouts are not supported"
             )
 
     def __repr__(self) -> str:
