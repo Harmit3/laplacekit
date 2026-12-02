@@ -62,8 +62,10 @@ def laplace_lora(
     `hyper_tuner` tunes it together with the prior.
 
     A sequence model's task names how it attends: `attention="causal"` (the default) for
-    GPT-2 or Llama, `"bidirectional"` for BERT, `"encoder-decoder"` for T5 or BART. The
-    last two build the 4-D mask of `attention_mask_4d`, so that the methods that need
+    GPT-2 or Llama, `"bidirectional"` for BERT, `"encoder-decoder"` for T5 or BART, and
+    `None` for a module of your own that builds its mask with `attention_mask_4d` and
+    returns the logits `[N, K]` or `[N, m]` as a tensor. `"bidirectional"` and
+    `"encoder-decoder"` build the 4-D mask of `attention_mask_4d`, so that the methods that need
     `vmap` (`DiagGGN()`, `DenseGGN()`, the exact linearized predictive) work. For those
     methods, load the model with `attn_implementation="eager"`: under `vmap`, SDPA
     attention runs one example at a time, and it has no forward-mode AD.
@@ -111,7 +113,8 @@ def laplace_lora(
     Raises:
         StructureError: Before any data is read, when `task` is none of the three tasks or
             the model has no trainable parameter. Later, when a batch lacks the keys its
-            `prepare_*` function needs or the model's output is not a `ModelOutput`. With
+            `prepare_*` function needs or the model's output is not a `ModelOutput` (or,
+            for a sequence task, a tensor). With
             a sequence task, also when the outputs of the first batch are not 2-D with a
             row per sequence; for classification, when $K < 2$; for regression, when the
             labels are not floating-point, or differ from the outputs in shape or dtype.
@@ -280,8 +283,9 @@ def _check_vmap(
 ) -> None:
     """Refuse a method that needs `vmap` on a model without it, and say how to get it.
 
-    `lk.laplace` would refuse it as well. This message names the two usual causes: an
-    encoder fitted with `attention="causal"`, and SDPA attention with a 2-D mask.
+    `lk.laplace` would refuse it as well. This message names the usual causes: an encoder
+    fitted with `attention="causal"`, a model of your own whose mask fails under `vmap`
+    (`attention=None`), and SDPA attention with a 2-D mask.
     """
 
     if not chosen.requires.vmap:
@@ -296,12 +300,18 @@ def _check_vmap(
 
     name = type(task).__name__
     failure = caps.failures.get("vmap", "unknown")
-    hint = (
-        f"An encoder such as BERT needs {name}(attention='bidirectional'), and an "
-        f"encoder-decoder such as T5 or BART needs {name}(attention='encoder-decoder'). "
-        if task.attention == "causal"
-        else ""
-    )
+    hint = ""
+
+    if task.attention == "causal":
+        hint = (
+            f"An encoder such as BERT needs {name}(attention='bidirectional'), and an "
+            f"encoder-decoder such as T5 or BART needs {name}(attention='encoder-decoder'). "
+        )
+    elif task.attention is None:
+        hint = (
+            "With attention=None, the model builds its own mask: build it with "
+            "lk.transformers.attention_mask_4d, which works under vmap. "
+        )
 
     raise lk.CapabilityError(
         f"{chosen!r} needs vmap, which this model does not support ({failure}). {hint}With "

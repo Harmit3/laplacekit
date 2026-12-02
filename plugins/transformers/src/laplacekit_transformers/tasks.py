@@ -42,9 +42,9 @@ __all__ = [
 
 _INPUTS = ("input_ids", "attention_mask")
 
-# How a sequence model attends, which decides the attention mask it gets. Public signatures
-# spell it out, so that the reference shows the three values.
-Attention = Literal["causal", "bidirectional", "encoder-decoder"]
+# How a sequence model attends, which decides the attention mask it gets; `None` for a model
+# that builds its own. Public signatures spell it out, so that the reference shows the values.
+Attention = Literal["causal", "bidirectional", "encoder-decoder"] | None
 
 
 @dataclass(frozen=True)
@@ -60,9 +60,9 @@ class CausalLM:
 class SequenceClassification:
     """The task of `laplace_lora` for a sequence classifier (`AutoModelForSequenceClassification`).
 
-    The model predicts one of $K$ labels per sequence, with logits `[N, K]`. The batches
-    carry `"labels"`, and `laplace_lora` uses `sequence_classification` and
-    `prepare_sequence_classification`.
+    The model predicts one of $K$ labels per sequence, with logits `[N, K]`: a
+    `ModelOutput` with `logits`, or a tensor. The batches carry `"labels"`, and
+    `laplace_lora` uses `sequence_classification` and `prepare_sequence_classification`.
 
     `attention` names how the model attends, which decides the mask it gets:
 
@@ -75,15 +75,17 @@ class SequenceClassification:
       decoder's state at each row's last `<eos>` token and applies the model's
       `classification_head`. That gives the logits of the model's own forward, and works
       under `vmap`, which the model's own `<eos>` selection does not.
+    - `None`: a model that builds its own mask, such as a module of your own that calls
+      `attention_mask_4d`. The model gets the 2-D `attention_mask` unchanged.
 
     Args:
-        attention: `"causal"`, `"bidirectional"` or `"encoder-decoder"`.
+        attention: `"causal"`, `"bidirectional"`, `"encoder-decoder"` or `None`.
 
     Raises:
-        ValueError: `attention` is not one of the three.
+        ValueError: `attention` is not one of these.
     """
 
-    attention: Literal["causal", "bidirectional", "encoder-decoder"] = "causal"
+    attention: Literal["causal", "bidirectional", "encoder-decoder"] | None = "causal"
 
     def __post_init__(self) -> None:
         _check_attention(self.attention, "SequenceClassification")
@@ -95,8 +97,9 @@ class SequenceRegression:
 
     The model is a `*ForSequenceClassification` with `num_labels=m` and
     `problem_type="regression"`, which predicts $m$ real values per sequence, the logits
-    `[N, m]`. The batches carry float `"labels"`, `[N]` or `[N, m]`, and `laplace_lora`
-    uses `sequence_regression`, `prepare_sequence_regression` and `likelihood`.
+    `[N, m]`. A module of your own may return them as a tensor instead. The batches carry
+    float `"labels"`, `[N]` or `[N, m]`, and `laplace_lora` uses `sequence_regression`,
+    `prepare_sequence_regression` and `likelihood`.
 
     ```python
     task = lk.transformers.SequenceRegression(attention="bidirectional")
@@ -110,10 +113,10 @@ class SequenceRegression:
             `lk.Gaussian(sigma=...)` to fix it.
 
     Raises:
-        ValueError: `attention` is not one of the three.
+        ValueError: `attention` is not one of the values `SequenceClassification` takes.
     """
 
-    attention: Literal["causal", "bidirectional", "encoder-decoder"] = "causal"
+    attention: Literal["causal", "bidirectional", "encoder-decoder"] | None = "causal"
     likelihood: lk.Gaussian = field(default_factory=lk.Gaussian)
 
     def __post_init__(self) -> None:
@@ -186,7 +189,7 @@ def sequence_classification(
     model: nn.Module,
     /,
     *,
-    attention: Literal["causal", "bidirectional", "encoder-decoder"] = "causal",
+    attention: Literal["causal", "bidirectional", "encoder-decoder"] | None = "causal",
 ) -> lk.core.ModelFn:
     """Wrap a Hugging Face sequence classifier as a `ModelFn` that returns the logits.
 
@@ -195,18 +198,19 @@ def sequence_classification(
         attention: How the model attends, as in `SequenceClassification`. With
             `"bidirectional"`, the model gets the 4-D mask of `attention_mask_4d`, and with
             `"encoder-decoder"`, the wrapper pools the decoder's state at the last `<eos>`
-            itself.
+            itself. With `None`, the model gets the 2-D mask and builds its own.
 
     Returns:
         A `ModelFn` whose `forward(params, inputs)` calls `model(**inputs)` and returns
-        its `.logits`, `[N, K]`. The inputs are a tokenizer's output. A call raises
-        `StructureError` when the inputs are not a mapping, or the output is not a
-        `ModelOutput` with 2-D logits `[N, K]`. With `"encoder-decoder"`, it also raises
+        its `.logits`, `[N, K]`, or the output itself when it is a tensor. The inputs are
+        a tokenizer's output. A call raises `StructureError` when the inputs are not a
+        mapping, or the output is neither a 2-D tensor nor a `ModelOutput` with 2-D
+        logits `[N, K]`. With `"encoder-decoder"`, it also raises
         `StructureError` when the model has no `base_model` and `classification_head`, or
         when the rows hold different numbers of `<eos>` tokens, or none.
 
     Raises:
-        ValueError: `attention` is not one of the three.
+        ValueError: `attention` is not one of the values `SequenceClassification` takes.
     """
 
     return _sequence(model, attention, "sequence_classification")
@@ -216,7 +220,7 @@ def sequence_regression(
     model: nn.Module,
     /,
     *,
-    attention: Literal["causal", "bidirectional", "encoder-decoder"] = "causal",
+    attention: Literal["causal", "bidirectional", "encoder-decoder"] | None = "causal",
 ) -> lk.core.ModelFn:
     """Wrap a Hugging Face sequence regressor as a `ModelFn` that returns its outputs.
 
@@ -232,7 +236,7 @@ def sequence_regression(
         raises `StructureError` as `sequence_classification` does.
 
     Raises:
-        ValueError: `attention` is not one of the three.
+        ValueError: `attention` is not one of the values `SequenceClassification` takes.
     """
 
     return _sequence(model, attention, "sequence_regression")
@@ -382,10 +386,10 @@ def last_token(f: Outputs, inputs: Inputs, /) -> Tensor:
 
 
 def _check_attention(attention: object, what: str) -> None:
-    if attention not in ("causal", "bidirectional", "encoder-decoder"):
+    if attention not in ("causal", "bidirectional", "encoder-decoder", None):
         raise ValueError(
-            f"{what} needs attention='causal', 'bidirectional' or 'encoder-decoder', got "
-            f"{attention!r}"
+            f"{what} needs attention='causal', 'bidirectional', 'encoder-decoder' or None, "
+            f"got {attention!r}"
         )
 
 
@@ -418,10 +422,13 @@ def _sequence(model: nn.Module, attention: Attention, what: str) -> lk.core.Mode
 
         out = call(params, cast(Inputs, x))
 
+        if isinstance(out, Tensor):
+            return _logits(out, what)
+
         if not isinstance(out, ModelOutput) or "logits" not in out:
             raise lk.StructureError(
-                f"{what} needs a model that returns a transformers ModelOutput with logits, got "
-                f"{type(out).__name__}"
+                f"{what} needs a model that returns a tensor or a transformers ModelOutput "
+                f"with logits, got {type(out).__name__}"
             )
 
         return _logits(out["logits"], what)

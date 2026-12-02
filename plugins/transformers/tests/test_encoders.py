@@ -186,7 +186,9 @@ def jacobian(model: nn.Module, params: dict[str, Tensor], x: dict[str, Tensor]) 
     """J `[N, C, P]` of the model's own forward (2-D mask) over the trainable params."""
 
     def f(p: dict[str, Tensor]) -> Tensor:
-        return functional_call(model, p, args=(), kwargs=x).logits
+        out = functional_call(model, p, args=(), kwargs=x)
+
+        return out if isinstance(out, Tensor) else out.logits
 
     jac = jacrev(f)(params)
     n, c = f(params).shape
@@ -324,6 +326,11 @@ def test_the_4d_mask_gives_the_models_own_outputs(make):
 
 
 # --- the tasks -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("task", [SequenceClassification, SequenceRegression])
+def test_tasks_take_none_for_a_model_that_builds_its_own_mask(task):
+    assert task(attention=None).attention is None
 
 
 @pytest.mark.parametrize("task", [SequenceClassification, SequenceRegression])
@@ -518,10 +525,17 @@ def test_load_refuses_another_attention_than_the_default_fit():
 
 class PooledEncoder(nn.Module):
     """A T5 encoder, averaged over the real tokens, then an MLP head: a custom module that
-    builds its mask with `attention_mask_4d`."""
+    builds its mask with `attention_mask_4d`.
 
-    def __init__(self) -> None:
+    `plain=True` returns the outputs as a tensor rather than a `ModelOutput`, and
+    `own_mask=False` passes the 2-D mask to the encoder instead, which fails under vmap.
+    """
+
+    def __init__(self, plain: bool = False, own_mask: bool = True) -> None:
         super().__init__()
+
+        self.plain = plain
+        self.own_mask = own_mask
 
         torch.manual_seed(0)
         config = T5Config(
@@ -538,21 +552,26 @@ class PooledEncoder(nn.Module):
         self.encoder = T5EncoderModel(config)
         self.head = nn.Sequential(nn.Linear(8, 4), nn.ReLU(), nn.Linear(4, 1))
 
-    def forward(self, input_ids: Tensor, attention_mask: Tensor) -> SequenceClassifierOutput:
+    def forward(
+        self, input_ids: Tensor, attention_mask: Tensor
+    ) -> Tensor | SequenceClassifierOutput:
         dtype = self.head[0].weight.dtype
-        mask = attention_mask_4d(attention_mask, dtype, attention="bidirectional")
+        mask = (
+            attention_mask_4d(attention_mask, dtype, attention="bidirectional")
+            if self.own_mask
+            else attention_mask
+        )
         h = self.encoder(input_ids=input_ids, attention_mask=mask).last_hidden_state
         real = attention_mask[..., None].to(dtype)
+        f = self.head((h * real).sum(1) / real.sum(1))
 
-        return SequenceClassifierOutput(logits=self.head((h * real).sum(1) / real.sum(1)))
+        return f if self.plain else SequenceClassifierOutput(logits=f)
 
 
-def test_a_custom_pooled_encoder_matches_the_exact_gp():
-    """The paper's surrogate in small: with the joint dense GGN, a fixed sigma and an
-    isotropic prior, the predictive covariance is the GP's,
-    J (J^T J / sigma^2 + lambda I)^{-1} J^T."""
+def pooled(plain: bool = False, own_mask: bool = True) -> nn.Module:
+    """A `PooledEncoder` in float64, with LoRA on the encoder and a trainable head."""
 
-    model = PooledEncoder().to(torch.float64).eval()
+    model = PooledEncoder(plain, own_mask).to(torch.float64).eval()
     lora = LoraConfig(r=2, target_modules=["q", "v"], init_lora_weights=False)
 
     with warnings.catch_warnings():
@@ -562,8 +581,19 @@ def test_a_custom_pooled_encoder_matches_the_exact_gp():
     for p in model.head.parameters():
         p.requires_grad_(True)
 
+    return model
+
+
+@pytest.mark.parametrize("plain", [False, True], ids=["model-output", "tensor"])
+def test_a_custom_pooled_encoder_matches_the_exact_gp(plain):
+    """The paper's surrogate in small: with the joint dense GGN, a fixed sigma and an
+    isotropic prior, the predictive covariance is the GP's,
+    J (J^T J / sigma^2 + lambda I)^{-1} J^T. The module builds its own mask
+    (`attention=None`) and returns a `ModelOutput` or a plain tensor."""
+
+    model = pooled(plain)
     sigma = 0.5
-    task = SequenceRegression(likelihood=lk.Gaussian(sigma=sigma))
+    task = SequenceRegression(attention=None, likelihood=lk.Gaussian(sigma=sigma))
     post = laplace_lora(
         model,
         loader(targets=1),
@@ -686,3 +716,67 @@ def test_regression_refuses_labels_in_another_dtype():
 
     with pytest.raises(lk.StructureError, match="float32.*float64"):
         laplace_lora(model, loader(targets=1), task=task)
+
+
+# --- attention=None: a model that builds its own mask ------------------------------------------
+
+
+def test_none_passes_the_2d_mask_and_takes_a_tensor_output():
+    model = pooled(plain=True)
+    x = inputs_of(tokens([5, 3, 6, 2], 4))
+    fn = sequence_regression(model, attention=None)
+
+    torch.testing.assert_close(fn(trainable(model), x), model(**x))
+
+
+def test_none_refuses_an_output_that_is_neither_a_tensor_nor_logits():
+    class Pair(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.w = nn.Parameter(torch.ones(()))
+
+        def forward(self, input_ids: Tensor, attention_mask: Tensor) -> tuple[Tensor, Tensor]:
+            f = self.w * input_ids.double()[:, :1]
+            return f, f
+
+    with pytest.raises(lk.StructureError, match="tensor or a transformers ModelOutput"):
+        sequence_regression(Pair(), attention=None)({}, inputs_of(tokens([3, 2], 1)))
+
+
+def test_none_with_its_own_4d_mask_fits_diag_ggn():
+    post = laplace_lora(
+        pooled(plain=True),
+        loader(targets=1),
+        task=SequenceRegression(attention=None),
+        hessian_approx=lk.DiagGGN(),
+        hyper_tuner=None,
+    )
+
+    assert torch.isfinite(precision_diagonal(post)).all()
+
+
+def test_none_without_a_4d_mask_names_the_builder():
+    task = SequenceRegression(attention=None)
+
+    with pytest.raises(lk.CapabilityError, match=r"attention=None.*attention_mask_4d"):
+        laplace_lora(
+            pooled(plain=True, own_mask=False),
+            loader(targets=1),
+            task=task,
+            hessian_approx=lk.DiagGGN(),
+        )
+
+
+def test_load_refuses_the_default_attention_for_a_none_fit():
+    model = pooled(plain=True)
+    task = SequenceRegression(attention=None)
+    post = laplace_lora(model, loader(targets=1), task=task, hyper_tuner=None)
+    buf = io.BytesIO()
+    lk.save(post, buf)
+
+    loaded = lk.load(io.BytesIO(buf.getvalue()), sequence_regression(model, attention=None))
+    x = inputs_of(tokens([5, 2], 7))
+    torch.testing.assert_close(lk.predict(loaded, x).mean, lk.predict(post, x).mean)
+
+    with pytest.raises(lk.StructureError, match=re.escape("attention=None)(module)")):
+        lk.load(io.BytesIO(buf.getvalue()), sequence_regression(model))

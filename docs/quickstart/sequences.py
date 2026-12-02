@@ -238,10 +238,10 @@ for name, lens in [
 # The MAP is about 99% confident on average, while it gets 7% of the sequences wrong.
 # The Laplace predictive is less confident, more so on the long sequences, and its NLL is lower on both sets.
 #
-# The third option, `attention="causal"`, is the default, for decoders such as GPT-2 or Llama.
+# The default, `attention="causal"`, is for decoders such as GPT-2 or Llama.
 #
 # ::: {.callout-tip title="Your own encoder"}
-# A model of your own, say a T5 encoder with a pooling head, can build the mask with [`lk.transformers.attention_mask_4d`](../reference/laplacekit_transformers.qmd) and go through `lk.laplace` like any other model:
+# A model of your own, say a T5 encoder with a pooling head, builds its mask with [`lk.transformers.attention_mask_4d`](../reference/laplacekit_transformers.qmd) in its `forward`:
 #
 # ```python
 # mask = lk.transformers.attention_mask_4d(
@@ -249,6 +249,9 @@ for name, lens in [
 # )
 # h = encoder(input_ids=input_ids, attention_mask=mask).last_hidden_state
 # ```
+#
+# It may return the outputs as a tensor, `[N, K]` or `[N, m]`.
+# Fit it with `attention=None`, which passes the 2-D mask through to it, as in `SequenceRegression(attention=None)`.
 # :::
 #
 # ::: {.callout-note collapse="true" title="The math"}
