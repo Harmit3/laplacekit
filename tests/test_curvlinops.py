@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import curvlinops
 import pytest
 import torch
@@ -11,6 +14,7 @@ from laplacekit.curvlinops import KFAC, KronStat
 
 N_BATCHES = 4
 BATCH = 8
+EIGH_NAN_FACTOR = Path(__file__).parent / "fixtures" / "kfac_factor_eigh_nan.json"
 
 
 def make(kind: str, bias: bool = True, dtype: torch.dtype = torch.float64):
@@ -841,3 +845,66 @@ def test_fixed_sigma_enters_the_kfac_factors(fisher):
     torch.testing.assert_close(
         lk.predict(kfac, x_test).stddev, lk.predict(dense, x_test).stddev, rtol=tol, atol=0
     )
+
+
+def _factor_from_fixture() -> Tensor:
+    """A float32 factor `G` [100, 100] from a GPT-2 LoRA fit with an MLP head, n=4.
+
+    It has 57 zero rows (dead ReLUs) and rank 43. On torch 2.15 with MKL, float32
+    `torch.linalg.eigh` returns NaN on it; float64 doesn't.
+    """
+
+    data = json.loads(EIGH_NAN_FACTOR.read_text())
+    k = len(data["rows"])
+    upper = torch.triu_indices(k, k)
+    block = torch.zeros(k, k)
+    block[upper[0], upper[1]] = torch.tensor(data["upper"])
+    block = block + block.triu(1).T
+    rows = torch.tensor(data["rows"])
+    full = torch.zeros(data["size"], data["size"])
+    full[rows[:, None], rows] = block
+
+    return full
+
+
+def test_finalize_eigendecomposes_a_factor_that_float32_eigh_fails_on():
+    g = _factor_from_fixture()
+    stat = KronStat({"0": torch.eye(3)}, {"0": g}, torch.ones(()), (("0", False, (100, 3)),))
+
+    block = KFAC().finalize(stat).blocks["0"]
+    lg = block.factors[1]
+
+    expected = torch.linalg.eigvalsh(g.double()).clamp(min=0)
+
+    assert lg.dtype == block.evecs_g.dtype == torch.float32
+    assert torch.isfinite(lg).all() and torch.isfinite(block.evecs_g).all()
+    torch.testing.assert_close(lg.double(), expected, atol=1e-5, rtol=0)
+    torch.testing.assert_close((block.evecs_g * lg) @ block.evecs_g.T, g, atol=1e-5, rtol=0)
+
+
+@pytest.mark.parametrize("failure", ["nan", "error"])
+def test_finalize_redoes_a_failed_float32_eigh_in_float64(monkeypatch, failure):
+    """Where LAPACK's float32 `eigh` doesn't fail, a stand-in for it does."""
+
+    _, ctx, params, x, y = make("gauss", dtype=torch.float32)
+    stat = fold(KFAC(), params, ctx, batches(x, y))
+    expected = blockdiag_dense(KFAC().finalize(stat), ctx)
+    eigh = torch.linalg.eigh
+
+    def failing(m: Tensor) -> tuple[Tensor, Tensor]:
+        if m.dtype == torch.float64:
+            return eigh(m)
+
+        if failure == "error":
+            raise torch.linalg.LinAlgError("linalg.eigh: The algorithm failed to converge")
+
+        evals, evecs = eigh(m)
+
+        return torch.full_like(evals, torch.nan), torch.full_like(evecs, torch.nan)
+
+    monkeypatch.setattr(torch.linalg, "eigh", failing)
+
+    op = KFAC().finalize(stat)
+
+    assert next(iter(op.blocks.values())).evecs_g.dtype == torch.float32
+    torch.testing.assert_close(blockdiag_dense(op, ctx), expected, atol=1e-5, rtol=1e-4)

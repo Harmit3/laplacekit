@@ -230,9 +230,36 @@ _FISHER_TYPE = {"exact": "type-2", "mc": "mc", "empirical": "empirical"}
 
 
 def _eigh(m: Tensor) -> tuple[Tensor, Tensor]:
-    evals, evecs = torch.linalg.eigh(m)
+    """Eigenvalues (clamped at zero) and eigenvectors of a Kronecker factor.
+
+    On some finite, rank-deficient factors, such as those with many zero rows from dead
+    ReLUs, LAPACK's float32 `eigh` returns NaN or fails to converge. Then it runs again in
+    float64, and the result is cast back.
+    """
+
+    found = _eigh_or_none(m)
+
+    if found is None:
+        evals, evecs = torch.linalg.eigh(m.double())
+        evals, evecs = evals.to(m.dtype), evecs.to(m.dtype)
+    else:
+        evals, evecs = found
 
     return evals.clamp(min=0), evecs
+
+
+def _eigh_or_none(m: Tensor) -> tuple[Tensor, Tensor] | None:
+    """`eigh` of `m`, or None if LAPACK fails or returns a non-finite result."""
+
+    try:
+        evals, evecs = torch.linalg.eigh(m)
+    except torch.linalg.LinAlgError:
+        return None
+
+    if not bool(torch.isfinite(evals).all() & torch.isfinite(evecs).all()):
+        return None
+
+    return evals, evecs
 
 
 def _shapes(ctx: FitContext) -> tuple[tuple[str, bool, tuple[int, ...]], ...]:
