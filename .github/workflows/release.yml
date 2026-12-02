@@ -1,76 +1,87 @@
 name: release
-# A manual run builds and smoke-tests the packages, and publishes nothing.
+# laplacekit and each plugin in plugins/ release on their own. The tag names the package and its
+# version, such as `laplacekit-1.2.0` or `laplacekit-transformers-1.3.0`, and only that package
+# is built, smoke-tested and published. A manual run builds and smoke-tests one package, and
+# publishes nothing.
 on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      package:
+        description: Package to build and smoke-test (a project name)
+        required: true
+        default: laplacekit
 permissions:
   contents: read
 jobs:
-  # laplacekit and the plugins in plugins/ release together, as one wheel and one sdist each.
   build:
     runs-on: ubuntu-latest
     outputs:
-      packages: ${{ steps.packages.outputs.packages }}
+      name: ${{ steps.target.outputs.name }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      # The project names, as a JSON list for the publish matrix.
-      - id: packages
-        run: |
-          packages=$(python3 -c '
-          import json, sys, tomllib
-          print(json.dumps([tomllib.load(open(f, "rb"))["project"]["name"] for f in sys.argv[1:]]))
-          ' pyproject.toml plugins/*/pyproject.toml)
-          echo "packages=$packages" >> "$GITHUB_OUTPUT"
-      # Tags look like `1.0.1`: every package's version must equal the tag.
-      - if: github.event_name == 'release'
+      # The package the tag names; the tag's version must equal its pyproject.toml's.
+      - id: target
         env:
           TAG: ${{ github.event.release.tag_name }}
+          PACKAGE: ${{ inputs.package }}
         run: |
-          for file in pyproject.toml plugins/*/pyproject.toml; do
-            version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$file")
-            if [ "$version" != "$TAG" ]; then
-              echo "::error file=$file::Release tag $TAG does not match version $version."
-              exit 1
-            fi
-          done
-      # Without `tool.uv.sources`, as an install from PyPI resolves.
-      - run: uv build --all-packages --no-sources
-      # The wheels install with their dependencies, as `laplacekit[all]` would, on the oldest
-      # and the newest Python laplacekit supports. Torch comes from its CPU index. `uv build`
-      # made each wheel from its sdist, so this checks both.
-      - run: |
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            python3 .github/scripts/release_target.py "$TAG" >> "$GITHUB_OUTPUT"
+          else
+            python3 .github/scripts/release_target.py --package "$PACKAGE" >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+      # One wheel and one sdist, without `tool.uv.sources`, as an install from PyPI resolves.
+      - run: uv build --package "$NAME" --no-sources --out-dir dist
+        env:
+          NAME: ${{ steps.target.outputs.name }}
+      # The wheel installs with its dependencies on the oldest and the newest Python laplacekit
+      # supports, with torch from its CPU index. A plugin takes laplacekit from PyPI, so a
+      # plugin that needs an unreleased core fails here: release the core first. The core
+      # installs with every plugin from PyPI (`[all]`), so `lk.health()` checks that each
+      # released plugin supports it. `uv build` made the wheel from the sdist, so this checks
+      # both.
+      - env:
+          NAME: ${{ steps.target.outputs.name }}
+        run: |
+          wheel=$(ls dist/*.whl)
+          if [ "$NAME" = laplacekit ]; then
+            requirement="laplacekit[all] @ file://$PWD/$wheel"
+          else
+            requirement="$wheel"
+          fi
           oldest=$(sed -n 's/^requires-python = ">=\(.*\)"$/\1/p' pyproject.toml)
           for python in "$oldest" 3.14; do
             uv venv --python "$python" "smoke-$python"
-            uv pip install --python "smoke-$python" --torch-backend cpu dist/*.whl
-            "smoke-$python/bin/python" -c '
+            uv pip install --python "smoke-$python" --torch-backend cpu "$requirement"
+            "smoke-$python/bin/python" - "$NAME" <<'EOF'
+          import sys
           import laplacekit as lk
           report = lk.health()
           print(report)
           assert report.ok
-          assert len(report.packages) == 8, sorted(report.packages)
-          '
+          # Plugins report under their entry-point names, such as `laplacekit_gp`.
+          assert sys.argv[1].replace("-", "_") in report.packages, sorted(report.packages)
+          if sys.argv[1] == "laplacekit":
+              assert len(report.packages) == 8, sorted(report.packages)
+          EOF
           done
       - uses: actions/upload-artifact@v4
         with:
           name: dist
           path: dist
 
-  # Trusted publishing, one job per project, each in its own environment `pypi-<project>`: PyPI
-  # registers a pending publisher (for a project not yet on PyPI) only once per repository,
-  # workflow and environment. No token. A failed job leaves the others running, so re-running
-  # the failed jobs finishes a release, such as one whose new projects lacked a publisher.
+  # Trusted publishing in the package's own environment `pypi-<project>`: PyPI registers a
+  # pending publisher (for a project not yet on PyPI) only once per repository, workflow and
+  # environment. No token.
   publish:
     if: github.event_name == 'release'
     needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        package: ${{ fromJSON(needs.build.outputs.packages) }}
     runs-on: ubuntu-latest
-    environment: pypi-${{ matrix.package }}
+    environment: pypi-${{ needs.build.outputs.name }}
     permissions:
       id-token: write
     steps:
@@ -78,15 +89,9 @@ jobs:
         with:
           name: dist
           path: dist
-      # The project's wheel and sdist, named with `_` for `-`: `laplacekit-*` is the core
-      # alone, as the plugins' files start with `laplacekit_`.
-      - env:
-          PACKAGE: ${{ matrix.package }}
-        run: |
-          mkdir upload
-          mv dist/"${PACKAGE//-/_}"-* upload/
-          ls upload
-          test "$(ls upload | wc -l)" = 2
+      - run: |
+          ls dist
+          test "$(ls dist | wc -l)" = 2
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          packages-dir: upload/
+          packages-dir: dist/
