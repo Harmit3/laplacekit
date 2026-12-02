@@ -1,6 +1,8 @@
 name: docs
 # laplacekit.org documents the latest release: publishing a release deploys the docs at its tag.
-# A manual run redeploys a tag, by default the latest release.
+# The core and the plugins release on their own, and the site covers them all, so a release of
+# any package deploys it. Release the core before a plugin whose docs use new core API. A manual
+# run redeploys a tag, by default the latest release.
 on:
   release:
     types: [published]
