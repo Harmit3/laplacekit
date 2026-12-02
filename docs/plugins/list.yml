@@ -11,7 +11,7 @@
 # paper        optional: the method's paper
 
 - title: laplacekit-transformers
-  description: Laplace-LoRA on Hugging Face causal language models and sequence classifiers.
+  description: Laplace-LoRA on Hugging Face causal language models, sequence classifiers and sequence regressors, decoders, encoders and encoder-decoders alike.
   categories: [Library integration]
   kind: first-party
   extra: transformers
