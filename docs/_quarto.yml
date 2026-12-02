@@ -80,6 +80,8 @@ website:
               href: quickstart/heteroscedastic.py
             - text: Language models
               href: quickstart/llm.py
+            - text: Encoders and regression
+              href: quickstart/sequences.py
             - text: Reward models
               href: quickstart/reward.py
             - text: Diffusion models

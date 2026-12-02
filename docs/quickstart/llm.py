@@ -126,4 +126,6 @@ for text, a, b in zip(texts, p_map, p_lap, strict=True):
 # The probit approximation then gives the class probabilities.
 # :::
 #
+# Encoders such as BERT, encoder-decoders such as T5, and regression: [Encoders and regression](sequences.py)
+#
 # The full tutorial: [Language models](../examples/llm.py)

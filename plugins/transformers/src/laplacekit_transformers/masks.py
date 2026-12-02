@@ -42,9 +42,9 @@ def attention_mask_4d(
     Query $q$ may attend to key $k$ when key $k$ is a real token and, with
     `attention="causal"`, when $k \le q$. The entry is then 0, and otherwise the smallest
     number of `dtype`, so that the softmax gives it no weight. A query that may attend to no
-    key gets equal weight on every key instead. With `attention="causal"` and left padding,
-    the padding tokens before the first real one are such queries, so discard the outputs at
-    padding positions.
+    key has every entry at that minimum, and its weights then depend on the scores and the
+    attention backend. With `attention="causal"` and left padding, the padding tokens before
+    the first real one are such queries, so discard the outputs at padding positions.
 
     For a decoder's cross-attention over an encoder's `L` tokens, pass the decoder's
     length as `queries`, with `attention="bidirectional"`.
