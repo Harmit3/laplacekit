@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       name: ${{ steps.target.outputs.name }}
+      version: ${{ steps.target.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -38,6 +39,12 @@ jobs:
       - run: uv build --package "$NAME" --no-sources --out-dir dist
         env:
           NAME: ${{ steps.target.outputs.name }}
+      # Uploaded before the smoke test, which runs code from PyPI: what publish gets is what
+      # `uv build` made.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
       # The wheel installs with its dependencies on the oldest and the newest Python laplacekit
       # supports, with torch from its CPU index. A plugin takes laplacekit from PyPI, so a
       # plugin that needs an unreleased core fails here: release the core first. The core
@@ -69,10 +76,6 @@ jobs:
               assert len(report.packages) == 8, sorted(report.packages)
           EOF
           done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dist
-          path: dist
 
   # Trusted publishing in the package's own environment `pypi-<project>`: PyPI registers a
   # pending publisher (for a project not yet on PyPI) only once per repository, workflow and
@@ -89,9 +92,16 @@ jobs:
         with:
           name: dist
           path: dist
-      - run: |
+      # Exactly the package's wheel and sdist at the tag's version.
+      - env:
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
           ls dist
+          stem="${NAME//-/_}-$VERSION"
           test "$(ls dist | wc -l)" = 2
+          test -f "dist/$stem.tar.gz"
+          test -f "dist/$stem-py3-none-any.whl"
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/

@@ -34,17 +34,43 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ steps.ref.outputs.ref }}
-      - uses: astral-sh/setup-uv@v6
+          fetch-depth: 0
+      # A release tagged on an older commit than another published stable release would roll
+      # the site back, so it skips the deploy. So does a release on a branch that lacks another
+      # release's commit. A manual run deploys any tag, for a deliberate rollback.
+      - id: fresh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ steps.ref.outputs.ref }}
+        run: |
+          fresh=true
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            # A failed lookup fails the step: without the list, the site could roll back.
+            tags=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName')
+            for tag in $tags; do
+              if ! git merge-base --is-ancestor "$tag" "$REF"; then
+                echo "::notice::$REF does not contain release $tag; the site stays as it is."
+                fresh=false
+                break
+              fi
+            done
+          fi
+          echo "fresh=$fresh" >> "$GITHUB_OUTPUT"
+      - if: steps.fresh.outputs.fresh == 'true'
+        uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-      - uses: actions/setup-node@v4
+      - if: steps.fresh.outputs.fresh == 'true'
+        uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: docs/package-lock.json
       # Pages render from the committed docs/_freeze/: nothing executes here.
-      - run: make docs
-      - uses: cloudflare/wrangler-action@v3
+      - if: steps.fresh.outputs.fresh == 'true'
+        run: make docs
+      - if: steps.fresh.outputs.fresh == 'true'
+        uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
