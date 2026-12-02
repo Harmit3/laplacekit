@@ -806,7 +806,10 @@ def test_sequence_classification_refuses_one_label_before_the_fit():
 
 
 def test_laplace_lora_refuses_an_unknown_task():
-    with pytest.raises(lk.StructureError, match=r"CausalLM\(\) or SequenceClassification\(\)"):
+    with pytest.raises(
+        lk.StructureError,
+        match=r"CausalLM\(\), SequenceClassification\(\) or SequenceRegression\(\)",
+    ):
         laplace_lora(tiny_lora(), loader(), task="causal")  # ty: ignore[invalid-argument-type]
 
 

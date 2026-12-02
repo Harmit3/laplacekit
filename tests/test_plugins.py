@@ -274,7 +274,7 @@ def test_installed_plugins_are_listed():
     plugin = found["laplacekit-transformers"]
 
     assert plugin.error is None and plugin.supported
-    assert plugin.summary.endswith("on causal language models and sequence classifiers")
+    assert plugin.summary.endswith("sequence classifiers and sequence regressors")
     assert "health" not in dict(plugin.provides) and "laplace_lora" in dict(plugin.provides)
 
     for _, line in plugin.provides:

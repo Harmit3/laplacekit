@@ -1,18 +1,19 @@
-"""Causal LMs and sequence classifiers as `ModelFn`s, with their batches and masks.
+"""Causal LMs, sequence classifiers and sequence regressors as `ModelFn`s, with their batches.
 
-`CausalLM` and `SequenceClassification` name the two tasks. `causal_lm` and
-`sequence_classification` wrap a model so that it returns its logits, and the `prepare_*`
-functions turn tokenizer batches into a `Batch`. `padding_mask` removes from a causal
-LM's loss the positions where the token or the next token is padding. `last_token`
-selects the logits at each sequence's last real token.
+`CausalLM`, `SequenceClassification` and `SequenceRegression` name the three tasks.
+`causal_lm`, `sequence_classification` and `sequence_regression` wrap a model so that it
+returns its logits, and the `prepare_*` functions turn tokenizer batches into a `Batch`.
+`padding_mask` removes from a causal LM's loss the positions where the token or the next
+token is padding. `last_token` selects the logits at each sequence's last real token.
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Any, cast
+from dataclasses import dataclass, field
+from typing import Any, Literal, Protocol, cast, runtime_checkable
 
 import torch
 from torch import Tensor, nn
+from transformers import PreTrainedModel
 from transformers.utils import ModelOutput
 
 import laplacekit as lk
@@ -22,20 +23,28 @@ from laplacekit.core import (
     Params,
     is_transformed,
 )
+from laplacekit_transformers.masks import attention_mask_4d
 
 __all__ = [
     "CausalLM",
     "SequenceClassification",
+    "SequenceRegression",
     "causal_lm",
     "last_token",
     "padding_mask",
     "prepare_causal_lm",
     "prepare_sequence_classification",
+    "prepare_sequence_regression",
     "sequence_classification",
+    "sequence_regression",
 ]
 
 
 _INPUTS = ("input_ids", "attention_mask")
+
+# How a sequence model attends, which decides the attention mask it gets. Public signatures
+# spell it out, so that the reference shows the three values.
+Attention = Literal["causal", "bidirectional", "encoder-decoder"]
 
 
 @dataclass(frozen=True)
@@ -54,7 +63,61 @@ class SequenceClassification:
     The model predicts one of $K$ labels per sequence, with logits `[N, K]`. The batches
     carry `"labels"`, and `laplace_lora` uses `sequence_classification` and
     `prepare_sequence_classification`.
+
+    `attention` names how the model attends, which decides the mask it gets:
+
+    - `"causal"`: a decoder (GPT-2, Llama). The model gets the tokenizer's 2-D
+      `attention_mask` and builds its mask itself.
+    - `"bidirectional"`: an encoder (BERT, RoBERTa). The model gets the 4-D mask of
+      `attention_mask_4d`, which works under `vmap`.
+    - `"encoder-decoder"`: a `*ForSequenceClassification` of an encoder-decoder (T5,
+      BART). The wrapper runs the model's encoder-decoder with the 4-D mask, takes the
+      decoder's state at each row's last `<eos>` token and applies the model's
+      `classification_head`. That gives the logits of the model's own forward, and works
+      under `vmap`, which the model's own `<eos>` selection does not.
+
+    Args:
+        attention: `"causal"`, `"bidirectional"` or `"encoder-decoder"`.
+
+    Raises:
+        ValueError: `attention` is not one of the three.
     """
+
+    attention: Literal["causal", "bidirectional", "encoder-decoder"] = "causal"
+
+    def __post_init__(self) -> None:
+        _check_attention(self.attention, "SequenceClassification")
+
+
+@dataclass(frozen=True)
+class SequenceRegression:
+    r"""The task of `laplace_lora` for a sequence regressor.
+
+    The model is a `*ForSequenceClassification` with `num_labels=m` and
+    `problem_type="regression"`, which predicts $m$ real values per sequence, the logits
+    `[N, m]`. The batches carry float `"labels"`, `[N]` or `[N, m]`, and `laplace_lora`
+    uses `sequence_regression`, `prepare_sequence_regression` and `likelihood`.
+
+    ```python
+    task = lk.transformers.SequenceRegression(attention="bidirectional")
+    post = lk.transformers.laplace_lora(model, batches, task=task)
+    ```
+
+    Args:
+        attention: How the model attends, as in `SequenceClassification`.
+        likelihood: The Gaussian noise. `lk.Gaussian()` (the default) learns one $\sigma$,
+            which the marginal likelihood tunes together with the prior. Pass
+            `lk.Gaussian(sigma=...)` to fix it.
+
+    Raises:
+        ValueError: `attention` is not one of the three.
+    """
+
+    attention: Literal["causal", "bidirectional", "encoder-decoder"] = "causal"
+    likelihood: lk.Gaussian = field(default_factory=lk.Gaussian)
+
+    def __post_init__(self) -> None:
+        _check_attention(self.attention, "SequenceRegression")
 
 
 def causal_lm(model: nn.Module, /) -> lk.core.ModelFn:
@@ -119,43 +182,60 @@ def prepare_causal_lm(raw: Mapping[str, Tensor], generator: torch.Generator, /) 
     return lk.Batch(inputs, targets)
 
 
-def sequence_classification(model: nn.Module, /) -> lk.core.ModelFn:
+def sequence_classification(
+    model: nn.Module,
+    /,
+    *,
+    attention: Literal["causal", "bidirectional", "encoder-decoder"] = "causal",
+) -> lk.core.ModelFn:
     """Wrap a Hugging Face sequence classifier as a `ModelFn` that returns the logits.
 
     Args:
         model: The sequence classifier, plain or peft-wrapped.
+        attention: How the model attends, as in `SequenceClassification`. With
+            `"bidirectional"`, the model gets the 4-D mask of `attention_mask_4d`, and with
+            `"encoder-decoder"`, the wrapper pools the decoder's state at the last `<eos>`
+            itself.
 
     Returns:
         A `ModelFn` whose `forward(params, inputs)` calls `model(**inputs)` and returns
         its `.logits`, `[N, K]`. The inputs are a tokenizer's output. A call raises
         `StructureError` when the inputs are not a mapping, or the output is not a
-        `ModelOutput` with 2-D logits `[N, K]`.
+        `ModelOutput` with 2-D logits `[N, K]`. With `"encoder-decoder"`, it also raises
+        `StructureError` when the model has no `base_model` and `classification_head`, or
+        when the rows hold different numbers of `<eos>` tokens, or none.
+
+    Raises:
+        ValueError: `attention` is not one of the three.
     """
 
-    call = lk.core.ModelFn.from_module(model)
+    return _sequence(model, attention, "sequence_classification")
 
-    def forward(params: Params, inputs: Inputs) -> Outputs:
-        out = call(params, _mapping(inputs, "sequence_classification"))
 
-        if not isinstance(out, ModelOutput) or "logits" not in out:
-            raise lk.StructureError(
-                f"sequence_classification needs a model that returns a transformers ModelOutput "
-                f"with logits, got {type(out).__name__}"
-            )
+def sequence_regression(
+    model: nn.Module,
+    /,
+    *,
+    attention: Literal["causal", "bidirectional", "encoder-decoder"] = "causal",
+) -> lk.core.ModelFn:
+    """Wrap a Hugging Face sequence regressor as a `ModelFn` that returns its outputs.
 
-        logits = out["logits"]
+    The regressor is a `*ForSequenceClassification` with `num_labels=m` and
+    `problem_type="regression"`. Its logits are the $m$ predicted values.
 
-        if not isinstance(logits, Tensor) or logits.ndim != 2:
-            shape = tuple(logits.shape) if isinstance(logits, Tensor) else type(logits).__name__
+    Args:
+        model: The sequence regressor, plain or peft-wrapped.
+        attention: How the model attends, as in `sequence_classification`.
 
-            raise lk.StructureError(
-                f"sequence_classification needs logits [N, K], got {shape}; a causal LM goes "
-                f"with CausalLM() and answer_logits"
-            )
+    Returns:
+        A `ModelFn` whose `forward(params, inputs)` returns the logits `[N, m]`, and
+        raises `StructureError` as `sequence_classification` does.
 
-        return logits
+    Raises:
+        ValueError: `attention` is not one of the three.
+    """
 
-    return lk.core.ModelFn(forward, model)
+    return _sequence(model, attention, "sequence_regression")
 
 
 def prepare_sequence_classification(
@@ -187,6 +267,52 @@ def prepare_sequence_classification(
     inputs = {k: v for k, v in raw.items() if k != "labels"}
 
     return lk.Batch(inputs, raw["labels"])
+
+
+def prepare_sequence_regression(
+    raw: Mapping[str, Tensor], generator: torch.Generator, /
+) -> lk.Batch:
+    """Turn a tokenizer batch with float `"labels"` into a `Batch` for sequence regression.
+
+    Args:
+        raw: The tokenizer's output plus `"labels"`, float, `[N]` for one output or
+            `[N, m]` for $m$.
+        generator: Unused: nothing is drawn.
+
+    Returns:
+        A `Batch` with the labels as targets `[N, m]`; labels `[N]` become `[N, 1]`. Every
+        other entry becomes an input that the model receives as a keyword argument.
+
+    Raises:
+        StructureError: `raw` lacks `input_ids`, `attention_mask` or `labels`, or the
+            labels are not floating-point or not `[N]` or `[N, m]`.
+    """
+
+    del generator
+    missing = [k for k in (*_INPUTS, "labels") if k not in raw]
+
+    if missing:
+        raise lk.StructureError(
+            f"prepare_sequence_regression needs {', '.join(missing)} in the batch"
+        )
+
+    labels = raw["labels"]
+
+    if not labels.is_floating_point():
+        raise lk.StructureError(
+            f"prepare_sequence_regression needs float labels, got {labels.dtype}; integer "
+            f"labels are classes, for SequenceClassification()"
+        )
+
+    if labels.ndim not in (1, 2):
+        raise lk.StructureError(
+            f"prepare_sequence_regression needs labels [N] or [N, m], got {tuple(labels.shape)}"
+        )
+
+    inputs = {k: v for k, v in raw.items() if k != "labels"}
+    targets = labels[:, None] if labels.ndim == 1 else labels
+
+    return lk.Batch(inputs, targets)
 
 
 @lk.core.serializable
@@ -253,6 +379,169 @@ def last_token(f: Outputs, inputs: Inputs, /) -> Tensor:
     index = last[:, None, None].expand(-1, 1, f.shape[-1])
 
     return f.gather(1, index).squeeze(1)
+
+
+def _check_attention(attention: object, what: str) -> None:
+    if attention not in ("causal", "bidirectional", "encoder-decoder"):
+        raise ValueError(
+            f"{what} needs attention='causal', 'bidirectional' or 'encoder-decoder', got "
+            f"{attention!r}"
+        )
+
+
+def _sequence(model: nn.Module, attention: Attention, what: str) -> lk.core.ModelFn:
+    """The `ModelFn` of `sequence_classification` and `sequence_regression`."""
+
+    _check_attention(attention, what)
+
+    if attention == "encoder-decoder":
+        # The pool holds the model as `model`, so the params get that prefix.
+        call = lk.core.ModelFn.from_module(_EncoderDecoderPool(model))
+
+        def forward(params: Params, inputs: Inputs) -> Outputs:
+            prefixed = {f"model.{k}": v for k, v in params.items()}
+
+            return _logits(call(prefixed, _mapping(inputs, what)), what)
+
+        forward.__qualname__ = _qualname(what)
+
+        return lk.core.ModelFn(forward, model)
+
+    call = lk.core.ModelFn.from_module(model)
+
+    def forward(params: Params, inputs: Inputs) -> Outputs:
+        x = _mapping(inputs, what)
+
+        if attention == "bidirectional":
+            mask = attention_mask_4d(x["attention_mask"], _dtype(model), attention="bidirectional")
+            x = {**x, "attention_mask": mask}
+
+        out = call(params, cast(Inputs, x))
+
+        if not isinstance(out, ModelOutput) or "logits" not in out:
+            raise lk.StructureError(
+                f"{what} needs a model that returns a transformers ModelOutput with logits, got "
+                f"{type(out).__name__}"
+            )
+
+        return _logits(out["logits"], what)
+
+    forward.__qualname__ = _qualname(what)
+
+    return lk.core.ModelFn(forward, model)
+
+
+def _qualname(what: str) -> str:
+    """The forward's name, after the public wrapper.
+
+    `lk.save` records it, and `lk.load` names the wrapper with it when it gets the model
+    wrapped another way.
+    """
+
+    return f"{what}.<locals>.forward"
+
+
+def _logits(logits: object, what: str) -> Tensor:
+    if not isinstance(logits, Tensor) or logits.ndim != 2:
+        shape = tuple(logits.shape) if isinstance(logits, Tensor) else type(logits).__name__
+        kind = "[N, K]" if what == "sequence_classification" else "[N, m]"
+
+        raise lk.StructureError(
+            f"{what} needs logits {kind}, got {shape}; a causal LM goes with CausalLM() and "
+            f"answer_logits"
+        )
+
+    return logits
+
+
+def _dtype(model: nn.Module) -> torch.dtype:
+    """The dtype of the model's first floating-point parameter: that of its activations."""
+
+    for p in model.parameters():
+        if p.is_floating_point():
+            return p.dtype
+
+    return torch.get_default_dtype()
+
+
+@runtime_checkable
+class _Wrapper(Protocol):
+    """A peft model, which hands out the model it wraps."""
+
+    def get_base_model(self) -> nn.Module: ...
+
+
+class _EncoderDecoderPool(nn.Module):
+    """An encoder-decoder classifier's forward, with the `<eos>` pooling done by a gather.
+
+    The model's own forward selects the decoder's states at the `<eos>` tokens with a
+    boolean index and checks their count with `unique_consecutive`. Both depend on the
+    data, so `vmap` fails on them. This forward computes the same logits: the decoder's
+    state at each row's last `<eos>`, through the model's `classification_head`.
+    """
+
+    def __init__(self, model: nn.Module) -> None:
+        super().__init__()
+
+        self.model = model
+
+    def forward(self, input_ids: Tensor, attention_mask: Tensor, **kwargs: Any) -> Tensor:
+        """The logits `[N, K]`, from the decoder's state at each row's last `<eos>`."""
+
+        hf = self.model.get_base_model() if isinstance(self.model, _Wrapper) else self.model
+
+        # The layout of T5ForSequenceClassification and BartForSequenceClassification.
+        head = dict(hf.named_children()).get("classification_head")
+
+        if not isinstance(hf, PreTrainedModel) or head is None:
+            raise lk.StructureError(
+                f"attention='encoder-decoder' needs a transformers encoder-decoder classifier "
+                f"with base_model and classification_head, such as T5ForSequenceClassification "
+                f"or BartForSequenceClassification, got {type(hf).__name__}"
+            )
+
+        config = hf.config
+        eos = input_ids == config.eos_token_id
+
+        # Under vmap the ids can't be read. The model's own forward refuses these too.
+        if not is_transformed(eos):
+            counts = eos.sum(dim=1)
+
+            if bool((counts == 0).any()) or bool((counts != counts[0]).any()):
+                raise lk.StructureError(
+                    f"attention='encoder-decoder' needs the same number of <eos> tokens "
+                    f"(id {config.eos_token_id}) in every row, at least one, got "
+                    f"{counts.tolist()}"
+                )
+
+        mask = attention_mask_4d(attention_mask, _dtype(hf), attention="bidirectional")
+        out = hf.base_model(
+            input_ids=input_ids,
+            attention_mask=mask,
+            decoder_input_ids=_shift_right(input_ids, config),
+            use_cache=False,
+            **kwargs,
+        )
+        hidden = out[0]
+
+        positions = torch.arange(input_ids.shape[1], device=input_ids.device)
+        last = torch.where(eos, positions, -1).amax(dim=1)
+        index = last[:, None, None].expand(-1, 1, hidden.shape[-1])
+        pooled = hidden.gather(1, index).squeeze(1)
+
+        return head(pooled)
+
+
+def _shift_right(input_ids: Tensor, config: Any) -> Tensor:
+    """The decoder's inputs: the ids shifted right by one, after the decoder's start token.
+
+    As T5's `_shift_right` and BART's `shift_tokens_right` compute them.
+    """
+
+    start = torch.full_like(input_ids[:, :1], config.decoder_start_token_id)
+    shifted = torch.cat([start, input_ids[:, :-1]], dim=1)
+
+    return torch.where(shifted == -100, config.pad_token_id, shifted)
 
 
 def _mapping(inputs: Inputs, what: str) -> Mapping[str, Any]:

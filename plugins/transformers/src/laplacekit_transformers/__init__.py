@@ -1,4 +1,4 @@
-r"""Laplace-LoRA on Hugging Face `transformers` models: causal LMs and sequence classifiers.
+r"""Laplace-LoRA on Hugging Face `transformers` models: causal LMs and sequence models.
 
 `laplace_lora` fits a Laplace approximation over the LoRA adapters of a peft model:
 
@@ -23,7 +23,19 @@ with `attn_implementation="eager"`, or predict with `lk.WeightSamples()`.
 A causal LM's logits span the vocabulary. To predict among a few answers, such as
 $P(\text{True})$ or a multiple-choice letter, `answer_logits` selects their logits at the
 last real token. A sequence classifier (`SequenceClassification()`) has $K$ logits per
-sequence to begin with.
+sequence to begin with, and a sequence regressor (`SequenceRegression()`) $m$ outputs.
+
+Encoders (BERT) and encoder-decoders (T5, BART) attend in both directions. Given a 2-D
+padding mask, `transformers` then runs a check that fails under `vmap`. Pass the
+sequence task `attention="bidirectional"` or `attention="encoder-decoder"`, and the model
+gets the 4-D mask of `attention_mask_4d` instead, which works under `vmap`:
+
+```python
+task = lk.transformers.SequenceClassification(attention="bidirectional")  # BERT
+```
+
+A custom module, such as an encoder with a pooled head, can build the mask with
+`attention_mask_4d` itself.
 
 Code reaches this package as `lk.transformers`, which imports it on first use.
 """
@@ -34,22 +46,28 @@ from typing import Literal
 import laplacekit as lk
 from laplacekit_transformers.answers import Tokenizer, answer_logits
 from laplacekit_transformers.lora import laplace_lora
+from laplacekit_transformers.masks import attention_mask_4d
 from laplacekit_transformers.tasks import (
     CausalLM,
     SequenceClassification,
+    SequenceRegression,
     causal_lm,
     last_token,
     padding_mask,
     prepare_causal_lm,
     prepare_sequence_classification,
+    prepare_sequence_regression,
     sequence_classification,
+    sequence_regression,
 )
 
 __all__ = [
     "CausalLM",
     "SequenceClassification",
+    "SequenceRegression",
     "Tokenizer",
     "answer_logits",
+    "attention_mask_4d",
     "causal_lm",
     "health",
     "laplace_lora",
@@ -57,7 +75,9 @@ __all__ = [
     "padding_mask",
     "prepare_causal_lm",
     "prepare_sequence_classification",
+    "prepare_sequence_regression",
     "sequence_classification",
+    "sequence_regression",
 ]
 
 
