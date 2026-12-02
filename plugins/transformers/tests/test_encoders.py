@@ -6,6 +6,7 @@ matrices, never the plugin's helpers.
 """
 
 import io
+import re
 import warnings
 
 import pytest
@@ -469,6 +470,20 @@ def test_encoder_decoder_refuses_rows_with_different_eos_counts():
         fn({}, x)
 
 
+@pytest.mark.parametrize("make", [t5, bart], ids=["t5", "bart"])
+def test_encoder_decoder_uses_the_batchs_own_decoder_ids(make):
+    model = make()
+    x = inputs_of(tokens([5, 3, 6, 2], 4))
+    g = torch.Generator().manual_seed(5)
+    decoder = torch.randint(1, EOS, x["input_ids"].shape, generator=g)
+    fn = sequence_classification(model, attention="encoder-decoder")
+
+    own = fn(trainable(model), {**x, "decoder_input_ids": decoder})
+
+    torch.testing.assert_close(own, model(**x, decoder_input_ids=decoder).logits)
+    assert not torch.allclose(own, model(**x).logits)
+
+
 def test_load_takes_the_wrapper_with_its_attention():
     model = bert()
     task = SequenceClassification(attention="bidirectional")
@@ -482,6 +497,23 @@ def test_load_takes_the_wrapper_with_its_attention():
     x = inputs_of(tokens([5, 2], 7))
 
     torch.testing.assert_close(lk.predict(loaded, x).probs, lk.predict(post, x).probs)
+
+    fitted = re.escape("lk.load(f, partial(sequence_classification, attention='bidirectional')")
+
+    with pytest.raises(lk.StructureError, match=fitted):
+        lk.load(io.BytesIO(buf.getvalue()), sequence_classification(model))
+
+
+def test_load_refuses_another_attention_than_the_default_fit():
+    model = bert()
+    post = laplace_lora(model, loader(), task=SequenceClassification(), hyper_tuner=None)
+    buf = io.BytesIO()
+    lk.save(post, buf)
+
+    with pytest.raises(lk.StructureError, match=re.escape("lk.load(f, sequence_classification(")):
+        lk.load(
+            io.BytesIO(buf.getvalue()), sequence_classification(model, attention="bidirectional")
+        )
 
 
 class PooledEncoder(nn.Module):

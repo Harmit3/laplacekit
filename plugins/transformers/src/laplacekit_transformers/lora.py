@@ -86,11 +86,12 @@ def laplace_lora(
 
     To load a saved posterior, pass the model the way the fit wrapped it, with the same
     `attention`: `lk.load(f, causal_lm(model))` or
-    `lk.load(f, sequence_classification(model, attention=...))`. `lk.load` checks every
-    weight of the model, and with `modules_to_save`, that includes the head peft keeps as
-    `original_module`. Its forward never uses that head, but `from_pretrained` draws a new
-    random one in every process. So call `torch.manual_seed(...)` with the same seed before
-    `from_pretrained` in the process that saves and in the one that loads.
+    `lk.load(f, sequence_classification(model, attention=...))`. `lk.load` refuses another
+    wrapper or another `attention`, and it checks every weight of the model. With
+    `modules_to_save`, that includes the head peft keeps as `original_module`. Its forward
+    never uses that head, but `from_pretrained` draws a new random one in every process.
+    So call `torch.manual_seed(...)` with the same seed before `from_pretrained` in the
+    process that saves and in the one that loads.
 
     Args:
         model: The model. The fit covers its trainable parameters (`requires_grad`), so

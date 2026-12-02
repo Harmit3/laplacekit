@@ -403,7 +403,7 @@ def _sequence(model: nn.Module, attention: Attention, what: str) -> lk.core.Mode
 
             return _logits(call(prefixed, _mapping(inputs, what)), what)
 
-        forward.__qualname__ = _qualname(what)
+        forward.__qualname__ = _qualname(what, attention)
 
         return lk.core.ModelFn(forward, model)
 
@@ -426,19 +426,24 @@ def _sequence(model: nn.Module, attention: Attention, what: str) -> lk.core.Mode
 
         return _logits(out["logits"], what)
 
-    forward.__qualname__ = _qualname(what)
+    forward.__qualname__ = _qualname(what, attention)
 
     return lk.core.ModelFn(forward, model)
 
 
-def _qualname(what: str) -> str:
-    """The forward's name, after the public wrapper.
+def _qualname(what: str, attention: Attention) -> str:
+    """The forward's name, after the public wrapper and its `attention`.
 
-    `lk.save` records it, and `lk.load` names the wrapper with it when it gets the model
-    wrapped another way.
+    `lk.save` records the part before `.<locals>`, and `lk.load` refuses a model wrapped
+    another way, naming the wrapper the fit used with this part followed by `(module)`.
+    So a non-default `attention` reads as a `functools.partial`, which is valid code there.
+    The default keeps the bare name, which files saved before `attention` existed hold.
     """
 
-    return f"{what}.<locals>.forward"
+    if attention == "causal":
+        return f"{what}.<locals>.forward"
+
+    return f"partial({what}, attention={attention!r}).<locals>.forward"
 
 
 def _logits(logits: object, what: str) -> Tensor:
@@ -514,11 +519,18 @@ class _EncoderDecoderPool(nn.Module):
                     f"{counts.tolist()}"
                 )
 
+        # As in the model's own forward, the decoder reads the shifted ids unless the batch
+        # brings its own.
+        decoder = kwargs.pop("decoder_input_ids", None)
+
+        if decoder is None:
+            decoder = _shift_right(input_ids, config)
+
         mask = attention_mask_4d(attention_mask, _dtype(hf), attention="bidirectional")
         out = hf.base_model(
             input_ids=input_ids,
             attention_mask=mask,
-            decoder_input_ids=_shift_right(input_ids, config),
+            decoder_input_ids=decoder,
             use_cache=False,
             **kwargs,
         )
