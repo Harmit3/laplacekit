@@ -35,8 +35,9 @@ jobs:
         with:
           ref: ${{ steps.ref.outputs.ref }}
           fetch-depth: 0
-      # A release tagged on an older commit than another stable release would roll the site
-      # back, so it skips the deploy. A manual run deploys any tag, for a deliberate rollback.
+      # A release tagged on an older commit than another published stable release would roll
+      # the site back, so it skips the deploy. So does a release on a branch that lacks another
+      # release's commit. A manual run deploys any tag, for a deliberate rollback.
       - id: fresh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -44,9 +45,11 @@ jobs:
         run: |
           fresh=true
           if [ "$GITHUB_EVENT_NAME" = release ]; then
-            for tag in $(gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName'); do
+            # A failed lookup fails the step: without the list, the site could roll back.
+            tags=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName')
+            for tag in $tags; do
               if ! git merge-base --is-ancestor "$tag" "$REF"; then
-                echo "::notice::$REF is older than release $tag; the site stays as it is."
+                echo "::notice::$REF does not contain release $tag; the site stays as it is."
                 fresh=false
                 break
               fi
