@@ -14,6 +14,7 @@ from laplacekit.curvlinops import KFAC, KronStat
 
 N_BATCHES = 4
 BATCH = 8
+EIGH_NAN_FACTOR = Path(__file__).parent / "fixtures" / "kfac_factor_eigh_nan.json"
 
 
 def make(kind: str, bias: bool = True, dtype: torch.dtype = torch.float64):
@@ -853,7 +854,7 @@ def _factor_from_fixture() -> Tensor:
     `torch.linalg.eigh` returns NaN on it; float64 doesn't.
     """
 
-    data = json.loads((Path(__file__).parent / "fixtures" / "kfac_factor_eigh_nan.json").read_text())
+    data = json.loads(EIGH_NAN_FACTOR.read_text())
     k = len(data["rows"])
     upper = torch.triu_indices(k, k)
     block = torch.zeros(k, k)
