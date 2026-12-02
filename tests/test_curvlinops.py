@@ -853,7 +853,7 @@ def _factor_from_fixture() -> Tensor:
     `torch.linalg.eigh` returns NaN on it; float64 doesn't.
     """
 
-    data = json.loads((Path(__file__).parent / "data" / "kfac_factor_eigh_nan.json").read_text())
+    data = json.loads((Path(__file__).parent / "fixtures" / "kfac_factor_eigh_nan.json").read_text())
     k = len(data["rows"])
     upper = torch.triu_indices(k, k)
     block = torch.zeros(k, k)
