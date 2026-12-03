@@ -303,6 +303,8 @@ quartodoc:
         - MC
         - Probit
         - Bridge
+        - predictive.entropies
+        - predictive.Entropies
     - subtitle: Tuning
       contents:
         - tune

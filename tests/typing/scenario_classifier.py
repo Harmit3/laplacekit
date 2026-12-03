@@ -23,6 +23,16 @@ f_jvp = lk.sample_outputs(post, x_test, 32, strategy="forward-mode")
 probs = torch.softmax(f_lin, dim=-1).mean(0)
 _ = pred.log_prob(y_test)
 
+# total, aleatoric and epistemic entropy of the draws
+h = lk.predictive.entropies(post.likelihood, f_lin)
+assert_type(h, lk.predictive.Entropies)
+epistemic: torch.Tensor = h.epistemic
+
+# segmentation: classes on axis 1, void pixels labelled 255
+seg = lk.Categorical(class_dim=1, ignore_index=255)
+post_seg = lk.laplace(model, train_loader, likelihood=seg, hessian_approx=lk.DenseGGN(fisher="mc"))
+assert_type(post_seg.likelihood, lk.Categorical)
+
 # overriding defaults, and a home-made preset
 post = lk.laplace(
     model, train_loader, likelihood=lk.Categorical(), hessian_approx=lk.DiagGGN(), hyper_tuner=None
