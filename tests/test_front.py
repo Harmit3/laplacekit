@@ -2113,3 +2113,75 @@ def test_laplace_runs_the_connectivity_pass_once(monkeypatch):
     lk.laplace(_AuxHead(), [_regression_batch()], lk.Gaussian(), hyper_tuner=None)
 
     assert len(calls) == 1
+
+
+class _SegAux(nn.Module):
+    """A conv segmenter whose auxiliary head runs on the features, but isn't returned."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.body = nn.Conv2d(3, 4, 3, padding=1)
+        self.head = nn.Conv2d(4, 8, 1)
+        self.aux = nn.Conv2d(4, 2, 1)
+
+    def forward(self, x):
+        h = torch.relu(self.body(x))
+        self.last_aux = self.aux(h)
+
+        return self.head(h)
+
+
+def _seg_batch():
+    g = torch.Generator().manual_seed(0)
+
+    # 8 classes on 24 x 24 pixels: above MAX_DENSE_EVENT, so the default samples.
+    return lk.Batch(
+        torch.randn(4, 3, 24, 24, generator=g), torch.randint(0, 8, (4, 24, 24), generator=g)
+    )
+
+
+def test_default_fits_an_explicit_subset_with_a_disconnected_head():
+    torch.manual_seed(0)
+    batch = _seg_batch()
+
+    assert 8 * 24 * 24 > lk.core.MAX_DENSE_EVENT
+
+    with pytest.warns(UserWarning, match=r"don't depend on .*aux\.weight"):
+        post = lk.laplace(
+            _SegAux(),
+            [batch],
+            lk.Categorical(class_dim=1),
+            subset=lk.subsets.all,
+            hyper_tuner=None,
+        )
+
+    assert {"aux.weight", "head.weight"} <= set(post.mean)
+
+
+def test_explicit_kfac_refuses_a_disconnected_head_before_data():
+    torch.manual_seed(0)
+    batch = _seg_batch()
+    seen = []
+
+    def data():
+        seen.append(1)
+
+        yield batch
+
+    class Loader:
+        def __iter__(self):
+            return data()
+
+    with pytest.warns(UserWarning, match="don't depend on"):
+        with pytest.raises(lk.CapabilityError, match=r"(?s)'aux\.weight'.*DiagGGN\(fisher='mc'\)"):
+            lk.laplace(
+                _SegAux(),
+                Loader(),
+                lk.Categorical(class_dim=1),
+                subset=lk.subsets.all,
+                hessian_approx=lk.KFAC(fisher="mc"),
+                hyper_tuner=None,
+            )
+
+    # Only the probe's first batch was read.
+    assert len(seen) == 1

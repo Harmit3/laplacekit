@@ -232,6 +232,28 @@ def _aliased(names: Iterable[str], tied: Mapping[str, tuple[str, ...]]) -> str |
     return None
 
 
+def _unreached(names: Iterable[str], connected: frozenset[str] | None) -> str | None:
+    """Why KFAC can't cover `names` because the outputs don't reach one, or None.
+
+    `connected` is the probe's record; `None` (not recorded) refuses nothing.
+    """
+
+    if connected is None:
+        return None
+
+    missing = [n for n in names if n not in connected]
+
+    if not missing:
+        return None
+
+    return (
+        f"KFAC backpropagates from the outputs through each hooked layer, but the outputs "
+        f"don't depend on {', '.join(repr(n) for n in missing)} on the probe's examples (a "
+        "head the outputs don't use, say); use DiagGGN(fisher='mc'), or leave those "
+        "parameters out of the subset"
+    )
+
+
 _FISHER_TYPE = {"exact": "type-2", "mc": "mc", "empirical": "empirical"}
 
 
@@ -320,7 +342,9 @@ class KFAC:
     Per-example weights are not supported. Masked likelihoods
     (`Categorical(mask_fn=...)` or `Categorical(ignore_index=...)`) are refused: use
     `DenseGGN(fisher="mc")` or `DiagGGN(fisher="mc")` for them. Tied tensors are refused,
-    since the hooks see only the layer's own use.
+    since the hooks see only the layer's own use. So are parameters the probe found the
+    outputs don't depend on (`Capabilities.connected`), such as an auxiliary head that
+    runs but isn't returned.
 
     Args:
         fisher: `"exact"` uses the exact output Hessian, `"mc"` sampled targets,
@@ -363,19 +387,27 @@ class KFAC:
             likelihood: The likelihood, or None to skip its check. KFAC takes `Gaussian`,
                 `Bernoulli`, and `Categorical` with no `mask_fn` and no `ignore_index`
                 (any `class_dim`).
-            caps: The probe's capabilities, read for the tied tensors `caps.tied`. None
-                skips the tie check.
-            names: Parameter names. A name of a tied tensor is refused: the hooks see only
-                one of its uses.
+            caps: The probe's capabilities, read for the tied tensors `caps.tied` and the
+                parameters the outputs depend on, `caps.connected`. None skips both checks.
+            names: Parameter names. A name of a tied tensor is refused, since the hooks see
+                only one of its uses. So is a name missing from `caps.connected` when the
+                probe recorded it: KFAC can't backpropagate to a layer the outputs don't
+                reach.
 
         Returns:
-            True unless the likelihood or a tied tensor rules KFAC out.
+            True unless the likelihood, a tied tensor or an unreached parameter rules KFAC
+            out.
         """
 
         if likelihood is not None and _unsupported(likelihood) is not None:
             return False
 
-        return _aliased(names, caps.tied if caps is not None else {}) is None
+        if caps is None:
+            return True
+
+        names = list(names)
+
+        return _aliased(names, caps.tied) is None and _unreached(names, caps.connected) is None
 
     @property
     def requires(self) -> Requirements:
@@ -407,8 +439,9 @@ class KFAC:
                 (`Capabilities.check`, which also refuses blocks not reached by hooks or of
                 another type, and parameters that were `selected`, since hooks see whole
                 tensors), the likelihood has a late hyperparameter with
-                `"empirical"`, a parameter is a tied tensor, there are no parameters, or a
-                block has no weight in the subset.
+                `"empirical"`, a parameter is a tied tensor or one the outputs don't depend
+                on (`caps.connected`), there are no parameters, or a block has no weight in
+                the subset.
         """
 
         unsupported = _unsupported(ctx.likelihood)
@@ -427,6 +460,11 @@ class KFAC:
 
         if aliased is not None:
             raise CapabilityError(aliased)
+
+        unreached = _unreached((n for ns in blocks.values() for n in ns), ctx.caps.connected)
+
+        if unreached is not None:
+            raise CapabilityError(unreached)
 
         p = _first(params)
         dtype = stat_dtype(p.dtype)

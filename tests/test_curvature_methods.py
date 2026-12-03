@@ -2383,3 +2383,39 @@ def test_kfac_template_keeps_the_kronecker_factors():
         assert len(blk.factors) == 3
         assert all(bool((f == 0).all()) for f in blk.factors), b
         assert bool((blk.evals == 0).all())
+
+
+def test_default_skips_kfac_for_a_block_the_outputs_do_not_reach():
+    from laplacekit.curvlinops import KFAC
+
+    params = {"fc.weight": torch.zeros(3, 2), "aux.weight": torch.zeros(1, 2)}
+    hooked = {"fc": nn.Linear, "aux": nn.Linear}
+    big = core.MAX_DENSE_EVENT + 1
+    caps = Capabilities(vjp=True, hooked_types=hooked, connected=frozenset({"fc.weight"}))
+
+    assert _chosen(params, caps) == {"fc": KFAC(), "aux": DiagGGN(fisher="mc")}
+
+    caps = lk.replace(caps, vmap=True, event_size=big)
+
+    assert _chosen(params, caps) == {"fc": KFAC(fisher="mc"), "aux": DenseGGN(fisher="mc")}
+
+    # Not recorded: no refusal.
+    unknown = lk.replace(caps, connected=None)
+
+    assert _chosen(params, unknown)["aux"] == KFAC(fisher="mc")
+    assert not KFAC.supports(None, caps, ["aux.weight"])
+    assert KFAC.supports(None, caps, ["fc.weight"]) and KFAC.supports(None, unknown, ["aux.weight"])
+
+
+def test_kfac_init_refuses_parameters_the_outputs_do_not_reach():
+    from laplacekit.curvlinops import KFAC
+
+    model = nn.Sequential(nn.Linear(3, 2))
+    params = {k: v.detach() for k, v in model.named_parameters()}
+    caps = Capabilities(vjp=True, hooked_types={"0": nn.Linear}, connected=frozenset())
+    ctx = FitContext(
+        ModelFn.from_module(model), Gaussian(sigma=1.0), Layout.by_module(params), caps
+    )
+
+    with pytest.raises(core.CapabilityError, match=r"(?s)'0\.weight'.*DiagGGN\(fisher='mc'\)"):
+        KFAC().init(params, ctx)

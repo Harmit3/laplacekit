@@ -1843,8 +1843,9 @@ def default(
     them needs vjp or vmap. The sampled diagonal squares one batch-summed gradient per
     draw, so a single draw is very noisy; it takes 32.
 
-    KFAC is skipped when `KFAC.supports` refuses the block (the likelihood, or a tied
-    tensor) or the batches carry per-example weights. It is skipped on every block once
+    KFAC is skipped when `KFAC.supports` refuses the block (the likelihood, a tied tensor,
+    or a parameter the outputs don't depend on, from `caps.connected`) or the batches carry
+    per-example weights. It is skipped on every block once
     the probe recorded index selections (`caps.selected`), since `check` then refuses hook
     methods for the whole fit. KFAC also needs the layer's weight in the block, so a
     bias-only block goes to the next method.
