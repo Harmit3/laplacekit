@@ -1561,3 +1561,38 @@ def test_scoped_connectivity_pass_without_a_graph_is_unknown() -> None:
     assert "don't require gradients" in caps.failures["connected"]
     assert "don't require gradients" in caps.failures["informed"]
     assert KFAC.supports(Gaussian(), caps, ["lin.weight"])
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["all", "scoped"])
+def test_connectivity_unknown_when_only_the_likelihood_has_a_graph(scoped: bool) -> None:
+    """A learnable sigma gives the log-likelihood a graph; the outputs still have none."""
+
+    from laplacekit.curvlinops import KFAC
+
+    class NoGrad(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = nn.Linear(3, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            with torch.no_grad():
+                return self.lin(x)
+
+    m = NoGrad()
+    sigma = torch.tensor(0.5, requires_grad=True)
+    grad = torch.tensor(3.0)
+    sigma.grad = grad
+    params = {"lin.weight": m.lin.weight}
+    caps = probe(
+        ModelFn.from_module(m),
+        Gaussian(sigma=sigma),
+        _batch(),
+        params=params if scoped else None,
+        connectivity="params" if scoped else None,
+    )
+
+    assert caps.connected is None and caps.informed is None
+    assert "don't require gradients" in caps.failures["connected"]
+    assert "don't require gradients" in caps.failures["informed"]
+    assert KFAC.supports(Gaussian(), caps, ["lin.weight"])
+    assert sigma.grad is grad and torch.equal(grad, torch.tensor(3.0))

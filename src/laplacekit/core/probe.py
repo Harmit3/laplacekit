@@ -528,13 +528,19 @@ def _reachable_names(
 
         with torch.enable_grad():
             f = model(passed, inputs)
-            root = _connectivity_root(lik, f, inputs, targets)
 
-        if originals and not root.requires_grad:
+        # Judged on the outputs: a likelihood's own learnable tensor (a sigma) can give
+        # the log-likelihood a graph that no parameter is in.
+        outs = [t for t in tree_leaves(f) if isinstance(t, Tensor) and t.is_floating_point()]
+
+        if originals and not any(t.requires_grad for t in outs):
             raise RuntimeError(
                 "the outputs don't require gradients with respect to any parameter (a "
                 "forward under no_grad, or detached outputs)"
             )
+
+        with torch.enable_grad():
+            root = _connectivity_root(lik, f, inputs, targets)
 
         reached = _graph_nodes(root)
 
