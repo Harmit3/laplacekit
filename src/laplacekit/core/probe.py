@@ -258,16 +258,15 @@ def probe(
     parameter, frozen ones included; the views share the parameters' storage. It follows
     the likelihood's `log_prob` at the targets, masked as in the fit, or at targets drawn
     with a fixed generator when the batch has none and the likelihood can sample, else the
-    sum of the floating outputs. A walk of the autograd graph gives `connected`, and one backward from the same
-    scalar gives `informed`, the parameters whose gradient is not all zero. That backward
-    runs through every parameter, so on a large frozen base it costs about one training
-    step on two examples; each gradient exists only until it is checked. During the pass,
-    frozen parameters have `requires_grad` set, which other threads using the module can
-    see. No `.grad` is left changed. Failures are recorded under `"connected"` and
-    `"informed"`. Passing `connectivity=lk.core.Capabilities()`, which records nothing,
-    skips the pass, and `connectivity="params"` bounds it by `params`. The pass is not
-    safe to run while the same module trains in another thread: it clears and restores
-    `.grad` and flips `requires_grad`.
+    sum of the floating outputs. A walk of the autograd graph gives `connected`, and one
+    backward from the same scalar gives `informed`, the parameters whose gradient is not
+    all zero. That backward runs through every parameter, so on a large frozen base it
+    costs about one training step on two examples; each gradient exists only until it is
+    checked. No `.grad` is left changed. The pass is not safe to run while the same module
+    trains in another thread: it clears and restores `.grad`, and sets `requires_grad` on
+    frozen parameters. Failures are recorded under `"connected"` and `"informed"`. Passing
+    `connectivity=lk.core.Capabilities()`, which records nothing, skips the pass, and
+    `connectivity="params"` bounds it by `params`.
 
     A `HasOutputCheck` likelihood (each such leaf of a tree) checks the order pass's
     outputs, with or without targets, before any transform is tried; what it raises
