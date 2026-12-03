@@ -2019,3 +2019,65 @@ def test_weight_samples_memory_flat_in_draws(monkeypatch) -> None:
 
     torch.testing.assert_close(again.probs, softmax(f, -1).mean(0))
     torch.testing.assert_close(d.probs, again.probs)
+
+
+# The draw counts `_AveragingCategorical.average` received (the likelihood is frozen).
+_SEEN: list[int] = []
+
+
+class _AveragingCategorical(Categorical):
+    """A Categorical subclass with its own average: the mean of the logits, say."""
+
+    def average(self, f: Tensor, /) -> Distribution:
+        _SEEN.append(f.shape[0])
+
+        return self.distribution(f.mean(0))
+
+
+def test_has_sample_average_wins_over_the_builtin_categorical() -> None:
+    _SEEN.clear()
+    lik = _AveragingCategorical()
+
+    assert isinstance(lik, core.HasSampleAverage)
+
+    g = torch.Generator().manual_seed(0)
+    mu = torch.randn(N, C, generator=g, dtype=F64)
+    out = core.OutputGaussian(mu, _cov("factor", (N, C), g))
+    s = 13
+
+    d = MC(n_samples=s)(lik, out, generator=torch.Generator().manual_seed(3))
+
+    # All draws at once, averaged by the subclass: the softmax of the mean logits.
+    gen = core.spawn_generator(torch.Generator().manual_seed(3))
+    f = mu + out.cov.sample(s, generator=gen)
+
+    assert _SEEN == [s]
+    torch.testing.assert_close(d.probs, torch.softmax(f.mean(0), -1))
+
+    # The sample average of a subclass also wins in the one-shot helper.
+    _SEEN.clear()
+    _average(lik, f)
+
+    assert _SEEN == [s]
+
+
+@pytest.mark.parametrize("kind", ["sample", "factor"])
+def test_mc_link_draws_through_a_covariance_subclass_sample(kind: str) -> None:
+    """A subclass of `SampleCov` or `FactorCov` keeps its own `sample`."""
+
+    g = torch.Generator().manual_seed(0)
+    base = _cov(kind, (N, C), g)
+    calls: list[int] = []
+
+    class Zero(type(base)):
+        def sample(self, n_samples, /, *, generator=None):
+            calls.append(n_samples)
+
+            return torch.zeros(n_samples, N, C, dtype=F64)
+
+    cov = Zero(base.draws) if isinstance(base, core.SampleCov) else Zero(base.factor)
+    mu = torch.randn(N, C, generator=g, dtype=F64)
+    d = MC(n_samples=5)(Categorical(), core.OutputGaussian(mu, cov), generator=g)
+
+    assert calls == [5]
+    torch.testing.assert_close(d.probs, torch.softmax(mu, -1))

@@ -95,10 +95,14 @@ def _average(lik: Likelihood, f: Tensor) -> Distribution:
 def _average_chunks(lik: Likelihood, chunks: Iterator[Tensor]) -> Distribution:
     """Predictive from output draws that come in chunks, each [k, N, ...].
 
-    Categorical: mean of the softmax over draws. Gaussian: moment-matched Normal with
-    variance Var_s(f) + sigma^2. Both keep one chunk at a time. Other likelihoods
-    (`Bernoulli` among them): their `HasSampleAverage`, on all draws at once.
+    A `HasSampleAverage` likelihood (`Bernoulli`, or a plugin's subclass of `Categorical`)
+    averages all draws at once itself. Otherwise, Categorical: mean of the softmax over
+    draws. Gaussian: moment-matched Normal with variance Var_s(f) + sigma^2. Both keep one
+    chunk at a time.
     """
+
+    if isinstance(lik, HasSampleAverage):
+        return lik.average(torch.cat(list(chunks)))
 
     if isinstance(lik, Categorical):
         first = next(chunks)
@@ -119,9 +123,6 @@ def _average_chunks(lik: Likelihood, chunks: Iterator[Tensor]) -> Distribution:
         d = Normal(mu, torch.sqrt(m2 / (n - 1) + _noise(lik, mu) ** 2))
 
         return Independent(d, lik.event_dims) if lik.event_dims > 0 else d
-
-    if isinstance(lik, HasSampleAverage):
-        return lik.average(torch.cat(list(chunks)))
 
     raise CapabilityError(
         f"sampling predictives do not support {type(lik).__name__}: it needs an average "
@@ -160,17 +161,18 @@ def _noise_chunks(
 
     A `SampleCov` gathers its stored draws chunk by chunk and a `FactorCov` multiplies its
     factor into one chunk of normals at a time, with the random numbers of their `sample`.
-    Other covariances draw all at once and are split.
+    Other covariances, subclasses of these two included, draw all at once and are split.
     """
 
-    if isinstance(cov, SampleCov) and n_samples <= cov.draws.shape[0]:
+    # Exact types: a subclass may override `sample`, so it draws through its own.
+    if type(cov) is SampleCov and n_samples <= cov.draws.shape[0]:
         # SampleCov.sample's draw: a random permutation of the stored draws.
         idx = torch.randperm(cov.draws.shape[0], generator=gen, device=gen.device)[:n_samples]
         idx = idx.to(cov.draws.device)
 
         return (cov.draws[i].reshape(len(i), *shape) for i in idx.split(_DRAW_CHUNK))
 
-    if isinstance(cov, FactorCov):
+    if type(cov) is FactorCov:
         # FactorCov.sample's draw: one standard normal per draw and factor column.
         fac = cov.factor
         z = torch.randn(n_samples, fac.shape[-1], generator=gen, dtype=fac.dtype, device=gen.device)
@@ -661,10 +663,10 @@ class MC:
     r"""Average over Gaussian draws of the outputs.
 
     It takes $S$ draws $f_s = \bar f + \varepsilon_s$, with the noise $\varepsilon_s$ from
-    the output covariance's `sample`, and averages them into a predictive. A `Categorical`
-    gets the mean of $\operatorname{softmax}(f_s)$, and a `Gaussian` the moment-matched
-    Normal with variance $\widehat{\operatorname{Var}}_s(f_s) + \sigma^2$. Any other
-    likelihood with `HasSampleAverage` (`Bernoulli` among them) averages them itself.
+    the output covariance's `sample`, and averages them into a predictive. A likelihood
+    with `HasSampleAverage` (`Bernoulli` among them) averages them itself. Otherwise a
+    `Categorical` gets the mean of $\operatorname{softmax}(f_s)$, and a `Gaussian` the
+    moment-matched Normal with variance $\widehat{\operatorname{Var}}_s(f_s) + \sigma^2$.
 
     Args:
         n_samples: The number of draws $S$. A `SampleCov` must hold at least that many.

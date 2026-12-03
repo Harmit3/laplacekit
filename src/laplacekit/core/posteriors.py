@@ -2020,11 +2020,12 @@ def sample_outputs(
         if "vjp_twice" not in requires.missing(caps) or not caps.was_probed("vjp_twice"):
             raise
 
+        forward = ' Or use strategy="forward-mode", since the model has jvp.' if caps.jvp else ""
+
         raise CapabilityError(
             f"{e}. The reverse-mode pushforward differentiates the model's backward, which "
             "fused attention kernels (scaled_dot_product_attention) can't; a Hugging Face "
-            'model loaded with attn_implementation="eager" can, or use '
-            'strategy="forward-mode" when the model has jvp'
+            f'model loaded with attn_implementation="eager" can.{forward}'
         ) from None
 
     mean = posterior.mean
