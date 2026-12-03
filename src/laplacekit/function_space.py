@@ -278,8 +278,13 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
         n_seen: The number of rows the pass saw.
         structure: That of `SubsetOfData`. With `"independent"` the kernel is block diagonal
             over the outputs, so `at` gives diagonal $E \times E$ blocks.
-        versions: Version counters of the module's fixed parameters at fit time. The mean
-            is the posterior's own copy, so it has none.
+        versions: Version counters at fit time, by parameter name (see `check_versions`). A
+            name in `mean` is compared with the mean's tensor, any other with the module's
+            parameter. The fit records only the module's other, fixed parameters, since the
+            mean is the posterior's own copy, so copying the posterior's tensors (`.to()`)
+            keeps them valid. `lk.core.param_versions(model, mean)` also gives versions the
+            check accepts, but from the current counters: call `check_versions` before
+            taking them, or a change since the fit goes unnoticed.
     """
 
     model: ModelFn = static()
@@ -311,7 +316,7 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
         return Requirements(vjp=True, vmap=True)
 
     def check_versions(self) -> None:
-        """Raise `RuntimeError` if a fixed parameter of the module changed in place since the fit.
+        """Raise `RuntimeError` if a parameter in `versions` changed in place since the fit.
 
         `jac` and `root` used its old value, so the GP no longer describes the model. `at`
         calls this first.
@@ -321,13 +326,16 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
         live = dict(module.named_parameters()) if module is not None else {}
 
         for name, version in self.versions.items():
-            now = live[name]._version if name in live else None
+            if name in self.mean:
+                what, now = "posterior parameter", self.mean[name]._version
+            else:
+                what, now = "fixed parameter", live[name]._version if name in live else None
 
             if now != version:
                 raise RuntimeError(
-                    f"fixed parameter {name!r} changed in place since the fit (version "
-                    f"{version}, now {now}); the Jacobian and the output Hessians used its old "
-                    "value; refit the posterior"
+                    f"{what} {name!r} changed in place since the fit (version {version}, now "
+                    f"{now}); the Jacobian and the output Hessians used its old value; refit "
+                    "the posterior"
                 )
 
     def at(self, inputs: Inputs, /) -> OutputGaussian:

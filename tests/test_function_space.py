@@ -623,6 +623,43 @@ def test_at_survives_a_posterior_parameter_moving():
     torch.testing.assert_close(after.cov.per_input(), before.cov.per_input())
 
 
+def test_versions_taken_again_with_param_versions():
+    """Versions from `lk.core.param_versions(gp.model, gp.mean)` pass the check and still catch
+    an in-place change of the mean or of a fixed parameter."""
+
+    model, x, y = classifier()
+
+    with torch.no_grad():
+        for p in model.parameters():
+            p.add_(0.0)  # as optimizer steps move the counters
+
+    gp = fs.laplace(
+        model,
+        loader(x, y),
+        likelihood=lk.Categorical(),
+        method=fs.SubsetOfData(24),
+        prior=isotropic(),
+    )
+    want = gp.at(x_test()).cov.per_input()
+    again = lk.replace(gp, versions=lk.core.param_versions(gp.model, gp.mean))
+
+    torch.testing.assert_close(again.at(x_test()).cov.per_input(), want)
+
+    with torch.no_grad():
+        again.mean["2.weight"].add_(0.0)
+
+    with pytest.raises(RuntimeError, match=r"posterior parameter '2\.weight' changed in place"):
+        again.at(x_test())
+
+    again = lk.replace(again, versions=lk.core.param_versions(again.model, again.mean))
+
+    with torch.no_grad():
+        model[0].weight.add_(0.0)
+
+    with pytest.raises(RuntimeError, match=r"fixed parameter '0\.weight' changed in place"):
+        again.at(x_test())
+
+
 def test_staleness_guard_survives_replace_and_tune():
     gp, _, model, _, _ = _gp_and_post()
     xv, yv = blobs(30, seed=1)

@@ -1,4 +1,4 @@
-"""A check, shared by the GP posteriors, that the model's fixed parameters are unchanged.
+"""A check, shared by the GP posteriors, that the parameters they were built from are unchanged.
 
 Each posterior's `check_versions` calls it. Having that method makes the posterior a
 `HasVersions`, so `lk.core.mean_outputs`, `lk.predict_outputs` and `lk.sample_outputs` also call it
@@ -8,13 +8,16 @@ before they run a weight-space posterior (`FSPPosterior`). Function-space poster
 
 from collections.abc import Mapping
 
-from laplacekit.core import ModelFn
+from laplacekit.core import ModelFn, Params
 
 
-def check_versions(model: ModelFn, versions: Mapping[str, int], used: str) -> None:
-    """Raise `RuntimeError` if a fixed parameter of `model`'s module changed in place.
+def check_versions(model: ModelFn, mean: Params, versions: Mapping[str, int], used: str) -> None:
+    """Raise `RuntimeError` if a parameter in `versions` changed in place since the fit.
 
-    `versions` holds the version counters taken at fit time. `used` names what the posterior
+    `versions` maps names to the version counters taken at fit time, as
+    `lk.core.param_versions(model, mean)` takes them: a name in `mean` is compared with that
+    tensor, and any other name with the module's parameter. A fit records only the module's
+    fixed parameters, since the mean is the posterior's own copy. `used` names what the posterior
     computed from the old value, for the error message.
     """
 
@@ -22,10 +25,13 @@ def check_versions(model: ModelFn, versions: Mapping[str, int], used: str) -> No
     live = dict(module.named_parameters()) if module is not None else {}
 
     for name, version in versions.items():
-        now = live[name]._version if name in live else None
+        if name in mean:
+            what, now = "posterior parameter", mean[name]._version
+        else:
+            what, now = "fixed parameter", live[name]._version if name in live else None
 
         if now != version:
             raise RuntimeError(
-                f"fixed parameter {name!r} changed in place since the fit (version "
-                f"{version}, now {now}); {used}; refit the posterior"
+                f"{what} {name!r} changed in place since the fit (version {version}, now "
+                f"{now}); {used}; refit the posterior"
             )

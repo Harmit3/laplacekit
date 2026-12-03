@@ -1093,6 +1093,56 @@ def test_context_from_the_data():
     torch.testing.assert_close(post.n_data, torch.tensor(40.0, dtype=DT))
 
 
+def trained(net: nn.Module) -> nn.Module:
+    """`net` with every version counter moved, as optimizer steps move them."""
+
+    with torch.no_grad():
+        for p in net.parameters():
+            p.add_(0.0)
+
+    return net
+
+
+@pytest.mark.parametrize("subset", [lk.subsets.all, lk.subsets.last_layer])
+def test_versions_taken_again_with_param_versions(subset):
+    """Versions from `lk.core.param_versions(post.model, post.mean)` pass the check, also after
+    the posterior's tensors are copied (as `.to()` through `tree_map` does), and still catch an
+    in-place change of the mean or of a fixed parameter."""
+
+    net = trained(toy_net())
+    x, y = toy_data()
+    post = front(net, halves(x, y), subset=subset)
+    want = lk.predict_outputs(post, x).variance
+
+    copied = lk.core.tree_map(lambda t: t.clone() if isinstance(t, torch.Tensor) else t, post)
+
+    # The fit's versions hold only fixed parameters, so a copy passes without taking them again.
+    torch.testing.assert_close(lk.predict_outputs(copied, x).variance, want)
+
+    for p in (post, copied):
+        again = lk.replace(p, versions=lk.core.param_versions(p.model, p.mean))
+
+        torch.testing.assert_close(lk.predict_outputs(again, x).variance, want)
+
+    with torch.no_grad():
+        again.mean["4.weight"].add_(0.0)
+
+    with pytest.raises(RuntimeError, match=r"posterior parameter '4\.weight' changed in place"):
+        lk.predict_outputs(again, x)
+
+    again = lk.replace(again, versions=lk.core.param_versions(again.model, again.mean))
+
+    with torch.no_grad():
+        net[0].weight.add_(0.0)
+
+    if "0.weight" in again.mean:
+        # The posterior's own copy: the module's tensor moving leaves it alone.
+        torch.testing.assert_close(lk.predict_outputs(again, x).variance, want)
+    else:
+        with pytest.raises(RuntimeError, match=r"fixed parameter '0\.weight' changed in place"):
+            lk.predict_outputs(again, x)
+
+
 def test_last_layer_by_default():
     net = toy_net()
     x, y = toy_data()

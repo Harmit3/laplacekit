@@ -421,8 +421,10 @@ class Dense:
         )
 
     def _upper(self) -> Tensor:
+        # The lower factor, transposed: Accelerate's dpotrf writes out of bounds when asked for
+        # the upper factor of a float64 matrix from n of about 1536 on (macOS 27).
         try:
-            return _cholesky(self.mat, upper=True)
+            return _cholesky(self.mat).mT
 
         except torch.linalg.LinAlgError as e:
             raise self._not_pd() from e
