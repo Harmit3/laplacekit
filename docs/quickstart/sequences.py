@@ -17,6 +17,12 @@
 # ```
 # :::
 #
+# ::: {.callout-tip title="Import error with `torchvision::nms` or `BloomPreTrainedModel`?" collapse="true"}
+# ```bash
+# pip install --force-reinstall --no-deps $(python -c 'import importlib.metadata as m, torch; print("torchvision==" + m.version("torchvision").split("+")[0], "--index-url https://download.pytorch.org/whl/" + (torch.__version__.partition("+")[2] or "cpu"))')
+# ```
+# :::
+#
 # Each sequence is 3 to 10 digits.
 # The regression target is their mean, and the class is whether the mean is above 5.
 # Token 10 is BERT's `[CLS]`, which goes first, and T5's `<eos>`, which goes last.

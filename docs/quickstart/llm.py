@@ -15,6 +15,12 @@
 # pip install "laplacekit[transformers]" peft datasets
 # ```
 # :::
+#
+# ::: {.callout-tip title="Import error with `torchvision::nms` or `BloomPreTrainedModel`?" collapse="true"}
+# ```bash
+# pip install --force-reinstall --no-deps $(python -c 'import importlib.metadata as m, torch; print("torchvision==" + m.version("torchvision").split("+")[0], "--index-url https://download.pytorch.org/whl/" + (torch.__version__.partition("+")[2] or "cpu"))')
+# ```
+# :::
 
 # %%
 import warnings

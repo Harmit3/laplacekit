@@ -1,3 +1,4 @@
+import importlib.abc
 import subprocess
 import sys
 from importlib import metadata
@@ -51,13 +52,15 @@ def test_health_core_ok(monkeypatch):
     assert list(report.packages) == [CORE]
     names = [c.name for c in core]
 
-    assert names == ["torch", "curvlinops-for-pytorch", "autograd", "float64"]
+    assert names == ["torch", "curvlinops-for-pytorch", "autograd", "float64", "torchvision"]
     assert all(c.status == "ok" for c in core), core
     assert torch.__version__.split("+")[0] in core[0].detail
     assert "3.0.1" in core[1].detail
 
     for t in ("vjp", "jvp", "vmap", "vjp_twice"):
         assert t in core[2].detail
+
+    assert metadata.version("torchvision") in core[4].detail
 
 
 def test_health_core_comes_first(monkeypatch):
@@ -98,6 +101,52 @@ def test_health_curvlinops_missing_is_error(monkeypatch):
     check = lk.health().packages[CORE][1]
 
     assert check.status == "error"
+    assert "not installed" in check.detail
+
+
+class BrokenTorchvision(importlib.abc.MetaPathFinder):
+    """Fails `import torchvision` the way a torchvision built for another torch does."""
+
+    def find_spec(self, name, path, target=None):
+        if name == "torchvision":
+            raise RuntimeError("operator torchvision::nms does not exist")
+
+        return None
+
+
+def test_health_torchvision_for_another_torch_is_a_warning(monkeypatch):
+    fake_entry_points(monkeypatch)  # the core only
+
+    for name in [m for m in sys.modules if m == "torchvision" or m.startswith("torchvision.")]:
+        monkeypatch.delitem(sys.modules, name)
+
+    monkeypatch.setattr(sys, "meta_path", [BrokenTorchvision(), *sys.meta_path])
+    report = lk.health()
+    check = report.packages[CORE][4]
+
+    assert check.name == "torchvision"
+    assert check.status == "warning"
+    assert "RuntimeError" in check.detail and "torchvision::nms" in check.detail
+    assert metadata.version("torchvision") in check.detail and torch.__version__ in check.detail
+    assert "transformers" in check.detail and "same index" in check.detail
+    assert report.ok  # the core itself works
+
+
+def test_health_torchvision_missing_is_ok(monkeypatch):
+    fake_entry_points(monkeypatch)  # the core only
+
+    real = metadata.version
+
+    def version(dist):
+        if dist == "torchvision":
+            raise metadata.PackageNotFoundError(dist)
+
+        return real(dist)
+
+    monkeypatch.setattr(metadata, "version", version)
+    check = lk.health().packages[CORE][4]
+
+    assert check.status == "ok"
     assert "not installed" in check.detail
 
 
@@ -273,7 +322,7 @@ def test_health_raising_core_check_is_an_error_check(monkeypatch):
     names = [c.name for c in report.packages[CORE]]
     check = report.packages[CORE][3]
 
-    assert names == ["torch", "curvlinops-for-pytorch", "autograd", "float64"]
+    assert names == ["torch", "curvlinops-for-pytorch", "autograd", "float64", "torchvision"]
     assert check.status == "error"
     assert "ValueError" in check.detail and "no LAPACK" in check.detail
     assert not report.ok
@@ -313,6 +362,7 @@ def test_health_plugin_cannot_replace_the_core(monkeypatch):
         "curvlinops-for-pytorch",
         "autograd",
         "float64",
+        "torchvision",
         "health",
     ]
     assert checks[-1].status == "error"

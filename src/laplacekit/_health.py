@@ -254,11 +254,39 @@ def _float64() -> HealthCheck:
     return HealthCheck("float64", "ok", "tensors and a Cholesky factor in float64 work")
 
 
+def _torchvision() -> HealthCheck:
+    """Import torchvision, which Curvlinops pulls in through BackPACK.
+
+    The core never imports it, but `transformers` and `peft` do. A torchvision built for
+    another torch (a PyPI wheel next to a CPU-index torch, say) fails that import with a
+    message that doesn't name torchvision, so the check names it here.
+    """
+
+    try:
+        version = metadata.version("torchvision")
+    except metadata.PackageNotFoundError:
+        return HealthCheck("torchvision", "ok", "not installed")
+
+    try:
+        importlib.import_module("torchvision")
+    except Exception as e:
+        return HealthCheck(
+            "torchvision",
+            "warning",
+            f"{version} doesn't load with torch {torch.__version__} ({type(e).__name__}: {e}), "
+            "so transformers and peft fail to import; install torch and torchvision from "
+            "the same index",
+        )
+
+    return HealthCheck("torchvision", "ok", f"{version} loads")
+
+
 _CORE_CHECKS: tuple[tuple[str, Callable[[], HealthCheck]], ...] = (
     ("torch", _torch),
     (CURVLINOPS, _curvlinops),
     ("autograd", _autograd),
     ("float64", _float64),
+    ("torchvision", _torchvision),
 )
 
 
@@ -410,7 +438,9 @@ def health() -> HealthReport:
     """Check the install: the core, then each plugin registered under `laplacekit.plugins`.
 
     Core checks: the torch version floor, the exact Curvlinops pin, a probe of a 2-layer
-    CPU MLP (vjp, jvp, vmap, vjp_twice) and float64 support. Each plugin gets a `supports`
+    CPU MLP (vjp, jvp, vmap, vjp_twice), float64 support, and whether torchvision imports.
+    A torchvision built for another torch is a `warning`: the core works, but `transformers`
+    and `peft` fail to import. Each plugin gets a `supports`
     check (is the installed laplacekit in its range?), then its own checks. A check or a
     plugin `health` that raises becomes one `error` check naming the exception, and so does
     a plugin that fails to load. Plugins are listed by entry name. An entry name registered
