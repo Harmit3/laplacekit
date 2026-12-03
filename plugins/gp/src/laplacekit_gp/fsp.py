@@ -8,7 +8,7 @@ supported on the directions that the context points constrain.
 
 import math
 from collections.abc import Callable, Iterable, Mapping
-from typing import Any, Generic, Self, cast
+from typing import Any, Generic, Literal, Self, cast
 
 import torch
 from torch import Tensor, nn
@@ -453,6 +453,9 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
       equals the prior's in exact arithmetic, and the slack keeps rounding from dropping
       the column with the most variance.
 
+    The bound holds only at the context points. Between them, the latent variance may
+    exceed the prior. Use `bounded_outputs` for an opt-in query-point marginal bound.
+
     `lk.core.mean_outputs`, `lk.predict_outputs` and `lk.sample_outputs` call `check_versions` first
     (`HasVersions`).
 
@@ -500,6 +503,61 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
     kernel: str = static()
     strategy: Strategy = static()
     versions: Mapping[str, int] = static(default_factory=dict[str, int])
+
+    def bounded_outputs(
+        self,
+        inputs: Tensor,
+        /,
+        *,
+        prior: FunctionPrior,
+        strategy: Strategy | None = None,
+        n_samples: int | Literal["exact"] | None = None,
+        chunk_size: int | None = None,
+        generator: torch.Generator | None = None,
+    ) -> lk.core.OutputGaussian:
+        r"""Predict latent outputs with marginal variance at most $k(x, x)$.
+
+        This is an opt-in prediction-time correction, not Algorithm 2. It rescales
+        the output covariance on both sides by a diagonal matrix, preserving its
+        positive semidefiniteness and the mean. It does not change the weight
+        posterior, other predictions, or add observation noise.
+
+        Args:
+            inputs: Query points as a tensor accepted by the kernel, [N, ...].
+            prior: The same function prior used for the fit. The bound uses its
+                kernel diagonal without numerical jitter.
+            strategy: Jacobian strategy, as in lk.predict_outputs.
+            n_samples: Covariance representation, as in lk.predict_outputs.
+            chunk_size: Jacobian chunk size, as in lk.predict_outputs.
+            generator: Generator for sampled outputs.
+
+        Returns:
+            The output Gaussian with bounded marginal variances (up to rounding).
+
+        Raises:
+            StructureError: Inputs are not a nonempty tensor with a batch axis.
+            ValueError: The kernel diagonal is negative or nonfinite.
+        """
+
+        if not isinstance(inputs, Tensor) or inputs.ndim == 0 or inputs.shape[0] == 0:
+            raise StructureError("bounded_outputs needs a nonempty tensor [N, ...]")
+
+        # Evaluate small blocks: only the diagonal is needed, not an N by N matrix.
+        bound = torch.cat([prior.kernel(x, x).diagonal() for x in inputs.split(256)])
+
+        if not bool((torch.isfinite(bound) & (bound >= 0)).all()):
+            raise ValueError("bounded_outputs needs a finite nonnegative kernel diagonal")
+
+        out = lk.predict_outputs(
+            self,
+            inputs,
+            strategy=strategy,
+            n_samples=n_samples,
+            chunk_size=chunk_size,
+            generator=generator,
+        )
+
+        return _bound_output_covariance(out, bound)
 
     def __repr__(self) -> str:
         kept = self._range()[1].shape[0]
@@ -857,6 +915,37 @@ class _FSP:
             return Done(post)
 
         return chain(ProjectedGram(basis, self.strategy), then=done)
+
+
+def _bound_output_covariance(out: lk.core.OutputGaussian, bound: Tensor) -> lk.core.OutputGaussian:
+    """Scale each output entry by min(1, sqrt(k(x, x) / variance))."""
+
+    variance = out.variance
+    bound = bound.to(variance).reshape(-1, *([1] * (variance.ndim - 1)))
+    active = (variance > bound) & (bound > 0)
+
+    # Avoid division by zero and sqrt(0) in inactive branches of autograd.
+    numerator = torch.where(active, bound, 1.0)
+    denominator = torch.where(active, variance, 1.0)
+    scale = numerator.sqrt() / denominator.sqrt()
+    scale = torch.where((bound == 0) & (variance > 0), 0.0, scale)
+
+    cov = out.cov
+    bounded: lk.core.FactorCov | lk.core.SampleCov | lk.core.PerInputCov
+
+    if isinstance(cov, lk.core.FactorCov):
+        bounded = lk.core.FactorCov(cov.factor * scale.unsqueeze(-1))
+    elif isinstance(cov, lk.core.SampleCov):
+        bounded = lk.core.SampleCov(cov.draws * scale.unsqueeze(0))
+    elif isinstance(cov, lk.core.PerInputCov):
+        flat = scale.reshape(variance.shape[0], -1)
+        bounded = lk.core.PerInputCov(
+            cov.blocks * flat.unsqueeze(-1) * flat.unsqueeze(-2), cov.event_shape
+        )
+    else:
+        raise StructureError("bounded_outputs needs FactorCov, SampleCov or PerInputCov")
+
+    return lk.core.OutputGaussian(out.mean, bounded)
 
 
 def fsp_laplace(
