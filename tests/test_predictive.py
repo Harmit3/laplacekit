@@ -1769,3 +1769,126 @@ def test_probit_under_vmap(k: int) -> None:
     ref = Probit()(Categorical(), _out(mu, cov)).probs
 
     torch.testing.assert_close(got, ref)
+
+
+def _entropy_by_hand(p: Tensor) -> Tensor:
+    """-sum p log p over the last axis, written out."""
+
+    return -(p * p.log()).sum(-1)
+
+
+def test_entropies_hand_values() -> None:
+    # Two draws, one input, three classes.
+    p1 = torch.tensor([0.5, 0.25, 0.25], dtype=F64)
+    p2 = torch.tensor([0.25, 0.25, 0.5], dtype=F64)
+    samples = torch.stack([p1.log(), p2.log()])[:, None]  # [2, 1, 3] logits
+
+    got = lk.predictive.entropies(Categorical(), samples)
+
+    # mean = (3/8, 1/4, 3/8); H(p1) = H(p2) = 1.5 log 2.
+    total = -(2 * 0.375 * math.log(0.375) + 0.25 * math.log(0.25))
+    aleatoric = 1.5 * math.log(2)
+
+    assert isinstance(got, lk.predictive.Entropies)
+    assert got.total.shape == got.aleatoric.shape == got.epistemic.shape == (1,)
+    torch.testing.assert_close(got.total, torch.tensor([total], dtype=F64))
+    torch.testing.assert_close(got.aleatoric, torch.tensor([aleatoric], dtype=F64))
+    torch.testing.assert_close(got.epistemic, torch.tensor([total - aleatoric], dtype=F64))
+
+
+def test_entropies_match_torch_categorical() -> None:
+    g = torch.Generator().manual_seed(3)
+    samples = 3 * torch.randn(6, N, C, generator=g, dtype=F64)
+    probs = samples.softmax(-1)
+
+    got = lk.predictive.entropies(Categorical(), samples)
+
+    total = torch.distributions.Categorical(probs=probs.mean(0)).entropy()
+    aleatoric = torch.distributions.Categorical(probs=probs).entropy().mean(0)
+
+    torch.testing.assert_close(got.total, total)
+    torch.testing.assert_close(got.aleatoric, aleatoric)
+    torch.testing.assert_close(got.epistemic, total - aleatoric)
+    assert (got.epistemic >= 0).all()
+
+
+def test_entropies_identical_draws_have_no_epistemic() -> None:
+    g = torch.Generator().manual_seed(4)
+    f = torch.randn(N, C, generator=g, dtype=F64)
+
+    got = lk.predictive.entropies(Categorical(), f.expand(5, N, C))
+
+    torch.testing.assert_close(got.total, got.aleatoric)
+    torch.testing.assert_close(got.epistemic, torch.zeros(N, dtype=F64), atol=1e-12, rtol=0)
+
+
+@pytest.mark.parametrize("class_dim", [1, -3], ids=["positive", "negative"])
+def test_entropies_class_axis(class_dim: int) -> None:
+    g = torch.Generator().manual_seed(5)
+    samples = torch.randn(4, 2, C, 3, 2, generator=g, dtype=F64)  # [S, N, C, H, W]
+
+    got = lk.predictive.entropies(Categorical(class_dim=class_dim), samples)
+    ref = lk.predictive.entropies(Categorical(), samples.movedim(2, -1))
+
+    assert got.total.shape == (2, 3, 2)
+    torch.testing.assert_close(got.total, ref.total)
+    torch.testing.assert_close(got.aleatoric, ref.aleatoric)
+    torch.testing.assert_close(got.epistemic, ref.epistemic)
+
+
+def test_entropies_bernoulli() -> None:
+    g = torch.Generator().manual_seed(6)
+    samples = torch.randn(7, N, 2, generator=g, dtype=F64)
+    p = torch.sigmoid(samples)
+
+    def binary(q: Tensor) -> Tensor:
+        return -(q * q.log() + (1 - q) * (1 - q).log())
+
+    got = lk.predictive.entropies(Bernoulli(), samples)
+
+    assert got.total.shape == (N, 2)
+    torch.testing.assert_close(got.total, binary(p.mean(0)))
+    torch.testing.assert_close(got.aleatoric, binary(p).mean(0))
+    torch.testing.assert_close(got.epistemic, (binary(p.mean(0)) - binary(p).mean(0)))
+
+
+def test_entropies_stay_finite_at_saturated_logits() -> None:
+    samples = torch.tensor([[[200.0, -200.0, 0.0]], [[-200.0, 200.0, 0.0]]], dtype=F64)
+
+    got = lk.predictive.entropies(Categorical(), samples)
+
+    assert torch.isfinite(got.total).all() and torch.isfinite(got.aleatoric).all()
+    torch.testing.assert_close(got.total, torch.tensor([math.log(2)], dtype=F64))
+    torch.testing.assert_close(got.aleatoric, torch.zeros(1, dtype=F64), atol=1e-12, rtol=0)
+
+
+def test_entropies_reject_other_likelihoods() -> None:
+    with pytest.raises(CapabilityError, match="Gaussian"):
+        lk.predictive.entropies(Gaussian(), torch.randn(3, N, 1))
+
+
+def test_entropies_of_sampled_outputs() -> None:
+    torch.manual_seed(0)
+    module = torch.nn.Sequential(torch.nn.Linear(D, 5), torch.nn.Tanh(), torch.nn.Linear(5, C))
+    module = module.double()
+    g = torch.Generator().manual_seed(1)
+    x = torch.randn(40, D, generator=g, dtype=F64)
+    y = torch.randint(0, C, (40,), generator=g)
+    post = lk.laplace(module, [(x, y)], likelihood=Categorical(), hyper_tuner=None)
+
+    samples = lk.sample_outputs(post, x[:N], 8, generator=torch.Generator().manual_seed(2))
+    got = lk.predictive.entropies(post.likelihood, samples)
+
+    probs = samples.softmax(-1)
+    total = torch.distributions.Categorical(probs=probs.mean(0)).entropy()
+
+    assert got.total.shape == (N,)
+    torch.testing.assert_close(got.total, total)
+    assert (got.epistemic > 0).all()
+    assert (got.total <= math.log(C) + 1e-12).all()
+
+
+@pytest.mark.parametrize("shape", [(3, N), (3,)], ids=["no-class-axis", "no-batch-axis"])
+def test_entropies_need_sample_batch_and_class_axes(shape: tuple[int, ...]) -> None:
+    with pytest.raises(ValueError, match=r"outputs \[S, N, \.\.\.\]"):
+        lk.predictive.entropies(Categorical(), torch.randn(shape))
