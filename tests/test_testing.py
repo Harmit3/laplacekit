@@ -1468,6 +1468,14 @@ class _NoVmap(_IgnoreNine):
 
 
 @pytree
+class _SampleRaises(_IgnoreNine):
+    """Its sampler fails, as a device mismatch would."""
+
+    def sample(self, f: Tensor, /, *, generator: torch.Generator | None = None) -> Tensor:
+        raise RuntimeError("Expected a 'cuda' device type for generator")
+
+
+@pytree
 class _NoneWhenClean(_IgnoreNine):
     """No mask when no label is 9."""
 
@@ -1618,6 +1626,7 @@ def test_pytree_targets_pass() -> None:
         (_CouplesPositions(), "masked targets"),
         (_CurvesAtVoid(), "masked targets"),
         (_NoVmap(), "masked targets"),
+        (_SampleRaises(), "masked targets"),
     ],
     ids=[
         "float-mask",
@@ -1628,6 +1637,7 @@ def test_pytree_targets_pass() -> None:
         "couples",
         "curves",
         "no-vmap",
+        "sample-raises",
     ],
 )
 def test_broken_target_masks_fail(lik: Any, law: str) -> None:

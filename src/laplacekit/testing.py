@@ -1013,21 +1013,30 @@ def _masked_hessian(lik: Likelihood, f: Tensor, y: Targets, mask: Tensor) -> Ten
     return vmap(hess_i)(f, y, mask)
 
 
-def _alt_targets(lik: Likelihood, f: Outputs, valid: Targets, mask: Tensor) -> Tensor | None:
-    """`valid_targets(y)` at counted positions, a draw at masked ones.
+def _can_alter(lik: Likelihood, valid: Targets, mask: Tensor) -> bool:
+    """Whether the masked-targets law can draw targets.
 
-    None when the law can't build them: no sampler, or targets that are not one tensor
-    leading with the mask's shape.
+    It needs a sampler, and targets that are one tensor leading with the mask's shape.
     """
 
     if not core.can_sample(lik) or not isinstance(valid, Tensor):
-        return None
+        return False
 
-    if valid.shape[: mask.ndim] != mask.shape:
-        return None
+    return valid.shape[: mask.ndim] == mask.shape
+
+
+def _alt_targets(lik: Likelihood, f: Outputs, valid: Tensor, mask: Tensor) -> Tensor | None:
+    """`valid_targets(y)` at counted positions, a draw at masked ones.
+
+    None when the draw is not shaped like the targets. The generator lives on f's device,
+    as the fit passes it.
+    """
+
+    device = tree_leaves(f)[0].device
+    generator = spawn_generator(torch.Generator().manual_seed(0), device=device)
 
     with torch.no_grad():
-        drawn = core.sample(lik, f, generator=torch.Generator().manual_seed(0))
+        drawn = core.sample(lik, f, generator=generator)
 
     if not isinstance(drawn, Tensor) or drawn.shape != valid.shape:
         return None
@@ -1046,15 +1055,18 @@ def _check_masked_targets(
     `valid_targets(y)` and at drawn targets, which lie in the support.
     """
 
-    if mask is None:
-        return
-
-    alt = _alt_targets(lik, f, valid, mask)
-
-    if alt is None:
+    if mask is None or not _can_alter(lik, valid, mask):
         return
 
     law = "masked targets"
+
+    try:
+        alt = _alt_targets(lik, f, cast(Tensor, valid), mask)
+    except Exception as e:
+        raise _fail(law, f"sample raised {type(e).__name__}: {e}", lik) from e
+
+    if alt is None:
+        return
 
     try:
         want = core.log_prob(lik, f, y)
@@ -1115,7 +1127,9 @@ def check_likelihood(likelihood: Likelihood, f: Outputs, y: Targets, /) -> None:
       leading with the mask's shape, `core.log_prob` and its Hessian in $f$ (per example,
       events up to `MAX_DENSE_EVENT` entries) stay the same when the masked positions
       hold drawn targets instead of `valid_targets(y)`, with the mask of `y`.
-      `log_prob` is never evaluated at the labels of masked positions.
+      `log_prob` is never evaluated at the labels of masked positions. A target whose
+      leading shape is the mask's is read per position, so class-axis-first soft labels
+      `[N, C, P]` with `C == P` are read as positions.
     - `LateLikelihood`: `unit()` returns self unless it drops a hyperparameter, that is,
       unless some leaf of the likelihood (by identity) is not a leaf of `unit()`; and,
       when `unit()` is itself a `LateLikelihood`, `unit().unit()` is `unit()`.
