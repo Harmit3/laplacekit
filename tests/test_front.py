@@ -1772,17 +1772,27 @@ def _regression_batch():
     ],
     ids=["named", "mixed", "selection"],
 )
-def test_subset_with_disconnected_parameters_raises(subset):
+def test_subset_with_disconnected_parameters_warns(subset):
     torch.manual_seed(0)
 
-    with pytest.raises(lk.StructureError, match=r"don't depend on .*aux\.weight") as e:
-        lk.laplace(_AuxHead(), [_regression_batch()], lk.Gaussian(), subset=subset)
+    with pytest.warns(UserWarning, match=r"don't depend on .*aux\.weight") as record:
+        post = lk.laplace(_AuxHead(), [_regression_batch()], lk.Gaussian(), subset=subset)
 
-    assert "choose a subset of parameters" in str(e.value)
-    assert "head.weight" not in str(e.value)
+    message = str(_disconnected(record)[0].message)
+
+    assert "routing" in message
+    assert "head.weight" not in message
+    assert _disconnected(record)[0].filename == __file__
+    assert any(k.startswith("aux.") for k in post.mean)
 
 
-def test_disconnected_subset_error_lists_at_most_five_names():
+def _disconnected(record):
+    """The connectivity warnings among `record`."""
+
+    return [w for w in record if "don't depend on" in str(w.message)]
+
+
+def test_disconnected_subset_warning_lists_at_most_five_names():
     torch.manual_seed(0)
 
     class Net(nn.Module):
@@ -1796,14 +1806,16 @@ def test_disconnected_subset_error_lists_at_most_five_names():
 
     model = Net()
 
-    with pytest.raises(lk.StructureError) as e:
+    with pytest.warns(UserWarning, match="don't depend on") as record:
         lk.laplace(model, [_regression_batch()], lk.Gaussian(), subset=lk.subsets.all)
 
-    assert str(e.value).count("unused.") == 5
-    assert "and 3 more" in str(e.value)
+    message = str(_disconnected(record)[0].message)
+
+    assert message.count("unused.") == 5
+    assert "and 3 more" in message
 
 
-def test_fit_curvature_by_hand_refuses_disconnected_params():
+def test_fit_curvature_by_hand_warns_on_disconnected_params(recwarn):
     torch.manual_seed(0)
     model = _AuxHead()
     fn = lk.core.ModelFn.from_module(model)
@@ -1811,14 +1823,77 @@ def test_fit_curvature_by_hand_refuses_disconnected_params():
     batch = _regression_batch()
     caps = lk.core.probe(fn, lk.Gaussian(), batch, params=params)
 
-    with pytest.raises(lk.StructureError, match=r"don't depend on .*aux\.bias"):
-        lk.core.fit_curvature(fn, lk.Gaussian(), params, lk.DiagGGN(), capabilities=caps)
+    with pytest.warns(UserWarning, match=r"don't depend on .*aux\.bias"):
+        fit = lk.core.fit_curvature(fn, lk.Gaussian(), params, lk.DiagGGN(), capabilities=caps)
+
+    lk.core.run(fit, lambda g: [batch])
+    recwarn.clear()
 
     # Without capabilities, nothing is checked.
     lk.core.fit_curvature(fn, lk.Gaussian(), params, lk.DiagGGN())
 
+    assert not _disconnected(recwarn)
 
-def test_disconnected_subset_without_connectivity_is_not_refused():
+
+class _Routed(nn.Module):
+    """Two experts: an example with a positive first input goes to `a`, the others to `b`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.a = nn.Linear(3, 1)
+        self.b = nn.Linear(3, 1)
+
+    def forward(self, x):
+        out = torch.zeros(x.shape[0], 1)
+        to_a = x[:, 0] > 0
+
+        if to_a.any():
+            out = out.index_put((to_a.nonzero().squeeze(-1),), self.a(x[to_a]))
+
+        if (~to_a).any():
+            out = out.index_put(((~to_a).nonzero().squeeze(-1),), self.b(x[~to_a]))
+
+        return out
+
+
+def test_routed_experts_warn_not_raise():
+    """The probe's two examples go to `a` only, but the rest of the data reaches `b`."""
+
+    torch.manual_seed(0)
+    model = _Routed()
+    x = torch.randn(16, 3)
+    x[:2, 0] = 1.0
+    x[2:4, 0] = -1.0
+    batch = lk.Batch(x, torch.randn(16, 1))
+    fn = lk.core.ModelFn.from_module(model)
+    caps = lk.core.probe(fn, lk.Gaussian(), batch)
+
+    # Data-dependent routing has no vmap, and `b` runs no hook on the probe's examples.
+    method = lk.DiagGGN(fisher="mc")
+
+    with pytest.warns(UserWarning, match=r"don't depend on b\.weight, b\.bias on the probe"):
+        fit = lk.core.fit_curvature(
+            fn, lk.Gaussian(), lk.subsets.all(fn, caps), method, capabilities=caps
+        )
+
+    done = lk.core.run(fit, lambda g: [batch])
+
+    assert done.result is not None
+
+    with pytest.warns(UserWarning, match=r"routing"):
+        post = lk.laplace(
+            model,
+            [batch],
+            lk.Gaussian(),
+            hessian_approx=method,
+            subset=lk.subsets.all,
+            hyper_tuner=None,
+        )
+
+    assert {"a.weight", "b.weight"} <= set(post.mean)
+
+
+def test_disconnected_subset_without_connectivity_does_not_warn(recwarn):
     torch.manual_seed(0)
     model = _AuxHead()
     fn = lk.core.ModelFn.from_module(model)
@@ -1829,6 +1904,8 @@ def test_disconnected_subset_without_connectivity_is_not_refused():
     )
 
     lk.core.fit_curvature(fn, lk.Gaussian(), params, lk.DiagGGN(), capabilities=caps)
+
+    assert not _disconnected(recwarn)
 
 
 def test_dead_relu_layer_is_still_accepted():
@@ -1896,7 +1973,7 @@ def test_last_layer_through_laplace_skips_a_head_the_likelihood_detaches():
     assert set(post.mean) == {"mean.weight", "mean.bias"}
 
 
-def test_subset_all_with_a_detached_head_still_fits():
+def test_subset_all_with_a_detached_head_still_fits(recwarn):
     torch.manual_seed(0)
     post = lk.laplace(
         _CatMeanVar(),
@@ -1907,6 +1984,9 @@ def test_subset_all_with_a_detached_head_still_fits():
     )
 
     assert {"var.weight", "var.bias", "mean.weight"} <= set(post.mean)
+
+    # The variance head is connected (only its gradient is zero): no warning.
+    assert not _disconnected(recwarn)
 
 
 class _Output(nn.Module):
