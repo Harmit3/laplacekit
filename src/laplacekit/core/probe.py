@@ -264,9 +264,11 @@ def probe(
     costs about one training step on two examples; each gradient exists only until it is
     checked. No `.grad` is left changed. The pass is not safe to run while the same module
     trains in another thread: it clears and restores `.grad`, and sets `requires_grad` on
-    frozen parameters. Failures are recorded under `"connected"` and `"informed"`. Passing
-    `connectivity=lk.core.Capabilities()`, which records nothing, skips the pass, and
-    `connectivity="params"` bounds it by `params`.
+    frozen parameters. Probes of one module must not overlap either. A custom autograd
+    `Function` in the graph (a reentrant checkpoint, say) hides which parameters its
+    backward reaches, so both are then unknown (`None`). Failures are recorded under
+    `"connected"` and `"informed"`. Passing `connectivity=lk.core.Capabilities()`, which
+    records nothing, skips the pass, and `connectivity="params"` bounds it by `params`.
 
     A `HasOutputCheck` likelihood (each such leaf of a tree) checks the order pass's
     outputs, with or without targets, before any transform is tried; what it raises
@@ -295,8 +297,7 @@ def probe(
             `"params"` runs the pass on the module parameters in `params` alone (a
             `Selection`'s entries by their source tensor): the backward goes into those
             only, and `connected` and `informed` name only those. When none of them reach
-            the outputs, both are empty. When one may sit inside a reentrant checkpoint,
-            the backward runs through the whole model, as without `"params"`.
+            the outputs, both are empty.
 
     Returns:
         The `Capabilities`: which transforms work, with the failure messages of those that
@@ -488,8 +489,12 @@ def _reachable_names(
     The copies share storage with the parameters, so nothing is cloned or changed. A
     forward that reads the module's own parameters instead is seen too: frozen ones
     require gradients during the pass, and every flag and `.grad` is restored after. With
-    a `scope`, only the parameters with a name in it get copies, and outputs that need no
-    gradient mean none of them is reached.
+    a `scope`, only the parameters with a name in it get copies and the backward; frozen
+    ones outside it still require gradients, so the graph shows what it would without a
+    scope. Outputs that need no gradient then mean none of the scoped ones is reached.
+
+    A custom autograd `Function` in the graph (a reentrant checkpoint, say) hides which
+    parameters its backward reaches, so the pass fails rather than guess.
     """
 
     names: dict[int, list[str]] = {}
@@ -502,15 +507,11 @@ def _reachable_names(
 
     # Integer parameters can't require gradients: passed as they are, never connected.
     params = dict(module.named_parameters())
+    floating = {k: p for k, p in params.items() if p.is_floating_point() or p.is_complex()}
     originals = {
-        k: p
-        for k, p in params.items()
-        if (p.is_floating_point() or p.is_complex())
-        and (scope is None or any(n in scope for n in names[id(p)]))
+        k: p for k, p in floating.items() if scope is None or any(n in scope for n in names[id(p)])
     }
-    # Out of scope, a plain backward (see `_backward_into`) must leave their `.grad` alone.
-    others: list[Tensor] = [p for k, p in params.items() if k not in originals and p.requires_grad]
-    frozen = [p for p in originals.values() if not p.requires_grad]
+    frozen = [p for p in floating.values() if not p.requires_grad]
     saved = [(p, p.grad) for p in originals.values()]
 
     try:
@@ -540,27 +541,20 @@ def _reachable_names(
             )
 
         reached = _graph_nodes(root)
+
+        if any(isinstance(node, BackwardCFunction) for node in reached):
+            raise RuntimeError(_HIDDEN)
+
         connected = frozenset(n for node, found in nodes.items() if node in reached for n in found)
 
-        # A reentrant checkpoint (a custom autograd Function) hides its segment from the
-        # graph, and a backward into the scoped tensors alone may skip it: when one of them
-        # is not reached, the backward runs through everything instead.
-        plain = (
-            scope is not None
-            and any(node not in reached for node in nodes)
-            and any(isinstance(node, BackwardCFunction) for node in reached)
-        )
-
         try:
-            informed: frozenset[str] | None = _informed(root, tensors, lik, others, plain)
+            informed: frozenset[str] | None = _informed(root, tensors)
         except Exception as e:  # noqa: BLE001
+            if _REENTRANT_REFUSAL in str(e):
+                raise RuntimeError(_HIDDEN) from e
+
             failures["informed"] = _failure(e)
             informed = None
-
-        # A reentrant checkpoint hides its segment from the graph, but its backward
-        # recomputes the segment and reaches the parameters: those count as connected too.
-        if informed is not None:
-            connected |= informed
 
         return connected, informed
     finally:
@@ -571,21 +565,14 @@ def _reachable_names(
             p.grad = g
 
 
-def _informed(
-    root: Tensor,
-    tensors: list[tuple[Tensor, list[str]]],
-    lik: LikelihoodTree,
-    others: list[Tensor],
-    plain: bool,
-) -> frozenset[str]:
+def _informed(root: Tensor, tensors: list[tuple[Tensor, list[str]]]) -> frozenset[str]:
     """Names of the `tensors` whose gradient of `root` is not all zero.
 
-    One backward, into the `tensors` only: a leaf outside the module (a likelihood's
-    learnable scale) gets no `.grad` (see `_backward_into` for a reentrant checkpoint).
-    Each leaf's hook records whether its gradient has a nonzero entry and then drops the
-    gradient, so at most about one parameter's gradient is held at a time, never the full
-    set. A sparse gradient (`nn.Embedding(sparse=True)`) is read through its coalesced
-    values.
+    One backward, into the `tensors` only: no other leaf (a likelihood's learnable scale, a
+    parameter outside the scope) gets a `.grad`. Each leaf's hook records whether its
+    gradient has a nonzero entry and then drops the gradient, so at most about one
+    parameter's gradient is held at a time, never the full set. A sparse gradient
+    (`nn.Embedding(sparse=True)`) is read through its coalesced values.
     """
 
     found: set[str] = set()
@@ -607,7 +594,7 @@ def _informed(
             handles.append(t.register_post_accumulate_grad_hook(partial(hook, names=names)))
 
         if root.requires_grad:
-            _backward_into(root, [t for t, _ in tensors], lik, others, plain)
+            _backward_into(root, [t for t, _ in tensors])
     finally:
         for h in handles:
             h.remove()
@@ -615,41 +602,19 @@ def _informed(
     return frozenset(found)
 
 
+_HIDDEN = (
+    "a custom autograd Function (e.g. a reentrant checkpoint) hides which parameters the "
+    "log-likelihood reaches"
+)
+
 _REENTRANT_REFUSAL = "torch.utils.checkpoint is incompatible"
 """Part of the error a reentrant checkpoint raises on `backward(inputs=...)`."""
 
 
-def _backward_into(
-    root: Tensor, inputs: list[Tensor], lik: LikelihoodTree, others: list[Tensor], plain: bool
-) -> None:
-    """`root.backward(inputs=inputs)`, or a plain backward where a checkpoint refuses it.
+def _backward_into(root: Tensor, inputs: list[Tensor]) -> None:
+    """`root.backward(inputs=inputs)`: the gradients reach those tensors only."""
 
-    A reentrant checkpoint raises on `inputs`; any other error propagates. With `plain`,
-    only the plain backward runs. The graph is kept for that plain backward, which also
-    reaches the likelihood's tensors and the `others` (module parameters outside the pass's
-    scope); their `.grad` is restored from a copy, since the backward adds into it in
-    place. Other leaves outside the module (closed over by the model) keep that pass's
-    gradient.
-    """
-
-    if not plain:
-        try:
-            root.backward(inputs=inputs, retain_graph=True)
-
-            return
-        except RuntimeError as e:
-            if _REENTRANT_REFUSAL not in str(e):
-                raise
-
-    own = [t for t in tree_leaves(lik) if isinstance(t, Tensor) and t.requires_grad]
-    own += others
-    saved = [(t, None if t.grad is None else t.grad.clone()) for t in own]
-
-    try:
-        root.backward()
-    finally:
-        for t, g in saved:
-            t.grad = g
+    root.backward(inputs=inputs)
 
 
 def _connectivity_root(

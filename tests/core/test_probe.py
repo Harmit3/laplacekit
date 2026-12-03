@@ -1080,18 +1080,8 @@ def test_informed_keeps_existing_gradients_and_sets_none() -> None:
 
 
 def test_informed_none_when_the_backward_fails() -> None:
-    calls: list[int] = []
-
-    class NoBackward(torch.autograd.Function):
-        @staticmethod
-        def forward(ctx: Any, x: Tensor) -> Tensor:
-            return x.clone()
-
-        @staticmethod
-        def backward(ctx: Any, g: Tensor) -> Tensor:
-            calls.append(1)
-
-            raise RuntimeError("no backward here")
+    def fail(g: Tensor) -> Tensor:
+        raise RuntimeError("no backward here")
 
     class M(nn.Module):
         def __init__(self) -> None:
@@ -1099,8 +1089,10 @@ def test_informed_none_when_the_backward_fails() -> None:
             self.lin = nn.Linear(3, 2)
 
         def forward(self, x: Tensor) -> Tensor:
-            out = NoBackward.apply(self.lin(x))
-            assert isinstance(out, Tensor)
+            out = self.lin(x)
+
+            if out.requires_grad:
+                out.register_hook(fail)
 
             return out
 
@@ -1112,8 +1104,33 @@ def test_informed_none_when_the_backward_fails() -> None:
     assert caps.failures["informed"] == "RuntimeError: no backward here"
     assert all(p.grad is None for p in m.parameters())
 
-    # Only a reentrant checkpoint's refusal of `inputs` is retried with a plain backward.
-    assert len(calls) == 1
+
+def test_connectivity_unknown_behind_a_custom_function() -> None:
+    class Identity(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx: Any, x: Tensor) -> Tensor:
+            return x.clone()
+
+        @staticmethod
+        def backward(ctx: Any, g: Tensor) -> Tensor:
+            return g
+
+    class M(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = nn.Linear(3, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            out = Identity.apply(self.lin(x))
+            assert isinstance(out, Tensor)
+
+            return out
+
+    caps = probe(ModelFn.from_module(M()), Gauss(), _batch())
+
+    assert caps.connected is None and caps.informed is None
+    assert "custom autograd Function" in caps.failures["connected"]
+    assert caps.failures["informed"] == caps.failures["connected"]
 
 
 class _FrozenDirect(nn.Module):
@@ -1180,7 +1197,7 @@ def test_connected_skips_integer_parameters() -> None:
 @pytest.mark.filterwarnings("ignore:None of the inputs have requires_grad=True:UserWarning")
 @pytest.mark.parametrize("reentrant", [True, False], ids=["reentrant", "non-reentrant"])
 def test_connected_through_a_checkpointed_layer(reentrant: bool) -> None:
-    """A reentrant checkpoint hides its segment from the graph; the backward still sees it."""
+    """A reentrant checkpoint hides its segment from the graph: connectivity is unknown."""
 
     class Ckpt(nn.Module):
         def __init__(self) -> None:
@@ -1198,8 +1215,14 @@ def test_connected_through_a_checkpointed_layer(reentrant: bool) -> None:
     m = Ckpt()
     caps = probe(ModelFn.from_module(m), Gauss(), _batch())
 
-    assert caps.connected == _names(m, "a.", "b.", "c.")
-    assert caps.informed == _names(m, "a.", "b.", "c.")
+    if reentrant:
+        assert caps.connected is None and caps.informed is None
+        assert "reentrant checkpoint" in caps.failures["connected"]
+        assert "reentrant checkpoint" in caps.failures["informed"]
+        assert all(p.grad is None for p in m.parameters())
+    else:
+        assert caps.connected == _names(m, "a.", "b.", "c.")
+        assert caps.informed == _names(m, "a.", "b.", "c.")
 
 
 def test_connected_none_under_inference_mode() -> None:
@@ -1300,34 +1323,67 @@ def test_probe_leaves_no_gradient_on_leaves_outside_the_module() -> None:
     assert learned.grad is None
 
 
+class _CkptHead(nn.Module):
+    """A body, then a head inside a reentrant checkpoint."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.a = nn.Linear(3, 4)
+        self.b = nn.Linear(4, 2)
+
+    def forward(self, x: Tensor) -> Tensor:
+        h = torch.utils.checkpoint.checkpoint(self.b, self.a(x), use_reentrant=True)
+        assert isinstance(h, Tensor)
+
+        return h
+
+
+# The order pass and the torch.func transforms run the reentrant checkpoint on inputs
+# that don't require gradients, and torch warns about it.
 @pytest.mark.filterwarnings("ignore:None of the inputs have requires_grad=True:UserWarning")
-def test_probe_restores_likelihood_gradients_under_a_reentrant_checkpoint() -> None:
-    """A reentrant checkpoint refuses `backward(inputs=...)`, so the backward reaches sigma."""
+def test_reentrant_checkpoint_leaves_connectivity_unknown_for_its_consumers() -> None:
+    from laplacekit.curvlinops import KFAC
+    from laplacekit.subsets import last_layer
 
-    class Ckpt(nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            self.a = nn.Linear(3, 4)
-            self.b = nn.Linear(4, 2)
+    m = _CkptHead()
+    fn = ModelFn.from_module(m)
+    caps = probe(fn, Gauss(), _batch())
 
-        def forward(self, x: Tensor) -> Tensor:
-            h = torch.utils.checkpoint.checkpoint(self.b, self.a(x), use_reentrant=True)
-            assert isinstance(h, Tensor)
+    assert caps.connected is None and caps.informed is None
 
-            return h
+    # `last_layer` takes the last module the probe found, and KFAC refuses nothing unreached.
+    assert set(last_layer(fn, caps)) == {"b.weight", "b.bias"}
+    assert KFAC.supports(Gaussian(), caps, ["a.weight", "b.weight"])
 
-    m = Ckpt()
+
+@pytest.mark.filterwarnings("ignore:None of the inputs have requires_grad=True:UserWarning")
+@pytest.mark.parametrize("model", ["plain", "reentrant"])
+@pytest.mark.parametrize("scoped", [False, True], ids=["all", "scoped"])
+def test_probe_leaves_likelihood_gradients_alone(model: str, scoped: bool) -> None:
+    """A likelihood's tensor keeps its `.grad`, the same object with the same value."""
+
+    m = _CkptHead() if model == "reentrant" else nn.Sequential(nn.Linear(3, 4), nn.Linear(4, 2))
+    head = "b.weight" if model == "reentrant" else "1.weight"
+    params = {head: m.get_parameter(head)}
     sigma = torch.tensor(0.5, requires_grad=True)
-    caps = probe(ModelFn.from_module(m), Gaussian(sigma=sigma), _batch())
+    grad = torch.tensor(3.0)
+    sigma.grad = grad
+    caps = probe(
+        ModelFn.from_module(m),
+        Gaussian(sigma=sigma),
+        _batch(),
+        params=params if scoped else None,
+        connectivity="params" if scoped else None,
+    )
 
-    assert caps.informed == _names(m, "a.", "b.")
-    assert sigma.grad is None
+    assert sigma.grad is grad
+    assert torch.equal(grad, torch.tensor(3.0))
+    assert (caps.informed is None) == (model == "reentrant")
 
-    # An existing gradient keeps its value: the plain backward adds into `.grad` in place.
-    sigma.grad = torch.tensor(3.0)
+    sigma.grad = None
     probe(ModelFn.from_module(m), Gaussian(sigma=sigma), _batch())
 
-    assert torch.equal(sigma.grad, torch.tensor(3.0))
+    assert sigma.grad is None
 
 
 def test_probe_skips_the_connectivity_pass_with_an_empty_record() -> None:
@@ -1466,24 +1522,18 @@ def test_scoped_connectivity_pass_with_frozen_rest_and_an_unreached_subset() -> 
 
 
 @pytest.mark.filterwarnings("ignore:None of the inputs have requires_grad=True:UserWarning")
-def test_scoped_connectivity_pass_keeps_other_gradients_under_a_reentrant_checkpoint() -> None:
-    class Ckpt(nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            self.a = nn.Linear(3, 4)
-            self.b = nn.Linear(4, 2)
+def test_scoped_connectivity_pass_behind_a_reentrant_checkpoint_is_unknown() -> None:
+    """Frozen parameters outside the scope still let the graph show the checkpoint."""
 
-        def forward(self, x: Tensor) -> Tensor:
-            h = torch.utils.checkpoint.checkpoint(self.b, self.a(x), use_reentrant=True)
-            assert isinstance(h, Tensor)
-
-            return h
-
-    m = Ckpt()
-    m.a.weight.grad = torch.full_like(m.a.weight, 3.0)
+    m = _CkptHead()
+    m.a.requires_grad_(False)
+    grad = torch.full_like(m.b.bias, 3.0)
+    m.b.bias.grad = grad
     params = {"b.weight": m.b.weight}
     caps = probe(ModelFn.from_module(m), Gauss(), _batch(), params=params, connectivity="params")
 
-    assert caps.informed == {"b.weight"}
-    assert torch.equal(m.a.weight.grad, torch.full_like(m.a.weight, 3.0))
-    assert m.a.bias.grad is None and m.b.weight.grad is None
+    assert caps.connected is None and caps.informed is None
+    assert "reentrant checkpoint" in caps.failures["connected"]
+    assert m.b.bias.grad is grad and torch.equal(grad, torch.full_like(m.b.bias, 3.0))
+    assert m.b.weight.grad is None and m.a.weight.grad is None
+    assert not m.a.weight.requires_grad
