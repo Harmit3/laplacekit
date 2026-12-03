@@ -272,6 +272,12 @@ class Capabilities:
             fitted under another is refused.
         selected: Probed names that end in `"[idx]"`: the `"fc.weight[idx]"` parameters
             of a `Selection`.
+        connected: Parameter names the outputs depend on through autograd, with every
+            name of a tied tensor. With targets the probe follows the likelihood's
+            `log_prob` at them; without, at targets drawn from the likelihood when it can
+            sample, else the outputs themselves. A parameter used only under `no_grad`, or
+            in a branch the outputs don't use, is missing. `None` when there is no module
+            or the check failed (see `failures["connected"]`).
     """
 
     vjp: bool = static(default=False)
@@ -285,6 +291,7 @@ class Capabilities:
     failures: Mapping[str, str] = static(default_factory=dict[str, str])
     probed: frozenset[str] | None = static(default=None)
     selected: frozenset[str] = static(default=frozenset())
+    connected: frozenset[str] | None = static(default=None)
 
     @staticmethod
     def unprobed() -> "Capabilities":
