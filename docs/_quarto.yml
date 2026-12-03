@@ -303,6 +303,8 @@ quartodoc:
         - MC
         - Probit
         - Bridge
+        - predictive.entropies
+        - predictive.Entropies
     - subtitle: Tuning
       contents:
         - tune
@@ -441,6 +443,8 @@ quartodoc:
         - core.HasDefaultLink
         - core.HasSampleAverage
         - core.HasMask
+        - core.HasTargetMask
+        - core.HasEventAxes
         - core.HasOutputCheck
         - core.HasTargetCheck
         - core.LateLikelihood

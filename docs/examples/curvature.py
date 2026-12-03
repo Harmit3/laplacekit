@@ -498,7 +498,8 @@ plt.show()
 # Then the rules are tried in order:
 #
 # 1. If $E > 4096$, the exact methods are too expensive, since they cost one pass per output entry or a dense $E \times E$ output Hessian per example.
-#    Every block gets a sampled method: KFAC with a Monte Carlo Fisher, `KFAC(fisher="mc")`, where KFAC applies, and the sampled Fisher diagonal otherwise.
+#    Every block gets a sampled method: KFAC with a Monte Carlo Fisher, `KFAC(fisher="mc")`, where KFAC applies, else the dense Monte Carlo Fisher, `DenseGGN(fisher="mc")`, for a block of at most 4096 parameters, else the sampled Fisher diagonal.
+#    None of them needs `vjp` or `vmap`. The dense one never forms the output Hessian; it takes per-example gradients at sampled targets.
 # 2. If the model supports `vjp` and `vmap`, a block of at most 4096 parameters gets the dense GGN.
 # 3. Otherwise, the block gets KFAC where KFAC applies.
 # 4. Otherwise, it gets the exact diagonal, again if the model supports `vjp` and `vmap`.
@@ -545,7 +546,7 @@ print(lk.curvature.default(params, caps, likelihood=lik))
 # | `hessian_approx=lk.DenseHessian()` | We need the exact Hessian, away from a minimum or to check the GGN. Small blocks only, and the model needs a double backward. | It equals the GGN on the last layer. Across two layers it has negative eigenvalues, and $\lambda = 1$ fails. |
 # | `hessian_approx=lk.DenseGGN(fisher="empirical")` or `lk.KFAC(fisher="empirical")` | The likelihood gives only `log_prob`, no output Hessian. | It has 0.38 times the GGN's trace on the last layer, and a higher $\log Z$ for that reason. |
 # | `hessian_approx=lk.DiagGGN()` | The methods above don't apply or don't fit in memory. The default falls back to it on its own (rule 4). | It drops every correlation. It has the lowest $\log Z$, $-2307.9$, and is underconfident even on clean digits. |
-# | `lk.KFAC(fisher="mc")` or `lk.DiagGGN(fisher="mc")` | Each example has many outputs, e.g., a language model's tokens times its vocabulary. The default switches to them when $E > 4096$ (rule 1). | Not needed here, with $E = 10$. |
+# | `lk.KFAC(fisher="mc")`, `lk.DenseGGN(fisher="mc")` or `lk.DiagGGN(fisher="mc")` | Each example has many outputs, e.g., a language model's tokens times its vocabulary, or a segmentation model's pixels times its classes. The default switches to them when $E > 4096$ (rule 1). | Not needed here, with $E = 10$. |
 
 # %% [markdown]
 # [^kristiadi2020]: Kristiadi, A., Hein, M., & Hennig, P. (2020). Being Bayesian, even just a bit, fixes overconfidence in ReLU networks. *ICML*. <https://arxiv.org/abs/2002.10118>

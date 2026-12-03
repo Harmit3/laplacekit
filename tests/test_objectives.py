@@ -410,3 +410,151 @@ def test_predictive_nll_skips_the_mask_read_without_a_mask(lik: Any) -> None:
     lk.objectives.predictive_nll([Batch(probs, y)], predictive=_Stored())(masked)
 
     assert masked.calls == [1]
+
+
+# --- void targets (Categorical(ignore_index=...)) -----------------------------------------
+
+_VOID = torch.tensor(
+    [
+        [1, 1, 0, 1, 1],
+        [0, 1, 1, 1, 0],
+        [1, 1, 1, 1, 1],
+        [1, 0, 0, 1, 1],
+    ],
+    dtype=torch.bool,
+)  # True where a position counts
+
+
+def _void_targets(dtype: torch.dtype) -> tuple[Tensor, Tensor, Tensor]:
+    """Probabilities [4, 5, 3], labels, and the labels with 255 at the void positions."""
+
+    g = torch.Generator().manual_seed(5)
+    probs = torch.rand(4, 5, 3, generator=g, dtype=F64).softmax(-1)
+    labels = torch.randint(0, 3, (4, 5), generator=g)
+    y = torch.where(_VOID, labels, 255).to(dtype)
+
+    return probs, labels, y
+
+
+def _hand_metrics(probs: Tensor, labels: Tensor, counts: Tensor) -> tuple[float, float, float]:
+    """NLL and Brier per sequence, and the 15-bin ECE, over the counted positions only."""
+
+    nll = brier = 0.0
+    bins = [[0.0, 0.0, 0.0] for _ in range(16)]  # count, confidence, accuracy
+
+    for i in range(probs.shape[0]):
+        for t in range(probs.shape[1]):
+            if not counts[i, t]:
+                continue
+
+            p, k = probs[i, t], int(labels[i, t])
+            nll -= float(p[k].log())
+            brier += sum((float(p[j]) - (j == k)) ** 2 for j in range(3))
+
+            conf = float(p.max())
+            b = min(int(conf * 15), 15)
+            bins[b][0] += 1
+            bins[b][1] += conf
+            bins[b][2] += float(int(p.argmax()) == k)
+
+    m = sum(b[0] for b in bins)
+    ece = sum(abs(b[2] - b[1]) for b in bins) / m
+
+    return nll / probs.shape[0], brier / probs.shape[0], ece
+
+
+def _metrics(posterior: Any, batches: list[Batch]) -> tuple[Tensor, Tensor, Tensor]:
+    return (
+        lk.objectives.predictive_nll(batches, predictive=_Stored())(posterior),
+        lk.objectives.brier(batches, predictive=_Stored())(posterior),
+        lk.objectives.ece(batches, predictive=_Stored())(posterior),
+    )
+
+
+@pytest.mark.parametrize("dtype", [torch.uint8, torch.long], ids=str)
+def test_metrics_leave_void_targets_out(dtype: torch.dtype) -> None:
+    probs, labels, y = _void_targets(dtype)
+    posterior = _SeqPosterior(lk.Categorical(ignore_index=255))
+    got = _metrics(posterior, [Batch(probs, y)])
+    want = _hand_metrics(probs, labels, _VOID)
+
+    for g, w in zip(got, want, strict=True):
+        torch.testing.assert_close(g, torch.tensor(w, dtype=F64))
+
+    # Every position counting gives other numbers.
+    every = _hand_metrics(probs, labels, torch.ones_like(_VOID))
+
+    for g, w in zip(got, every, strict=True):
+        assert not torch.allclose(g, torch.tensor(w, dtype=F64))
+
+
+def test_metrics_with_ignore_index_and_mask_fn() -> None:
+    probs, labels, y = _void_targets(torch.long)
+    posterior = _SeqPosterior(lk.Categorical(mask_fn=_padding, ignore_index=255))
+    padding = torch.arange(5) < _LENGTHS[:, None]
+    got = _metrics(posterior, [Batch(probs, y)])
+    want = _hand_metrics(probs, labels, _VOID & padding)
+
+    for g, w in zip(got, want, strict=True):
+        torch.testing.assert_close(g, torch.tensor(w, dtype=F64))
+
+
+def test_brier_and_ece_apply_mask_fn() -> None:
+    probs, labels, _ = _void_targets(torch.long)
+    posterior = _SeqPosterior(lk.Categorical(mask_fn=_padding))
+    padding = torch.arange(5) < _LENGTHS[:, None]
+    got = _metrics(posterior, [Batch(probs, labels)])
+    want = _hand_metrics(probs, labels, padding)
+
+    for g, w in zip(got, want, strict=True):
+        torch.testing.assert_close(g, torch.tensor(w, dtype=F64))
+
+
+def test_ece_with_every_position_masked_raises() -> None:
+    probs, _, y = _void_targets(torch.long)
+    void = torch.full_like(y, 255)
+    posterior = _SeqPosterior(lk.Categorical(ignore_index=255))
+    obj = lk.objectives.ece([Batch(probs, void), Batch(probs, void)], predictive=_Stored())
+
+    with pytest.raises(ValueError, match="no position counts"):
+        obj(posterior)
+
+
+@pytest.mark.parametrize("name", ["predictive_nll", "brier", "ece"])
+def test_void_targets_checked(name: str) -> None:
+    probs, _, y = _void_targets(torch.long)
+    make = getattr(lk.objectives, name)
+
+    # Without ignore_index, 255 is a class index out of range (torch's own check for
+    # predictive_nll).
+    with pytest.raises(ValueError, match="class|support"):
+        make([Batch(probs, y)], predictive=_Stored())(_SeqPosterior(lk.Categorical()))
+
+    # With it, a counted target out of range is still refused.
+    bad = y.clone()
+    bad[2, 2] = 7
+
+    with pytest.raises(ValueError, match="class|support"):
+        make([Batch(probs, bad)], predictive=_Stored())(
+            _SeqPosterior(lk.Categorical(ignore_index=255))
+        )
+
+
+def test_predictive_nll_leaves_void_pixels_out_on_a_posterior() -> None:
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Conv2d(2, 4, 1), nn.Tanh(), nn.Conv2d(4, 3, 1)).to(F64)
+    g = torch.Generator().manual_seed(1)
+    x = torch.randn(6, 2, 3, 4, generator=g, dtype=F64)
+    labels = torch.randint(0, 3, (6, 3, 4), generator=g)
+    counts = torch.rand(6, 3, 4, generator=g) < 0.6
+    y = torch.where(counts, labels, 255).to(torch.uint8)
+    batches = [Batch(x[:3], y[:3]), Batch(x[3:], y[3:])]
+    lik = lk.Categorical(class_dim=1, ignore_index=255)
+    post = lk.laplace(model, batches, likelihood=lik, hessian_approx=lk.DiagGGN(), hyper_tuner=None)
+
+    lp = lk.predict(post, x).log_prob(torch.where(counts, labels, 0))
+    want = -(lp * counts).sum() / 6
+
+    got = lk.objectives.predictive_nll(batches)(post)
+
+    torch.testing.assert_close(got, want)

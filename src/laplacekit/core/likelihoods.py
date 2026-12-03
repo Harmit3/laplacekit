@@ -1,8 +1,9 @@
 """Likelihood contract: one required method, `log_prob(f, y)`.
 
-Optional hooks are separate one-method protocols, checked with `isinstance`:
-`HasDistribution`, `HasSample`, `HasOutputHessian` and `HasMask`. The helpers in this
-module call a hook when present and derive what they can from the others.
+Optional hooks are separate small protocols, checked with `isinstance`:
+`HasDistribution`, `HasSample`, `HasOutputHessian`, `HasMask`, `HasTargetMask` and
+`HasEventAxes`. The helpers in this module call a hook when present and derive what they
+can from the others.
 
 `LateLikelihood` is the protocol of a likelihood whose hyperparameters are applied after
 the fit (the Gaussian's `sigma`), so tuning them never refits.
@@ -10,6 +11,7 @@ the fit (the Gaussian's `sigma`), so tuning them never refits.
 
 from abc import abstractmethod
 from collections.abc import Mapping
+from types import EllipsisType
 from typing import Literal, Protocol, cast, runtime_checkable
 
 import torch
@@ -88,6 +90,69 @@ class HasMask(Protocol):
         Returns:
             A bool tensor shaped like `log_prob`'s output, `[N, *positions]`, True where a
             position counts. `None` when every position counts.
+        """
+        ...
+
+
+@runtime_checkable
+class HasTargetMask(Protocol):
+    """Which positions count, read from the batch's targets, e.g. void pixels labelled 255.
+
+    A position counts when both this mask and the `HasMask` mask say so. The mask always
+    comes from the batch's targets, also where `log_prob` is evaluated at drawn targets
+    (the MC Fisher). `check_targets` (`HasTargetCheck`) sees the raw targets, so it must
+    accept the ignored value. `target_mask` may run under `torch.func.vmap` (the empirical
+    and sampled paths), so it should avoid Python control flow that depends on the data.
+    """
+
+    @abstractmethod
+    def target_mask(self, y: Targets | None, /) -> Tensor | None:
+        """The positions that count.
+
+        Args:
+            y: The batch's targets, or `None` when the batch has none.
+
+        Returns:
+            A bool tensor shaped like `log_prob`'s output, `[N]` or `[N, *positions]`,
+            True where a position counts. `None` when every position counts.
+
+        Raises:
+            CapabilityError: The likelihood needs targets to mask, and `y` is `None`.
+        """
+        ...
+
+    @abstractmethod
+    def valid_targets(self, y: Targets, /) -> Targets:
+        """The targets with the ignored positions set to a value inside the support.
+
+        The core evaluates `log_prob` at these targets and then masks, so the value put at
+        an ignored position is never used.
+
+        Args:
+            y: The batch's targets.
+
+        Returns:
+            Targets shaped like `y`, equal to `y` where a position counts.
+        """
+        ...
+
+
+@runtime_checkable
+class HasEventAxes(Protocol):
+    """Which axes of f make up one position's event, e.g. a class axis that is not last.
+
+    A mask covers the other axes. Without this hook the event axes are the trailing ones.
+    """
+
+    @abstractmethod
+    def event_axes(self, f: Outputs, /) -> tuple[int, ...]:
+        """The axes of f that form one position's event.
+
+        Args:
+            f: Model outputs for a batch.
+
+        Returns:
+            Non-negative axes of `f`. The mask is shaped like `f` with these axes removed.
         """
         ...
 
@@ -409,6 +474,24 @@ class DenseOutputHessian:
         return self.h
 
 
+def _expand_mask(mask: Tensor, event_axes: tuple[int, ...] | None, like: Tensor) -> Tensor:
+    """The position mask as a bool view shaped like `like` (shaped like f), without a copy.
+
+    The mask is unsqueezed at the event axes, or at the trailing axes for None, and expanded.
+    """
+
+    if event_axes is None:
+        m = mask.reshape(*mask.shape, *([1] * (like.ndim - mask.ndim)))
+        return m.expand_as(like)
+
+    m = mask
+
+    for axis in event_axes:
+        m = m.unsqueeze(axis)
+
+    return m.expand_as(like)
+
+
 @pytree
 class MaskedOutputHessian:
     r"""The output Hessian $M H M$ for the 0/1 diagonal $M$ of `mask`.
@@ -417,16 +500,18 @@ class MaskedOutputHessian:
 
     Args:
         inner: The unmasked output Hessian $H$.
-        mask: Bool, shaped like $f$'s leading axes (the positions). It is broadcast over
-            the trailing event axes.
+        mask: Bool, shaped like $f$ without its event axes (the positions). It is
+            broadcast over the event axes.
+        event_axes: The event axes of $f$, non-negative and sorted. `None` (the default)
+            means the trailing axes after the mask's.
     """
 
     inner: OutputHessian
     mask: Tensor
+    event_axes: tuple[int, ...] | None = static(default=None)
 
     def _m(self, like: Tensor) -> Tensor:
-        m = self.mask.reshape(*self.mask.shape, *([1] * (like.ndim - self.mask.ndim)))
-        return m.expand_as(like)
+        return _expand_mask(self.mask, self.event_axes, like)
 
     def mv(self, v: Tensor, /) -> Tensor:
         """Product $M H M v$, per example.
@@ -474,16 +559,22 @@ class MaskedOutputHessian:
         h = self.inner.dense()
         n, event = h.shape[0], h.shape[1]
 
-        # f flattens position-major, so each position's flag repeats over its event entries.
-        m = self.mask.reshape(n, -1, 1)
-        m = m.expand(n, m.shape[1], event // m.shape[1]).reshape(n, event)
+        if self.event_axes is None:
+            # f flattens position-major, so each position's flag repeats over its event.
+            m = self.mask.reshape(n, -1, 1)
+            m = m.expand(n, m.shape[1], event // m.shape[1]).reshape(n, event)
+
+        else:
+            # The event axes sit anywhere in f; the diagonal gives f's shape to flatten by.
+            m = self._m(self.inner.diagonal()).reshape(n, event)
+
         keep = m.unsqueeze(2) & m.unsqueeze(1)
 
         return torch.where(keep, h, 0)
 
 
-def _mask(lik: Likelihood, f: Outputs, inputs: Inputs | None) -> Tensor | None:
-    """The likelihood's mask, checked to be bool. None without `HasMask` or inputs."""
+def _input_mask(lik: Likelihood, f: Outputs, inputs: Inputs | None) -> Tensor | None:
+    """The `HasMask` mask, checked to be bool. None without `HasMask` or inputs."""
 
     if inputs is None or not isinstance(lik, HasMask):
         return None
@@ -502,42 +593,183 @@ def _mask(lik: Likelihood, f: Outputs, inputs: Inputs | None) -> Tensor | None:
     return mask
 
 
-def _masked(
-    hess: OutputHessian, lik: Likelihood, f: Outputs, inputs: Inputs | None
-) -> OutputHessian:
-    mask = _mask(lik, f, inputs)
+def _target_mask(lik: Likelihood, targets: Targets | None) -> Tensor | None:
+    """The `HasTargetMask` mask of the batch's targets, checked to be bool."""
+
+    if not isinstance(lik, HasTargetMask):
+        return None
+
+    mask = lik.target_mask(targets)
 
     if mask is None:
-        return hess
+        return None
 
-    shape = cast(Tensor, f).shape
-
-    if mask.ndim > len(shape) or mask.shape != shape[: mask.ndim]:
+    if mask.dtype != torch.bool:
         raise StructureError(
-            f"{type(lik).__name__}.mask is shaped {tuple(mask.shape)}, but it must be the "
-            f"leading axes of f, shaped {tuple(shape)}: the event axes must be trailing"
+            f"{type(lik).__name__}.target_mask returned a {mask.dtype} tensor; the mask must "
+            "be bool (True where a position counts), e.g. `y != ignore_index`"
         )
 
-    return MaskedOutputHessian(hess, mask)
+    return mask
 
 
-def log_prob(lik: Likelihood, f: Outputs, y: Targets, /, inputs: Inputs | None = None) -> Tensor:
-    r"""Log-likelihood $\log p(y \mid f)$ per example: `lik.log_prob` summed over positions.
+def _mask(
+    lik: Likelihood, f: Outputs, inputs: Inputs | None, targets: Targets | None
+) -> tuple[Tensor, str] | None:
+    """The `HasMask` mask AND the `HasTargetMask` mask, with the name of its source.
+
+    `targets` are the batch's targets (None: the batch has none), never drawn ones. The
+    name ("Lik.mask", "Lik.target_mask") goes into the shape errors of the callers.
+    """
+
+    name = type(lik).__name__
+    mask = _input_mask(lik, f, inputs)
+    tmask = _target_mask(lik, targets)
+
+    if tmask is None:
+        return None if mask is None else (mask, f"{name}.mask")
+
+    if mask is None:
+        return tmask, f"{name}.target_mask"
+
+    if mask.shape != tmask.shape:
+        raise StructureError(
+            f"{name}.mask is shaped {tuple(mask.shape)}, but {name}.target_mask is shaped "
+            f"{tuple(tmask.shape)}; they must match (log_prob's output)"
+        )
+
+    return mask & tmask, f"{name}.mask and target_mask"
+
+
+def _position_mask(
+    lik: Likelihood, f: Outputs, inputs: Inputs | None, targets: Targets | None
+) -> tuple[Tensor, tuple[int, ...] | None] | None:
+    """The checked position mask and the event axes (None: trailing). None without a mask."""
+
+    found = _mask(lik, f, inputs, targets)
+
+    if found is None:
+        return None
+
+    mask, source = found
+    shape = cast(Tensor, f).shape
+
+    if not isinstance(lik, HasEventAxes):
+        if mask.ndim > len(shape) or mask.shape != shape[: mask.ndim]:
+            raise StructureError(
+                f"{source} is shaped {tuple(mask.shape)}, but it must be the leading axes "
+                f"of f, shaped {tuple(shape)}: without `event_axes` the event axes are "
+                "trailing"
+            )
+
+        return mask, None
+
+    axes = tuple(sorted({a % len(shape) for a in lik.event_axes(f)}))
+    want = tuple(s for i, s in enumerate(shape) if i not in axes)
+
+    if tuple(mask.shape) != want:
+        raise StructureError(
+            f"{source} is shaped {tuple(mask.shape)}, but it must be shaped {want}: f, "
+            f"shaped {tuple(shape)}, without its event axes {axes}"
+        )
+
+    return mask, axes
+
+
+def _masked(
+    hess: OutputHessian,
+    lik: Likelihood,
+    f: Outputs,
+    inputs: Inputs | None,
+    targets: Targets | None,
+) -> OutputHessian:
+    found = _position_mask(lik, f, inputs, targets)
+
+    if found is None:
+        return hess
+
+    mask, axes = found
+
+    return MaskedOutputHessian(hess, mask, event_axes=axes)
+
+
+def position_mask(
+    lik: Likelihood,
+    f: Outputs,
+    /,
+    inputs: Inputs | None = None,
+    *,
+    targets: Targets | None = None,
+) -> Tensor | None:
+    """The likelihood's mask over positions, shaped like the output of `lik.log_prob`.
+
+    The mask is the `HasMask` mask AND the `HasTargetMask` mask, checked as in
+    `output_mask`. Use it where log-probabilities are per position, such as a predictive
+    distribution's; `output_mask` spreads it over the entries of f.
 
     Args:
         lik: The likelihood.
-        f: Model outputs for a batch.
-        y: Targets for the same batch.
-        inputs: The batch's inputs. With `inputs` and a `HasMask` likelihood, masked
-            positions are zeroed before the sum. Without `inputs`, no mask is applied.
+        f: Model outputs for a batch, a single tensor.
+        inputs: The batch's inputs. Without `inputs` the `HasMask` mask is not applied.
+        targets: The batch's targets, for `HasTargetMask`. `None` means the batch has none.
 
     Returns:
-        A tensor shaped `[N]`.
+        A bool tensor shaped like f without its event axes, True where a position counts.
+        `None` when no mask applies or every position counts.
 
     Raises:
-        StructureError: `lik.log_prob` returns a scalar, the mask is not bool, or the mask
-            is not shaped like `lik.log_prob`'s output.
+        CapabilityError: The likelihood needs targets to mask, and `targets` is `None`.
+        StructureError: A mask is not bool, the two masks differ in shape, or the mask is
+            not shaped like `f` without its event axes.
     """
+
+    found = _position_mask(lik, f, inputs, targets)
+
+    return None if found is None else found[0]
+
+
+def output_mask(
+    lik: Likelihood,
+    f: Outputs,
+    /,
+    inputs: Inputs | None = None,
+    *,
+    targets: Targets | None = None,
+) -> Tensor | None:
+    """The likelihood's mask over the entries of f: each position's flag on its whole event.
+
+    The mask is the `HasMask` mask AND the `HasTargetMask` mask. The event axes come from
+    `HasEventAxes`, else they are the trailing axes of f. Output Hessians mask with the same
+    layout.
+
+    Args:
+        lik: The likelihood.
+        f: Model outputs for a batch, a single tensor.
+        inputs: The batch's inputs. Without `inputs` the `HasMask` mask is not applied.
+        targets: The batch's targets, for `HasTargetMask`. `None` means the batch has none.
+
+    Returns:
+        A bool tensor shaped like `f`, a broadcast view of the mask. `None` when no mask
+        applies or every position counts.
+
+    Raises:
+        CapabilityError: The likelihood needs targets to mask, and `targets` is `None`.
+        StructureError: A mask is not bool, the two masks differ in shape, or the mask is
+            not shaped like `f` without its event axes.
+    """
+
+    found = _position_mask(lik, f, inputs, targets)
+
+    if found is None:
+        return None
+
+    mask, axes = found
+
+    return _expand_mask(mask, axes, cast(Tensor, f))
+
+
+def _positions(lik: Likelihood, f: Outputs, y: Targets) -> Tensor:
+    """`lik.log_prob(f, y)` with no mask, checked not to be a scalar."""
 
     lp = lik.log_prob(f, y)
 
@@ -547,18 +779,76 @@ def log_prob(lik: Likelihood, f: Outputs, y: Targets, /, inputs: Inputs | None =
             "[N, *positions], one value per example"
         )
 
-    mask = _mask(lik, f, inputs)
+    return lp
 
-    if mask is not None:
+
+def _sum_positions(lp: Tensor) -> Tensor:
+    return lp.reshape(lp.shape[0], -1).sum(1)
+
+
+def _valid(lik: Likelihood, y: Targets) -> Targets:
+    """The batch's targets to evaluate at: `valid_targets(y)` with `HasTargetMask`."""
+
+    return lik.valid_targets(y) if isinstance(lik, HasTargetMask) else y
+
+
+def log_prob(
+    lik: Likelihood,
+    f: Outputs,
+    y: Targets,
+    /,
+    inputs: Inputs | None = None,
+    *,
+    targets: Targets | None | EllipsisType = ...,
+) -> Tensor:
+    r"""Log-likelihood $\log p(y \mid f)$ per example: `lik.log_prob` summed over positions.
+
+    Masked positions are zeroed before the sum. The mask is the `HasMask` mask AND the
+    `HasTargetMask` mask, and the target mask always comes from the batch's targets.
+
+    ```python
+    core.log_prob(lik, f, batch.targets, batch.inputs)  # the data fit
+    core.log_prob(lik, f, drawn, batch.inputs, targets=batch.targets)  # drawn targets
+    ```
+
+    Args:
+        lik: The likelihood.
+        f: Model outputs for a batch.
+        y: Targets for the same batch: the batch's own, or drawn ones (see `targets`).
+        inputs: The batch's inputs. Without `inputs` the `HasMask` mask is not applied.
+        targets: The batch's targets, when `y` is not them (targets drawn from the
+            model). `y` is then evaluated as it is, and `None` means the batch has none.
+            Left out, `y` is the batch's targets: with `HasTargetMask`, `log_prob` is
+            evaluated at `valid_targets(y)` and masked by `target_mask(y)`.
+
+    Returns:
+        A tensor shaped `[N]`.
+
+    Raises:
+        CapabilityError: The likelihood needs targets to mask, and `targets` is `None`.
+        StructureError: `lik.log_prob` returns a scalar, a mask is not bool, the two masks
+            differ in shape, or the mask is not shaped like `lik.log_prob`'s output.
+    """
+
+    if isinstance(targets, EllipsisType):
+        targets = y
+        y = _valid(lik, y)
+
+    lp = _positions(lik, f, y)
+    found = _mask(lik, f, inputs, targets)
+
+    if found is not None:
+        mask, source = found
+
         if mask.shape != lp.shape:
             raise StructureError(
-                f"{type(lik).__name__}.mask is shaped {tuple(mask.shape)}, but log_prob is "
-                f"shaped {tuple(lp.shape)}; they must match"
+                f"{source} is shaped {tuple(mask.shape)}, but log_prob is shaped "
+                f"{tuple(lp.shape)}; they must match"
             )
 
         lp = torch.where(mask, lp, 0)
 
-    return lp.reshape(lp.shape[0], -1).sum(1)
+    return _sum_positions(lp)
 
 
 def default_log_prob(lik: HasDistribution, f: Outputs, y: Targets, /) -> Tensor:
@@ -678,13 +968,30 @@ def sample(lik: Likelihood, f: Outputs, /, *, generator: torch.Generator | None 
     )
 
 
+def _dense_event_hint(lik: Likelihood) -> str:
+    """The way out of a dense output Hessian above `MAX_DENSE_EVENT`, for error messages."""
+
+    hint = (
+        'DenseGGN(fisher="mc") and DiagGGN(fisher="mc") take per-example gradients of '
+        "drawn targets instead and work at any output size"
+    )
+
+    if isinstance(lik, HasOutputHessian):
+        return hint
+
+    return (
+        f"{hint}; or give {type(lik).__name__} an output_hessian method (HasOutputHessian) "
+        "for the closed form"
+    )
+
+
 def _dense_event(lik: Likelihood, f: Tensor, what: str) -> int:
     event = f[0].numel()
 
     if event > MAX_DENSE_EVENT:
         raise StructureError(
-            f"{what} forms a dense {event}x{event} matrix per example; give "
-            f"{type(lik).__name__} an output_hessian method (HasOutputHessian)"
+            f"{what} forms a dense {event}x{event} output Hessian per example, above "
+            f"MAX_DENSE_EVENT={MAX_DENSE_EVENT}; {_dense_event_hint(lik)}"
         )
 
     return event
@@ -697,6 +1004,7 @@ def output_hessian(
     *,
     generator: torch.Generator | None = None,
     inputs: Inputs | None = None,
+    targets: Targets | None = None,
     mc_samples: int = 1,
     fisher: Literal["exact", "mc"] | None = None,
 ) -> OutputHessian:
@@ -717,6 +1025,8 @@ def output_hessian(
             RNG. The closed form draws nothing.
         inputs: The batch's inputs. With `inputs` and a `HasMask` likelihood, the result
             is a `MaskedOutputHessian`.
+        targets: The batch's targets. With a `HasTargetMask` likelihood the result is
+            masked by them, never by the draws. `None` means the batch has none.
         mc_samples: Number of draws $S$ for the MC Fisher.
         fisher: `"exact"` takes the closed form and raises without one, `"mc"` always
             draws. `None` takes the closed form when there is one, else draws (as the
@@ -727,9 +1037,9 @@ def output_hessian(
 
     Raises:
         CapabilityError: `lik` has none of `HasOutputHessian`, `HasSample` and
-            `HasDistribution`.
+            `HasDistribution`, or it needs targets to mask and `targets` is `None`.
         StructureError: The MC Fisher's event size exceeds `MAX_DENSE_EVENT`, or the mask
-            is not bool or not shaped like the leading axes of $f$.
+            is not bool or not shaped like $f$ without its event axes.
     """
 
     if fisher == "exact" and not isinstance(lik, HasOutputHessian):
@@ -739,7 +1049,7 @@ def output_hessian(
         )
 
     if fisher != "mc" and isinstance(lik, HasOutputHessian):
-        return _masked(lik.output_hessian(f), lik, f, inputs)
+        return _masked(lik.output_hessian(f), lik, f, inputs, targets)
 
     if not can_sample(lik):
         raise CapabilityError(
@@ -759,14 +1069,21 @@ def output_hessian(
 
     y = torch.cat(ys)
 
+    # Drawn targets lie in the support: evaluated as they are, masked by `targets`. The
+    # mask goes in before differentiating, as a position's term may couple outputs.
+    found = _position_mask(lik, ft, inputs, targets)
+    keep = None if found is None else found[0].repeat(mc_samples, *([1] * (found[0].ndim - 1)))
+
     def total(fr: Tensor) -> Tensor:
-        return log_prob(lik, fr, y).sum()
+        lp = _positions(lik, fr, y)
+
+        return (lp if keep is None else torch.where(keep, lp, 0)).sum()
 
     g = grad(total)(ft.repeat(mc_samples, *([1] * (ft.ndim - 1))))
     g = g.reshape(mc_samples, n, event)
     h = torch.einsum("sne,snf->nef", g, g) / mc_samples
 
-    return _masked(DenseOutputHessian.from_dense(h, ft.shape), lik, f, inputs)
+    return _masked(DenseOutputHessian.from_dense(h, ft.shape), lik, f, inputs, targets)
 
 
 def observed_output_hessian(
@@ -781,7 +1098,8 @@ def observed_output_hessian(
     Args:
         lik: The likelihood.
         f: Model outputs for a batch.
-        y: Targets for the same batch.
+        y: The batch's targets. With `HasTargetMask` the Hessian is taken at
+            `valid_targets(y)` and masked by `target_mask(y)`.
         inputs: The batch's inputs. With `inputs` and a `HasMask` likelihood, the result
             is a `MaskedOutputHessian`.
 
@@ -790,21 +1108,28 @@ def observed_output_hessian(
 
     Raises:
         StructureError: The event size exceeds `MAX_DENSE_EVENT`, the mask is not bool or
-            not shaped like the leading axes of $f$, or `lik.log_prob` returns a scalar.
+            not shaped like $f$ without its event axes, or `lik.log_prob` returns a scalar.
     """
 
     ft = cast(Tensor, f)
     event = _dense_event(lik, ft, "observed_output_hessian")
 
-    def nll(fi: Tensor, yi: Tensor) -> Tensor:
-        return -log_prob(lik, fi.unsqueeze(0), yi.unsqueeze(0)).sum()
+    # The mask goes in before differentiating, as a position's term may couple outputs.
+    found = _position_mask(lik, ft, inputs, y)
+    every = torch.ones(ft.shape[0], dtype=torch.bool, device=ft.device)
+    keep = every if found is None else found[0]
 
-    def hess_i(fi: Tensor, yi: Tensor) -> Tensor:
-        return hessian(nll)(fi, yi).reshape(event, event)
+    def nll(fi: Tensor, yi: Tensor, ki: Tensor) -> Tensor:
+        lp = _positions(lik, fi.unsqueeze(0), yi.unsqueeze(0))
 
-    h = vmap(hess_i)(ft, cast(Tensor, y))
+        return -torch.where(ki.unsqueeze(0), lp, 0).sum()
 
-    return _masked(DenseOutputHessian.from_dense(h, ft.shape), lik, f, inputs)
+    def hess_i(fi: Tensor, yi: Tensor, ki: Tensor) -> Tensor:
+        return hessian(nll)(fi, yi, ki).reshape(event, event)
+
+    h = vmap(hess_i)(ft, cast(Tensor, _valid(lik, y)), keep)
+
+    return _masked(DenseOutputHessian.from_dense(h, ft.shape), lik, f, inputs, y)
 
 
 def check_likelihood(req: Requirements, lik: LikelihoodTree, what: str, /) -> None:

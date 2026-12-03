@@ -4,6 +4,8 @@ The predictives are `Linearized` and `WeightSamples`. The links `Probit`, `Bridg
 `Exact` turn the Gaussian over the outputs that `Linearized` gives into a distribution over
 targets.
 
+`entropies` splits the entropy of output draws into aleatoric and epistemic parts.
+
 Notation for the links: per input, the outputs (the logits of a classifier) are
 $f \sim \mathcal{N}(\bar f, V)$, with $K$ classes for a `Categorical`.
 """
@@ -15,6 +17,7 @@ import warnings
 from typing import Any, Literal, cast
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import Distribution, Independent, Normal
 
@@ -52,7 +55,16 @@ from laplacekit.core import (
 )
 from laplacekit.likelihoods import Bernoulli, Categorical, Gaussian
 
-__all__ = ["MC", "Bridge", "Exact", "Linearized", "Probit", "WeightSamples"]
+__all__ = [
+    "MC",
+    "Bridge",
+    "Entropies",
+    "Exact",
+    "Linearized",
+    "Probit",
+    "WeightSamples",
+    "entropies",
+]
 
 
 def _noise(lik: Gaussian, like: Tensor) -> Tensor:
@@ -1114,6 +1126,99 @@ class WeightSamples:
         f = torch.stack([first, *(forward(i) for i in range(1, self.n_samples))])  # [S, N, ...]
 
         return _average(lik, f)
+
+
+@pytree
+class Entropies:
+    r"""The predictive entropy and its aleatoric and epistemic parts, each `[N, *positions]`.
+
+    `entropies` returns it. The epistemic part is `total - aleatoric` clamped at 0, so the
+    parts add up to the total unless rounding makes that difference negative.
+
+    Args:
+        total: The entropy of the averaged prediction,
+            $\mathbb{H}\big[\tfrac1S \sum_s p_s\big]$.
+        aleatoric: The average entropy of the draws, $\tfrac1S \sum_s \mathbb{H}[p_s]$.
+        epistemic: `total - aleatoric`, the mutual information between the target and the
+            draw, clamped at 0.
+    """
+
+    total: Tensor
+    aleatoric: Tensor
+    epistemic: Tensor
+
+
+def _entropy(logp: Tensor, /) -> Tensor:
+    """Entropy over the last axis from log-probabilities; a zero probability adds 0."""
+
+    finite = logp.clamp_min(torch.finfo(logp.dtype).min)
+
+    return -(logp.exp() * finite).sum(-1)
+
+
+def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
+    r"""Split the predictive entropy of output draws into aleatoric and epistemic parts.
+
+    ```python
+    f = lk.sample_outputs(post, x, 32)
+    h = lk.predictive.entropies(post.likelihood, f)
+    h.epistemic  # [N, H, W] for a segmentation model
+    ```
+
+    Each draw $f_s$ gives class probabilities $p_s$: the softmax over the class axis of a
+    `Categorical` (its `class_dim`), or the sigmoid of a `Bernoulli`, which gives a binary
+    entropy per output entry. The total is $\mathbb{H}\big[\tfrac1S \sum_s p_s\big]$, the
+    aleatoric part $\tfrac1S \sum_s \mathbb{H}[p_s]$ and the epistemic part their
+    difference, clamped at 0. The sums run in log space, so saturated logits stay finite.
+
+    Args:
+        likelihood: A `Categorical` or a `Bernoulli`.
+        f: Output draws (logits) `[S, N, ...]`, such as `lk.sample_outputs` returns.
+
+    Returns:
+        The three entropies, each shaped like the targets, `[N, *positions]`.
+
+    Raises:
+        CapabilityError: The likelihood is neither a `Categorical` nor a `Bernoulli`.
+        ValueError: `f` has no axis after the sample and batch axes where a
+            `Categorical` needs its classes, or no batch axis for a `Bernoulli`.
+    """
+
+    if isinstance(likelihood, Categorical):
+        # The leading sample axis shifts a non-negative class axis by one.
+        cd = likelihood.class_dim
+        axis = cd + 1 if cd >= 0 else cd + f.ndim
+
+        if not 2 <= axis < f.ndim:
+            raise ValueError(
+                f"entropies needs outputs [S, N, ...] with the class axis class_dim={cd} "
+                f"after the sample and batch axes; got shape {tuple(f.shape)}."
+            )
+
+        logp = f.log_softmax(axis).movedim(axis, -1)
+
+    elif isinstance(likelihood, Bernoulli):
+        if f.ndim < 2:
+            raise ValueError(f"entropies needs outputs [S, N, ...]; got shape {tuple(f.shape)}.")
+
+        logp = torch.stack([F.logsigmoid(f), F.logsigmoid(-f)], dim=-1)
+
+    else:
+        raise CapabilityError(
+            f"entropies needs a Categorical or a Bernoulli likelihood, not "
+            f"{type(likelihood).__name__}."
+        )
+
+    log_mean = torch.logsumexp(logp, dim=0) - math.log(f.shape[0])
+
+    total = _entropy(log_mean)
+    aleatoric = _entropy(logp).mean(0)
+
+    return Entropies(
+        total=total,
+        aleatoric=aleatoric,
+        epistemic=(total - aleatoric).clamp_min(0),
+    )
 
 
 def _outside_level() -> int:

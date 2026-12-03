@@ -10,7 +10,7 @@ import laplacekit as lk
 import laplacekit.core as core
 import laplacekit.curvature as curvature
 import laplacekit.testing as lk_testing
-from laplacekit.core import Batch, Capabilities, FitContext, Layout, ModelFn, pytree
+from laplacekit.core import Batch, Capabilities, FitContext, Layout, ModelFn, Requirements, pytree
 from laplacekit.curvature import (
     DENSE_MAX_PARAMS,
     DenseGGN,
@@ -149,7 +149,16 @@ def test_dense_and_diag_with_a_class_axis_per_position():
         torch.testing.assert_close(diag.blocks[b].diagonal(), full.diagonal()[s])
 
 
-@pytest.mark.parametrize("method", [DiagGGN(), DenseGGN(), DiagGGN(fisher="mc")])
+@pytest.mark.parametrize(
+    "method",
+    [
+        DiagGGN(),
+        DenseGGN(),
+        DiagGGN(fisher="mc"),
+        DenseGGN(fisher="mc"),
+        DenseGGN(fisher="mc", joint=True),
+    ],
+)
 def test_monoid_law(method):
     ctx, params, x = make("cat", torch.float64)
     bs = batches(x)
@@ -202,7 +211,9 @@ def test_sampled_fisher_converges_and_reproducible():
         torch.testing.assert_close(a.sum[k], c.sum[k])
 
 
-@pytest.mark.parametrize("method", [DiagGGN(), DenseGGN(), DiagGGN(fisher="mc")])
+@pytest.mark.parametrize(
+    "method", [DiagGGN(), DenseGGN(), DiagGGN(fisher="mc"), DenseGGN(fisher="mc")]
+)
 def test_weights(method):
     ctx, params, x = make("gauss", torch.float64)
     w = torch.rand(32, dtype=torch.float64) + 0.5
@@ -252,7 +263,9 @@ def test_weighted_fisher_matches_weighted_ggn_in_expectation():
         assert ((a[m] - c[m]).abs() / c[m]).max() < 0.1
 
 
-@pytest.mark.parametrize("method", [DiagGGN(), DenseGGN(), DiagGGN(fisher="mc")])
+@pytest.mark.parametrize(
+    "method", [DiagGGN(), DenseGGN(), DiagGGN(fisher="mc"), DenseGGN(fisher="mc")]
+)
 def test_scaled(method):
     ctx, params, x = make("cat", torch.float64)
     bs = batches(x)
@@ -273,7 +286,16 @@ def test_scaled(method):
         )
 
 
-@pytest.mark.parametrize("method", [DiagGGN(), DenseGGN(), DiagGGN(fisher="mc")])
+@pytest.mark.parametrize(
+    "method",
+    [
+        DiagGGN(),
+        DenseGGN(),
+        DiagGGN(fisher="mc"),
+        DenseGGN(fisher="mc"),
+        DenseGGN(fisher="mc", joint=True),
+    ],
+)
 def test_bad_weights(method):
     ctx, params, x = make("cat", torch.float64)
     w = torch.ones(32, dtype=torch.float64)
@@ -292,7 +314,10 @@ def test_bad_weights(method):
         method.finalize(method.init(params, ctx))
 
 
-@pytest.mark.parametrize("approx", [DiagGGN(), DenseGGN()])
+@pytest.mark.parametrize(
+    "approx",
+    [DiagGGN(), DenseGGN(), DenseGGN(fisher="mc"), DenseGGN(fisher="mc", joint=True)],
+)
 def test_fit_is_differentiable_in_params(approx):
     """D8: grad of the finalized curvature's logdet matches central finite differences."""
 
@@ -629,10 +654,10 @@ def _hooked_mlp():
     "lik",
     [
         _Custom(),
-        Categorical(class_dim=1),
+        Categorical(ignore_index=255),
         None,
     ],
-    ids=["custom", "class-dim", "weighted"],
+    ids=["custom", "ignore-index", "weighted"],
 )
 def test_default_skips_kfac_when_kfac_cannot_fit(lik):
     from laplacekit.curvlinops import KFAC
@@ -654,6 +679,7 @@ def test_kfac_supports_is_what_init_checks():
     from laplacekit.curvlinops import KFAC
 
     assert KFAC.supports(Categorical()) and KFAC.supports(Gaussian(sigma=1.0))
+    assert KFAC.supports(Categorical(class_dim=1))
     assert KFAC.supports(lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3))))
 
     params, caps = _hooked_mlp()
@@ -665,12 +691,13 @@ def test_kfac_supports_is_what_init_checks():
 
     for lik in (
         Categorical(),
+        Categorical(class_dim=1),
         Gaussian(sigma=1.0),
         lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3))),
     ):
         init(lik)
 
-    for lik in (_Custom(), Categorical(class_dim=1)):
+    for lik in (_Custom(), Categorical(ignore_index=255)):
         assert not KFAC.supports(lik)
 
         with pytest.raises(core.CapabilityError):
@@ -753,10 +780,11 @@ def test_default_uses_sampled_methods_above_max_dense_event():
     }
     big = core.MAX_DENSE_EVENT + 1
 
-    # Small blocks would get the dense GGN, which builds an [N, E, E] output Hessian.
+    # The exact methods build an [N, E, E] output Hessian: KFAC with the MC Fisher, else
+    # the dense MC Fisher from per-example gradients for a small block.
     assert _chosen(params, _big_event(big)) == {
         "fc": KFAC(fisher="mc"),
-        "emb": DiagGGN(fisher="mc"),
+        "emb": DenseGGN(fisher="mc"),
     }
     assert _chosen(params, _big_event(core.MAX_DENSE_EVENT)) == {
         "fc": DenseGGN(),
@@ -768,11 +796,25 @@ def test_default_uses_sampled_methods_above_max_dense_event():
 
     assert _chosen(params, vjp_only) == {"fc": KFAC(), "emb": DiagGGN(fisher="mc")}
 
-    # KFAC can't take weights: the sampled diagonal everywhere.
+    # KFAC can't take weights: the dense MC Fisher on both small blocks.
     assert _chosen(params, _big_event(big), weighted=True) == {
-        "fc": DiagGGN(fisher="mc"),
+        "fc": DenseGGN(fisher="mc"),
+        "emb": DenseGGN(fisher="mc"),
+    }
+
+    # Without vjp or vmap the dense MC Fisher still applies: it falls back to a loop.
+    no_vmap = Capabilities(event_size=big)
+
+    assert _chosen(params, no_vmap) == {"fc": DenseGGN(fisher="mc"), "emb": DenseGGN(fisher="mc")}
+
+    # Above DENSE_MAX_PARAMS, a block KFAC refuses gets the sampled diagonal.
+    large = {**params, "emb.weight": torch.zeros(DENSE_MAX_PARAMS + 1, 1)}
+
+    assert _chosen(large, _big_event(big)) == {
+        "fc": KFAC(fisher="mc"),
         "emb": DiagGGN(fisher="mc"),
     }
+    assert _chosen(large, no_vmap) == {"fc": DenseGGN(fisher="mc"), "emb": DiagGGN(fisher="mc")}
 
 
 class _Repeat(nn.Module):
@@ -955,26 +997,264 @@ def test_mc_fisher_diag_and_dense_agree_and_use_the_generator():
     torch.testing.assert_close(same.sum["2"], first.sum["2"])
 
 
-@pytest.mark.parametrize("method", [DiagGGN, DenseGGN])
-def test_mc_fisher_on_a_large_event_fails_at_init(method):
-    """The MC Fisher builds a dense [E, E] block per example: refused before any data."""
-
+def _big_ctx(lik, caps=None):
     params = {"fc.weight": torch.zeros(3, 2)}
-    big = Capabilities(vjp=True, vmap=True, event_size=core.MAX_DENSE_EVENT + 1)
+    caps = caps or Capabilities(vjp=True, vmap=True, event_size=core.MAX_DENSE_EVENT + 1)
 
-    def ctx(lik, caps=big):
-        return FitContext(ModelFn(lambda p, x: x), lik, Layout.by_module(params), caps)
+    return params, FitContext(ModelFn(lambda p, x: x), lik, Layout.by_module(params), caps)
 
-    if method is DenseGGN:  # DiagGGN(fisher="mc") takes plain backward passes instead
-        with pytest.raises(core.StructureError, match=r"_Custom an output_hessian method"):
-            method(fisher="mc").init(params, ctx(_Custom()))
 
-    with pytest.raises(core.StructureError, match="observed"):
-        method(observed=True).init(params, ctx(Categorical()))
+@pytest.mark.parametrize("method", [DiagGGN, DenseGGN])
+def test_observed_on_a_large_event_fails_at_init(method):
+    """The observed Hessian is a dense [E, E] block per example: refused before any data."""
 
-    # The closed form, or a small event, is fine.
-    method().init(params, ctx(Categorical()))
-    method().init(params, ctx(_Custom(), Capabilities(vjp=True, vmap=True, event_size=4)))
+    params, ctx = _big_ctx(Categorical())
+
+    with pytest.raises(core.StructureError) as info:
+        method(observed=True).init(params, ctx)
+
+    message = str(info.value)
+
+    assert "observed=True" in message and f"MAX_DENSE_EVENT={core.MAX_DENSE_EVENT}" in message
+    assert 'DenseGGN(fisher="mc")' in message and 'DiagGGN(fisher="mc")' in message
+    assert "HasOutputHessian" not in message  # Categorical has one
+
+    # The closed form, the MC Fisher, or a small event, is fine.
+    method().init(params, ctx)
+    method(fisher="mc").init(*_big_ctx(_Custom()))
+    method().init(*_big_ctx(_Custom(), Capabilities(vjp=True, vmap=True, event_size=4)))
+
+
+def test_dense_event_errors_suggest_an_output_hessian_only_without_one():
+    big = core.MAX_DENSE_EVENT + 1
+
+    # LowRankGGN's MC Fisher is a dense output Hessian.
+    with pytest.raises(core.StructureError) as info:
+        lk.LowRankGGN(2, fisher="mc").init(*_big_ctx(_Custom()))
+
+    message = str(info.value)
+
+    assert f"MAX_DENSE_EVENT={core.MAX_DENSE_EVENT}" in message
+    assert 'DenseGGN(fisher="mc")' in message and 'DiagGGN(fisher="mc")' in message
+    assert "_Custom" in message and "HasOutputHessian" in message
+
+    # Core: the MC Fisher of a likelihood without a closed form, and the observed Hessian.
+    with pytest.raises(core.StructureError) as info:
+        core.output_hessian(_Custom(), torch.zeros(1, big), generator=_gen(0))
+
+    message = str(info.value)
+
+    assert f"MAX_DENSE_EVENT={core.MAX_DENSE_EVENT}" in message and str(big) in message
+    assert 'DenseGGN(fisher="mc")' in message and "HasOutputHessian" in message
+
+    with pytest.raises(core.StructureError) as info:
+        core.observed_output_hessian(
+            Categorical(), torch.zeros(1, big), torch.zeros(1, dtype=torch.long)
+        )
+
+    message = str(info.value)
+
+    assert f"MAX_DENSE_EVENT={core.MAX_DENSE_EVENT}" in message
+    assert 'DenseGGN(fisher="mc")' in message and "HasOutputHessian" not in message
+
+
+def _mc_reference(ctx, params, x, w, generator, mc_samples, mask=None):
+    """(1/W) sum_n w_n (1/S) sum_s g_ns g_ns^T over all params in layout order.
+
+    g_ns = J_n^T grad_f log p(y_ns | f_n), with J_n from `jacrev` and the y_ns drawn from
+    `generator` on the whole batch, one draw after another. `mask` zeroes positions.
+    """
+
+    names = [n for ns in ctx.layout.blocks.values() for n in ns]
+    n = x.shape[0]
+    f = ctx.model(params, x)
+
+    def fi(p, xi):
+        return ctx.model(p, xi.unsqueeze(0)).reshape(-1)
+
+    jac = vmap(jacrev(fi), in_dims=(None, 0))(params, x)
+    j = torch.cat([jac[name].reshape(n, f[0].numel(), -1) for name in names], dim=2)
+    total = torch.zeros(j.shape[-1], j.shape[-1], dtype=torch.float64)
+
+    for _ in range(mc_samples):
+        y = core.sample(ctx.likelihood, f, generator=generator)
+        fr = f.detach().requires_grad_()
+        lp = ctx.likelihood.log_prob(fr, y)
+
+        if mask is not None:
+            lp = torch.where(mask, lp, 0)
+
+        gf = torch.autograd.grad(lp.sum(), fr)[0].reshape(n, -1)
+        g = torch.einsum("ne,nep->np", gf, j)
+        total = total + torch.einsum("n,np,nq->pq", w, g, g) / mc_samples
+
+    return total / w.sum()
+
+
+@pytest.mark.parametrize("kind", ["cat", "gauss"])
+@pytest.mark.parametrize("vmapped", [True, False], ids=["vmap", "loop"])
+def test_dense_mc_matches_the_draws_by_hand(kind, vmapped):
+    """Exact for the same draws: zero weights and the joint matrix included."""
+
+    ctx, params, x = make(kind, torch.float64)
+    ctx = FitContext(ctx.model, ctx.likelihood, ctx.layout, Capabilities(vmap=vmapped))
+    w = torch.rand(x.shape[0], generator=torch.Generator().manual_seed(4), dtype=x.dtype) + 0.5
+    w[:5] = 0
+    want = _mc_reference(ctx, params, x, w, _gen(0), 3)
+    batch = [Batch(x, None, w)]
+
+    joint = DenseGGN(fisher="mc", mc_samples=3, joint=True)
+    op = joint.finalize(fold(joint, params, ctx, batch))
+
+    assert isinstance(op, core.Joint)
+
+    torch.testing.assert_close(op.op.mat, want, rtol=1e-10, atol=1e-12)
+
+    per = DenseGGN(fisher="mc", mc_samples=3)
+    blocks = per.finalize(fold(per, params, ctx, batch))
+
+    assert isinstance(blocks, core.BlockDiag)
+
+    for b, s in block_slices(ctx, None).items():
+        torch.testing.assert_close(blocks.blocks[b].mat, want[s, s], rtol=1e-10, atol=1e-12)
+
+    # Doubling every weight changes nothing (a per-example average), with the same draws.
+    twice = per.finalize(fold(per, params, ctx, [Batch(x, None, 2 * w)]))
+
+    for b in blocks.blocks:
+        torch.testing.assert_close(twice.blocks[b].mat, blocks.blocks[b].mat)
+
+
+def _per_position(n: int = 8, t: int = 3):
+    """A [N, T, C] model with labels, 255 at some positions."""
+
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(3, 4), nn.Tanh(), nn.Linear(4, 3)).double()
+    params = {k: v.detach() for k, v in model.named_parameters()}
+    g = torch.Generator().manual_seed(5)
+    x = torch.randn(n, t, 3, generator=g, dtype=torch.float64)
+    counts = torch.rand(n, t, generator=g) < 0.6
+    y = torch.where(counts, torch.randint(0, 3, (n, t), generator=g), 255)
+    lik = Categorical(ignore_index=255)
+    ctx = FitContext(
+        ModelFn.from_module(model), lik, Layout.by_module(params), Capabilities(vmap=True)
+    )
+
+    assert 0 < int(counts.sum()) < counts.numel()
+
+    return ctx, params, x, y, counts
+
+
+@pytest.mark.parametrize("vmapped", [True, False], ids=["vmap", "loop"])
+def test_dense_mc_masks_ignored_labels(vmapped):
+    ctx, params, x, y, counts = _per_position()
+    ctx = FitContext(ctx.model, ctx.likelihood, ctx.layout, Capabilities(vmap=vmapped))
+    w = torch.ones(x.shape[0], dtype=torch.float64)
+    want = _mc_reference(ctx, params, x, w, _gen(0), 2, mask=counts)
+    method = DenseGGN(fisher="mc", mc_samples=2, joint=True)
+    got = method.finalize(fold(method, params, ctx, [Batch(x, y)]))
+
+    torch.testing.assert_close(got.op.mat, want, rtol=1e-10, atol=1e-12)
+
+    # Unmasked, the ignored positions would count.
+    unmasked = _mc_reference(ctx, params, x, w, _gen(0), 2)
+
+    assert not torch.allclose(got.op.mat, unmasked)
+
+
+def _assert_mean_close(got, want):
+    """Within 5% of the largest entry: the MC error of a few thousand draws."""
+
+    torch.testing.assert_close(got, want, rtol=0.05, atol=0.05 * float(want.abs().max()))
+
+
+@pytest.mark.parametrize("case", ["plain", "weighted", "ignore_index"])
+def test_dense_mc_mean_matches_exact(case):
+    """The mean over 4000 draws per example against the closed-form `DenseGGN()`.
+
+    The batch repeats each example 500 times, with 8 draws each: the per-example average
+    is the same, and the draws are independent.
+    """
+
+    r = 500
+
+    if case == "ignore_index":
+        ctx, params, x, y, _ = _per_position()
+        x, y = x[:4], y[:4]
+        mc, exact = [Batch(x.repeat(r, 1, 1), y.repeat(r, 1))], [Batch(x, y)]
+    else:
+        ctx, params, x = make("cat", torch.float64)
+        x = x[:8]
+        mc, exact = [Batch(x.repeat(r, 1))], [Batch(x)]
+
+    if case == "weighted":
+        # Weight 2 equals the example twice, in expectation.
+        w = torch.tensor([2.0, 1, 3, 1, 1, 2, 1, 1], dtype=torch.float64)
+        mc = [Batch(x.repeat(r, 1), None, w.repeat(r))]
+        exact = [Batch(x.repeat_interleave(w.long(), 0))]
+
+    method = DenseGGN(fisher="mc", mc_samples=8, joint=True)
+    got = method.finalize(fold(method, params, ctx, mc))
+    ref = DenseGGN(joint=True)
+    want = ref.finalize(fold(ref, params, ctx, exact))
+
+    _assert_mean_close(got.op.mat, want.op.mat)
+
+
+@pytest.mark.parametrize("vmapped", [True, False], ids=["vmap", "loop"])
+def test_dense_mc_on_a_large_event_fits(vmapped, monkeypatch):
+    """Above MAX_DENSE_EVENT: no dense output Hessian, a finite symmetric PSD result."""
+
+    torch.manual_seed(0)
+    model = _Repeat(1366).double()
+    params = {k: v.detach() for k, v in model.named_parameters()}
+    x = torch.randn(6, 2, dtype=torch.float64)
+    event = 3 * 1366
+    caps = Capabilities(vjp=True, vmap=vmapped, event_size=event)
+    ctx = FitContext(ModelFn.from_module(model), Categorical(), Layout.by_module(params), caps)
+
+    assert event == core.MAX_DENSE_EVENT + 2
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("formed an output Hessian")
+
+    monkeypatch.setattr(curvature, "output_hessian", refuse)
+
+    method = DenseGGN(fisher="mc", mc_samples=2)
+    op = method.finalize(fold(method, params, ctx, batches(x, k=2)))
+    mat = op.blocks["fc"].mat
+
+    assert mat.shape == (9, 9)
+    assert torch.isfinite(mat).all()
+    torch.testing.assert_close(mat, mat.T)
+
+    assert float(torch.linalg.eigvalsh(mat)[0]) > -1e-10
+    assert float(mat.abs().max()) > 0
+
+
+def test_dense_mc_on_a_large_event_through_the_front_door():
+    torch.manual_seed(0)
+    model = _Repeat(1500)
+    x = torch.randn(8, 2)
+    y = torch.randint(0, 4500, (8,))
+    post = lk.laplace(
+        model,
+        [(x[:4], y[:4]), (x[4:], y[4:])],
+        likelihood=Categorical(),
+        hessian_approx=DenseGGN(fisher="mc"),
+        hyper_tuner=None,
+    )
+
+    assert torch.isfinite(post.curvature.blocks["fc"].mat).all()
+
+
+def test_dense_mc_needs_only_sampling():
+    req = DenseGGN(fisher="mc").requires
+
+    assert req == Requirements(needs_sample=True)
+    assert DenseGGN(fisher="mc", mc_samples=2, joint=True)._impl() == curvature._DenseSampled(
+        mc_samples=2, joint=True
+    )
 
 
 @pytest.mark.parametrize("method", [DiagGGN, DenseGGN])

@@ -39,7 +39,7 @@ from laplacekit.core import (
     static,
     tied_names,
 )
-from laplacekit.likelihoods import Bernoulli, Categorical, Gaussian
+from laplacekit.likelihoods import Bernoulli, Categorical, Gaussian, _can_mask
 
 __all__ = ["KFAC", "KronStat"]
 
@@ -56,8 +56,8 @@ _MODULE = "module."
 class _Wrapped(nn.Module):
     """Calls the model function with the module's own, live parameters.
 
-    For a Categorical likelihood the class axis (last) moves to dim 1, where
-    `CrossEntropyLoss` and Curvlinops expect it for outputs like `[N, T, C]`. For a
+    For a Categorical likelihood the class axis (`class_dim`) moves to dim 1, where
+    `CrossEntropyLoss` and Curvlinops expect it, so `[N, T, C]` becomes `[N, C, T]`. For a
     Gaussian the outputs are whitened, f / sigma, so the unit-noise `MSELoss` sees the
     noise of each output (a fixed sigma is applied at fit time).
     """
@@ -68,7 +68,9 @@ class _Wrapped(nn.Module):
         self.module = module
         self._model = ctx.model
         self._names = names
-        self._classes_to_dim1 = isinstance(ctx.likelihood, Categorical)
+        self._class_dim = (
+            ctx.likelihood.class_dim if isinstance(ctx.likelihood, Categorical) else None
+        )
         self._whitened = _whitened(ctx.likelihood)
 
     def forward(self, x: Any) -> Any:
@@ -78,7 +80,10 @@ class _Wrapped(nn.Module):
         if self._whitened is not None:
             return f / _sigma_like(self._whitened, f)
 
-        return f.movedim(-1, 1) if self._classes_to_dim1 else f
+        if self._class_dim is not None:
+            return f.movedim(self._class_dim % f.ndim, 1)
+
+        return f
 
 
 def _whitened(lik: Likelihood) -> Gaussian | None:
@@ -173,17 +178,18 @@ class KronStat:
 def _unsupported(lik: Likelihood) -> str | None:
     """Why KFAC can't fit `lik`, or None when it can."""
 
-    if isinstance(lik, Categorical):
-        if lik.mask_fn is not None:
-            # Masking the output only zeroes the gradient factor's rows; its normalisation and the
-            # whole input factor still count every position, and Curvlinops 3.0.1 can't drop any.
-            return (
-                "KFAC can't fit a Categorical with mask_fn: Curvlinops 3.0.1 sums the input "
-                "factor over every position, padding included, and has no option to leave "
-                "positions out; use DenseGGN or DiagGGN, or a Categorical without mask_fn"
-            )
+    if _can_mask(lik):
+        # Masking the output only zeroes the gradient factor's rows; its normalisation and the
+        # whole input factor still count every position, and Curvlinops 3.0.1 can't drop any.
+        return (
+            f"KFAC doesn't support masks, so it can't fit {type(lik).__name__}, a likelihood "
+            "that can mask (mask_fn, ignore_index, or its own mask or target_mask): "
+            "Curvlinops 3.0.1 can't leave positions out of the input factor; "
+            'use DenseGGN(fisher="mc") or DiagGGN(fisher="mc")'
+        )
 
-        return None if lik.class_dim == -1 else "KFAC needs Categorical with class_dim=-1"
+    if isinstance(lik, Categorical):
+        return None
 
     # BCE is elementwise, so the factors don't depend on how many axes form the event.
     if isinstance(lik, Gaussian | Bernoulli):
@@ -312,8 +318,8 @@ class KFAC:
     is per sequence.
 
     Per-example weights are not supported. Masked likelihoods
-    (`Categorical(mask_fn=...)`) are refused: Curvlinops builds the input factor from
-    every position's layer input and can't leave padding out. Tied tensors are refused,
+    (`Categorical(mask_fn=...)` or `Categorical(ignore_index=...)`) are refused: use
+    `DenseGGN(fisher="mc")` or `DiagGGN(fisher="mc")` for them. Tied tensors are refused,
     since the hooks see only the layer's own use.
 
     Args:
@@ -355,7 +361,8 @@ class KFAC:
 
         Args:
             likelihood: The likelihood, or None to skip its check. KFAC takes `Gaussian`,
-                `Bernoulli`, and `Categorical` with `class_dim=-1` and no `mask_fn`.
+                `Bernoulli`, and `Categorical` with no `mask_fn` and no `ignore_index`
+                (any `class_dim`).
             caps: The probe's capabilities, read for the tied tensors `caps.tied`. None
                 skips the tie check.
             names: Parameter names. A name of a tied tensor is refused: the hooks see only
@@ -529,15 +536,17 @@ class KFAC:
             elif whitened is not None:
                 y = y / _sigma_like(whitened, y)
         else:
-            # The exact and MC Fisher never read the targets.
+            # The exact and MC Fisher never read the targets, but Curvlinops needs their
+            # shape: class indices are f's shape without the class axis.
             with torch.no_grad():
                 f = cast(Tensor, ctx.model(params, x))
 
-            y = (
-                torch.zeros(f.shape[:-1], dtype=torch.long, device=f.device)
-                if isinstance(lik, Categorical)
-                else torch.zeros_like(f)
-            )
+            if isinstance(lik, Categorical):
+                shape = list(f.shape)
+                del shape[lik.class_dim % f.ndim]
+                y = torch.zeros(shape, dtype=torch.long, device=f.device)
+            else:
+                y = torch.zeros_like(f)
 
         saved = {n: live[n].requires_grad for n in names}
         hooks = _HookIds(wrapped)

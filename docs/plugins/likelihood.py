@@ -11,7 +11,7 @@
 # [Protocols in one page](protocols.py) shows how.
 # :::
 #
-# A likelihood needs one method, `log_prob(f, y)`, which returns $\log p(y \mid f)$ per example, shaped `[N]`.
+# A likelihood needs one method, `log_prob(f, y)`, which returns $\log p(y \mid f)$ per example, shaped `[N]` (or `[N, *positions]`, which the core sums over positions).
 # Each optional hook unlocks more methods:
 #
 # ```python
@@ -33,6 +33,15 @@
 #
 # class HasMask(Protocol):  # output positions that don't count, such as padding
 #     def mask(self, f: Outputs, inputs: Inputs, /) -> Tensor | None: ...
+#
+#
+# class HasTargetMask(Protocol):  # positions the targets leave out, such as void pixels
+#     def target_mask(self, y: Targets | None, /) -> Tensor | None: ...
+#     def valid_targets(self, y: Targets, /) -> Targets: ...
+#
+#
+# class HasEventAxes(Protocol):  # the axes of one position's event, e.g. classes not last
+#     def event_axes(self, f: Outputs, /) -> tuple[int, ...]: ...
 #
 #
 # class HasTargetCheck(Protocol):  # refuse bad targets before the fit uses them
@@ -446,7 +455,7 @@ print(f"observed: relative error {rel_err(observed):.1e}")
 # | + `distribution` (`HasDistribution`) | also `DenseGGN(fisher="mc")` and `DiagGGN(fisher="mc")`, with the Monte Carlo output Hessian (the default picks them) | `Linearized` with a link that knows it |
 # | + `default_link` (`HasDefaultLink`) | the same | `lk.predict(post, x)` with no `link=` |
 # | + `output_hessian` (`HasOutputHessian`) | the same, and `fisher="exact"` (the default) with the exact output Hessian | the same |
-# | is a built-in `Categorical` (`class_dim=-1`, no `mask_fn`), `Gaussian` or `Bernoulli` | also `KFAC`, which refuses every other likelihood | the same |
+# | is a built-in `Categorical` (no `mask_fn` or `ignore_index`), `Gaussian` or `Bernoulli` | also `KFAC`, which refuses every other likelihood | the same |
 #
 # Start with `from_log_prob` when the log-likelihood is all there is, e.g., for a contrastive or energy-based objective.
 # Add `distribution` as soon as the targets have a known distribution.
@@ -456,8 +465,23 @@ print(f"observed: relative error {rel_err(observed):.1e}")
 # The first replaces sampling from the distribution, and the second drops output positions such as padding tokens.
 # A bare log-likelihood gets the mask from `from_log_prob(fn, mask_fn=...)`, where `mask_fn(f, inputs)` returns False at the positions that don't count.
 #
+# Sometimes the targets say which positions count, as with the void pixels of a segmentation map:
+#
+# ```python
+# lik = lk.Categorical(class_dim=1, ignore_index=255)  # logits [N, C, H, W], labels [N, H, W]
+# ```
+#
+# A likelihood of our own does this with `HasTargetMask`.
+# `target_mask(y)` returns False at the ignored positions, and `valid_targets(y)` puts a label from the support there.
+# The core evaluates `log_prob` at the valid targets and then masks, so the stand-in label never counts.
+# The masks apply in `lk.core.log_prob(lik, f, y)`, which the fit and the metrics use; `lik.log_prob` alone doesn't mask.
+# A masking likelihood's `log_prob` returns one value per position, `[N, *positions]`, and the core sums them per example.
+# A mask has that shape and covers each position's whole event.
+# By default the event is the trailing axes of $f$; `event_axes` (`HasEventAxes`) names others, such as the class axis 1 above.
+#
 # Two more hooks catch mistakes early.
 # `check_targets` (`HasTargetCheck`) runs on each batch's targets before the fit uses them and raises on bad values, such as a label outside $\{0, 1\}$ for ours.
+# It sees the raw targets, before any mask, so a likelihood with an ignore value must accept that value.
 # `check_outputs` (`HasOutputCheck`) runs once on the probe's forward pass, before any data is fitted, and raises `StructureError` on outputs the likelihood can't take, such as scores that aren't shaped `[N, 2]`.
 # The predictives that average output draws, `WeightSamples` and the `MC` link, need `average` (`HasSampleAverage`).
 # The [Predictives](predictive.py) guide adds it to a likelihood of its own.
@@ -470,7 +494,7 @@ print(f"observed: relative error {rel_err(observed):.1e}")
 # %% [markdown]
 # ## The test
 #
-# `lk.testing.check_likelihood` checks the laws the core relies on, such as a `log_prob` shaped `[N]` and a symmetric PSD output Hessian.
+# `lk.testing.check_likelihood` checks the laws the core relies on, such as a `log_prob` shaped `[N]` or `[N, *positions]` and a symmetric PSD output Hessian.
 # A wrong Hessian can keep those laws, so we also test the hooks against independent references.
 # We compare the closed-form output Hessian with `torch.func.hessian` of $-\log p(y \mid f)$, which for Bradley–Terry doesn't depend on $y$.
 # We also check `sqrt_mv` against $A A^\top = H$.

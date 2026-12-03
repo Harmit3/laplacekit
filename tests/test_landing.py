@@ -53,6 +53,13 @@ def test_home_has_the_three_tabs():
         assert lines[0] == "import laplacekit as lk"
 
 
+def test_home_tab_title_is_the_name_alone():
+    # The site appends " – laplacekit" to a page's title, so the home page sets its own.
+    front = INDEX.read_text().split("---\n")[1]
+
+    assert re.search(r"^pagetitle: laplacekit$", front, re.M)
+
+
 def test_classifier_tab():
     torch.manual_seed(0)
     y = torch.arange(60) % 3

@@ -27,7 +27,6 @@ from laplacekit.core import (
     Done,
     FitContext,
     FunctionPosterior,
-    HasMask,
     Inputs,
     Likelihood,
     ModelFn,
@@ -46,6 +45,7 @@ from laplacekit.core import (
     curvature_scale,
     fit_curvature,
     output_hessian,
+    output_mask,
     pytree,
     replace,
     spawn_generator,
@@ -349,8 +349,9 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
         where $K_{ab}$ is the kernel between $a$ and $b$, $m$ stands for the subset, and $W$
         is block diagonal with the roots $A$ of the output Hessians. This form needs no
         inverse of the output Hessian, so a singular one (softmax) is fine. The algebra runs
-        in `stat_dtype` of the outputs. With a `HasMask` likelihood the masked entries of
-        the subset drop out, as in `log_marglik`, also after a likelihood swap.
+        in `stat_dtype` of the outputs. When the likelihood masks (`HasMask`, or
+        `HasTargetMask` such as `Categorical(ignore_index=...)`), the masked entries of the
+        subset drop out, as in `log_marglik`, also after a likelihood swap.
 
         Args:
             inputs: A batch of inputs.
@@ -362,8 +363,8 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
             CapabilityError: The model lacks vjp or vmap.
             NotImplementedError: The model does not return a single tensor.
             StructureError: The likelihood's `curvature_scale` has more than one element,
-                its mask is not bool or not shaped like the leading axes of the outputs, or
-                `prior.cov_mv` refuses the parameters.
+                its mask is not bool or not shaped like the outputs without their event
+                axes, or `prior.cov_mv` refuses the parameters.
         """
 
         self.caps.check(self.requires, "SubsetGP.at")
@@ -422,8 +423,9 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
           is laplace-torch's `scatter(eps)`.
 
         With `structure="independent"` $K$ is block diagonal over the outputs, so both are
-        sums over the outputs. With a `HasMask` likelihood the masked output entries drop
-        out of every term: the evidence is that of the observed entries only.
+        sums over the outputs. When the likelihood masks (`HasMask`, or `HasTargetMask` such
+        as `Categorical(ignore_index=...)`), the masked output entries drop out of every
+        term, so the evidence is that of the observed entries only.
         Differentiable in the prior's and the likelihood's tensors.
 
         Returns:
@@ -477,7 +479,7 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
 
         # Masked entries leave every term: K and r keep the observed entries only, and the
         # roots lose their masked rows (W Wᵀ is then H with those rows and columns zero).
-        observed = _observed_entries(self.likelihood, f, inputs)
+        observed = _observed_entries(self.likelihood, f, inputs, self.targets)
         k_obs, r_obs = k, r
 
         if observed is not None:
@@ -540,13 +542,14 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
         Masking is idempotent, so roots already masked at fit time are unchanged.
         """
 
-        # A likelihood that never masks (a built-in without `mask_fn`): skip the forward pass.
+        # A likelihood that never masks (a built-in without `mask_fn` or `ignore_index`): skip
+        # the forward pass.
         if not _can_mask(self.likelihood):
             return root
 
         inputs = as_pytree(self.inputs)
         f = cast(Tensor, self.model(self.mean, inputs))
-        observed = _observed_entries(self.likelihood, f, inputs)
+        observed = _observed_entries(self.likelihood, f, inputs, self.targets)
 
         if observed is None:
             return root
@@ -572,26 +575,17 @@ def _chol_wkw(k: Tensor, root: Tensor) -> Tensor:
     return torch.linalg.cholesky(sym)
 
 
-def _observed_entries(lik: Likelihood, f: Tensor, inputs: Inputs) -> Tensor | None:
-    """The output entries a `HasMask` likelihood counts, flat over [m E] (bool).
+def _observed_entries(
+    lik: Likelihood, f: Tensor, inputs: Inputs, targets: Targets | None
+) -> Tensor | None:
+    """The output entries a masked likelihood counts, flat over [m E] (bool).
 
-    None when every entry counts. The mask covers the leading axes of f, as in the fit.
+    None when every entry counts. The mask has the layout of the fit (`core.output_mask`).
     """
 
-    mask = lik.mask(f, inputs) if isinstance(lik, HasMask) else None
+    mask = output_mask(lik, f, inputs, targets=targets)
 
-    if mask is None:
-        return None
-
-    if mask.dtype != torch.bool or mask.ndim > f.ndim or mask.shape != f.shape[: mask.ndim]:
-        raise StructureError(
-            f"{type(lik).__name__}.mask must be a bool tensor shaped like the leading axes of "
-            f"f {tuple(f.shape)}, got {mask.dtype} of shape {tuple(mask.shape)}"
-        )
-
-    mask = mask.reshape(*mask.shape, *([1] * (f.ndim - mask.ndim)))
-
-    return mask.expand_as(f).reshape(-1)
+    return None if mask is None else mask.reshape(-1)
 
 
 def _gaussian_evidence(
@@ -758,7 +752,9 @@ class _Subset:
         inputs = rows_of(batch.inputs, keep)
         targets = None if batch.targets is None else rows_of(batch.targets, keep)
         fk = f[keep.to(f.device)]
-        hess = output_hessian(ctx.likelihood, fk, generator=generator, inputs=inputs)
+        hess = output_hessian(
+            ctx.likelihood, fk, generator=generator, inputs=inputs, targets=targets
+        )
         dense = self.structure == "joint"
         root = (_dense_root if dense else _diagonal_root)(hess, fk).to(stat_dtype(f.dtype))
 
@@ -973,7 +969,7 @@ def laplace(
         StructureError: The prior's location doesn't match the fitted parameters, the
             method's budgets fail, the subset refuses the model, or the probe or a pass
             finds badly shaped outputs or targets, or a mask that is not bool or not shaped
-            like the leading axes of the outputs.
+            like the outputs without their event axes.
         ValueError: The data yields no batches or no examples, some batches have targets
             and others don't, or the likelihood finds a bad target value.
         TypeError: `data` is a one-shot iterator, or an item is neither a `Batch` nor an

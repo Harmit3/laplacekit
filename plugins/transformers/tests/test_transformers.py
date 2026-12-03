@@ -509,9 +509,13 @@ def test_large_vocab_fits_without_output_hessian_and_predicts(monkeypatch):
     approx = row(post, "hessian_approx")
 
     assert post.caps.event_size == 8 * vocab
-    # One DiagGGN(fisher="mc") over all 8 blocks; no exact DiagGGN, DenseGGN or KFAC.
-    assert approx == "PerBlockCurvature({'*': DiagGGN(fisher='mc')})"
-    assert "DenseGGN" not in approx and "KFAC" not in approx
+    # One sampled method over all 8 blocks; no exact DiagGGN, DenseGGN or KFAC. The small
+    # blocks get DenseGGN(fisher="mc"); an older core (the oldest-core job) picks
+    # DiagGGN(fisher="mc").
+    assert approx in (
+        "PerBlockCurvature({'*': DenseGGN(fisher='mc')})",
+        "PerBlockCurvature({'*': DiagGGN(fisher='mc')})",
+    )
 
     # The preset needs no output Hessian either.
     laplace_lora(model, data)
