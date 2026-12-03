@@ -111,7 +111,7 @@ print(caps)
 
 # %% [markdown]
 # A subset picks the parameters that get a posterior.
-# `lk.subsets.last_layer` takes the parameters of the last module in `module_order`, here the $4 \times 20$ weight matrix $W$.
+# `lk.subsets.last_layer` takes the parameters of the last layer the log-likelihood depends on, here the $4 \times 20$ weight matrix $W$.
 # It returns a plain dict, so any dict of the model's parameters works too, e.g., `{"6.weight": model[6].weight}`.
 
 # %%

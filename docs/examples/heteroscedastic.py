@@ -221,7 +221,7 @@ print(f"feature change from x = 3 to 4: {float((phi[2] - phi[1]).norm()):.2f}")
 # The likelihood is `lk.heteroscedastic.MeanVarianceGaussian`, whose output Hessian is $1 / \sigma^2$ on the mean and zero on the variance.
 # The model gives $(\mu, \sigma^2)$ from two heads on a shared body, with a softplus to keep $\sigma^2$ positive.
 # We train it with `nn.GaussianNLLLoss`, and again fit all weights.
-# With `subsets.last_layer`, the fit would take the head that runs last, here the variance head, which gets no curvature at all.
+# With `subsets.last_layer`, the fit would take the mean head alone: the likelihood detaches the variance, so the variance head, which runs last, is skipped.
 
 
 # %%

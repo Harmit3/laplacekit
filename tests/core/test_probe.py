@@ -1233,3 +1233,30 @@ def test_connected_falls_back_to_the_outputs_when_sampling_refuses() -> None:
 
     assert caps.connected == _names(m, "body.", "mean.", "noise.")
     assert caps.informed == _names(m, "body.", "mean.", "noise.")
+
+
+def test_probe_reuses_given_connectivity() -> None:
+    m = _Counted()
+    fn = ModelFn.from_module(m)
+    batch = _batch()
+    first = probe(fn, Gauss(), batch, params={})
+    calls = m.calls
+    again = probe(fn, Gauss(), batch, params={}, connectivity=first)
+
+    # One forward (the order pass) instead of two: the connectivity pass is skipped.
+    assert calls == 2
+    assert m.calls - calls == 1
+    assert again.connected == first.connected == _names(m, "net.")
+    assert again.informed == first.informed
+
+
+def test_probe_reuses_connectivity_failures() -> None:
+    m = _Counted()
+    fn = ModelFn.from_module(m)
+    given = Capabilities(failures={"connected": "boom", "informed": "boom", "vjp": "other"})
+    caps = probe(fn, Gauss(), _batch(), connectivity=given)
+
+    assert caps.connected is None
+    assert caps.informed is None
+    assert caps.failures["connected"] == caps.failures["informed"] == "boom"
+    assert caps.vjp

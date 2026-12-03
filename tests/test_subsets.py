@@ -3,10 +3,21 @@ from pathlib import Path
 
 import pytest
 import torch
-from torch import nn
+import torch.nn.functional as F
+from torch import Tensor, nn
+from torch.distributions import Distribution, Normal
 
-from laplacekit import subsets, testing
-from laplacekit.core import Capabilities, CapabilityError, ModelFn, Selection, StructureError
+from laplacekit import Gaussian, subsets, testing
+from laplacekit.core import (
+    Batch,
+    Capabilities,
+    CapabilityError,
+    ModelFn,
+    Selection,
+    StructureError,
+    probe,
+    replace,
+)
 
 
 def _mlp() -> nn.Sequential:
@@ -117,6 +128,149 @@ def test_last_layer_does_not_match_name_prefix():
     assert set(out) == {"1.weight", "1.bias"}
 
 
+class _AuxHead(nn.Module):
+    """`aux` runs last on `body`'s output, but the forward returns `head`'s alone."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.body = nn.Linear(3, 4)
+        self.head = nn.Linear(4, 2)
+        self.aux = nn.Linear(4, 1)
+
+    def forward(self, x: Tensor) -> Tensor:
+        h = self.body(x)
+        out = self.head(h)
+        self.last_aux = self.aux(h)
+
+        return out
+
+
+def _probe(module: nn.Module, lik=None, batch: Batch | None = None) -> Capabilities:
+    batch = Batch(torch.randn(4, 3), torch.randn(4, 2)) if batch is None else batch
+
+    return probe(ModelFn.from_module(module), Gaussian() if lik is None else lik, batch)
+
+
+def test_last_layer_skips_a_head_the_outputs_dont_use():
+    m = _AuxHead()
+    caps = _probe(m)
+    out = subsets.last_layer(ModelFn.from_module(m), caps)
+
+    assert caps.module_order[-1] == "aux"
+    assert set(out) == {"head.weight", "head.bias"}
+    assert out["head.weight"] is m.head.weight
+
+
+def test_connected_none_keeps_old_last_layer():
+    m = _AuxHead()
+    caps = replace(_probe(m), connected=None, informed=None)
+    out = subsets.last_layer(ModelFn.from_module(m), caps)
+
+    assert set(out) == {"aux.weight", "aux.bias"}
+
+
+def test_last_layer_uses_connected_when_informed_is_missing():
+    net = _mlp()
+    caps = Capabilities(module_order=("0", "2"), connected=frozenset({"0.weight", "0.bias"}))
+    out = subsets.last_layer(ModelFn.from_module(net), caps)
+
+    assert set(out) == {"0.weight", "0.bias"}
+
+
+def test_last_layer_prefers_informed_over_connected():
+    net = _mlp()
+    every = frozenset({"0.weight", "0.bias", "2.weight", "2.bias"})
+    caps = Capabilities(
+        module_order=("0", "2"), connected=every, informed=frozenset({"0.weight", "0.bias"})
+    )
+    out = subsets.last_layer(ModelFn.from_module(net), caps)
+
+    assert set(out) == {"0.weight", "0.bias"}
+
+
+def test_last_layer_without_a_connected_module_raises():
+    caps = Capabilities(module_order=("0", "2"), connected=frozenset())
+
+    with pytest.raises(CapabilityError, match="log-likelihood depends on"):
+        subsets.last_layer(ModelFn.from_module(_mlp()), caps)
+
+
+def test_last_layer_keeps_a_layer_after_a_dead_relu():
+    """The last weight's gradient is zero (its input is 0), but its bias's is not."""
+
+    m = nn.Sequential(nn.Linear(3, 4), nn.ReLU(), nn.Linear(4, 2))
+
+    with torch.no_grad():
+        m[0].weight.zero_()
+        m[0].bias.fill_(-1.0)
+
+    out = subsets.last_layer(ModelFn.from_module(m), _probe(m))
+
+    assert set(out) == {"2.weight", "2.bias"}
+
+
+class _CatMeanVar(nn.Module):
+    """Mean and variance heads concatenated into one `[m, v]` output; `var` runs last."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.body = nn.Linear(3, 4)
+        self.mean = nn.Linear(4, 1)
+        self.var = nn.Linear(4, 1)
+
+    def forward(self, x: Tensor) -> Tensor:
+        h = torch.tanh(self.body(x))
+
+        return torch.cat([self.mean(h), self.var(h)], dim=-1)
+
+
+class _SliceMean:
+    """A Gaussian on the first half of `[m, v]`, with the variance half detached."""
+
+    def log_prob(self, f: Tensor, y: Tensor, /) -> Tensor:
+        return self.distribution(f).log_prob(y).sum(-1)
+
+    def distribution(self, f: Tensor, /) -> Distribution:
+        return Normal(f[..., :1], F.softplus(f[..., 1:].detach()) + 0.1)
+
+
+def test_last_layer_skips_a_head_the_likelihood_detaches():
+    m = _CatMeanVar()
+    caps = _probe(m, _SliceMean(), Batch(torch.randn(4, 3), torch.randn(4, 1)))
+    out = subsets.last_layer(ModelFn.from_module(m), caps)
+
+    assert caps.module_order[-1] == "var"
+    assert set(out) == {"mean.weight", "mean.bias"}
+
+
+class _RootMemory(nn.Module):
+    """Root parameters: `pos` feeds the output, `memory` doesn't. `aux` runs last, unused."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pos = nn.Parameter(torch.zeros(3))
+        self.memory = nn.Parameter(torch.zeros(3))
+        self.aux = nn.Linear(3, 1)
+
+    def forward(self, x: Tensor) -> Tensor:
+        h = x + self.pos
+
+        with torch.no_grad():
+            self.last_aux = self.aux(h + self.memory)
+
+        return h[:, :2]
+
+
+def test_last_layer_skips_disconnected_root_parameters():
+    m = _RootMemory()
+    caps = _probe(m)
+    out = subsets.last_layer(ModelFn.from_module(m), caps)
+
+    assert caps.module_order == ("<root>", "aux")
+    assert set(out) == {"pos"}
+    assert out["pos"] is m.pos
+
+
 REF = json.loads((Path(__file__).parent / "parity" / "reference.json").read_text())
 DT = torch.float64
 
@@ -191,3 +345,14 @@ def test_strategies_are_not_in_subsets():
 
     for name in ("random", "largest_magnitude", "largest_variance"):
         assert not hasattr(subsets, name), name
+
+
+def test_last_layer_falls_back_to_connected_when_nothing_is_informed():
+    """A one-class `Categorical` has a constant log-likelihood: every gradient is zero."""
+
+    net = _mlp()
+    every = frozenset({"0.weight", "0.bias", "2.weight", "2.bias"})
+    caps = Capabilities(module_order=("0", "2"), connected=every, informed=frozenset())
+    out = subsets.last_layer(ModelFn.from_module(net), caps)
+
+    assert set(out) == {"2.weight", "2.bias"}

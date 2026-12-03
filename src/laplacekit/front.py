@@ -287,7 +287,8 @@ def laplace(
     chosen = {k: v.detach() for k, v in chosen.items()}
 
     _check_deterministic("laplace", lambda x: fn(chosen, x), first.inputs)
-    caps: Capabilities = core.probe(fn, likelihood, first, params=chosen)
+    # The connectivity pass doesn't depend on the probed params: the order pass's is reused.
+    caps: Capabilities = core.probe(fn, likelihood, first, params=chosen, connectivity=order)
 
     chosen_approx: HessianApprox[Any] = (
         curvature.default(chosen, caps, likelihood=likelihood, weighted=first.weights is not None)

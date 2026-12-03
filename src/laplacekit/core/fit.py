@@ -70,6 +70,7 @@ from laplacekit.core.likelihoods import (
 from laplacekit.core.model import ModelFn
 from laplacekit.core.ops import Operator
 from laplacekit.core.posteriors import LaplacePosterior, Prior, param_versions
+from laplacekit.core.subsets import _SELECTED_SUFFIX
 from laplacekit.core.types import (
     Batch,
     Capabilities,
@@ -764,6 +765,8 @@ def fit_curvature(
     Raises:
         CapabilityError: The likelihood lacks something the method needs, or `capabilities` was
             probed for parameters that don't cover `params`.
+        StructureError: `capabilities.connected` lacks a module parameter in `params` (or the
+            source of a `Selection`'s entries): the log-likelihood doesn't depend on it.
     """
 
     _check_likelihood(hessian_approx, likelihood)
@@ -778,6 +781,9 @@ def fit_curvature(
                 f"with the fitted ones. Not probed: {', '.join(unprobed)}"
             )
 
+    if caps is not None:
+        _check_connected(model, params, caps)
+
     seed = _Seed.draw(generator)
 
     if isinstance(hessian_approx, Staged):
@@ -786,6 +792,36 @@ def fit_curvature(
         return StagedCurvatureFit(model, likelihood, params, staged, caps, _seed=seed)
 
     return CurvatureFit(model, likelihood, params, hessian_approx, caps, _seed=seed)
+
+
+_LISTED = 5
+"""How many disconnected parameter names the error lists."""
+
+
+def _check_connected(model: ModelFn, params: Params, caps: Capabilities) -> None:
+    """Raise `StructureError` for fitted module parameters the log-likelihood can't depend on.
+
+    Only names the module has are checked, a `Selection`'s entries by their source tensor.
+    Without a module or `caps.connected`, nothing is checked.
+    """
+
+    if model.module is None or caps.connected is None:
+        return
+
+    own = {n for n, _ in model.module.named_parameters(remove_duplicate=False)}
+    sources = (n.removesuffix(_SELECTED_SUFFIX) for n in params)
+    missing = list(dict.fromkeys(n for n in sources if n in own and n not in caps.connected))
+
+    if not missing:
+        return
+
+    listed = ", ".join(missing[:_LISTED])
+    more = f" and {len(missing) - _LISTED} more" if len(missing) > _LISTED else ""
+
+    raise StructureError(
+        f"the outputs don't depend on {listed}{more} (computed under no_grad, or a head the "
+        "outputs don't use); choose a subset of parameters the outputs depend on"
+    )
 
 
 @overload

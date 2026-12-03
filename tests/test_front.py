@@ -795,10 +795,10 @@ def test_laplace_probes_subset(monkeypatch):
     calls = []
     real = lk.core.probe
 
-    def spy(model, lik, batch, /, params=None):
+    def spy(model, lik, batch, /, params=None, **kwargs):
         calls.append(None if params is None else dict(params))
 
-        return real(model, lik, batch, params=params)
+        return real(model, lik, batch, params=params, **kwargs)
 
     monkeypatch.setattr(lk.core, "probe", spy)
     post = lk.laplace(model, loader(x, y), likelihood=lk.Categorical())
@@ -1738,3 +1738,298 @@ def test_eigen_indefinite_raises():
 
     with pytest.raises(lk.StructureError, match="not positive definite"):
         lk.laplace(model, loader(x, y, k=2), **kwargs)
+
+
+class _AuxHead(nn.Module):
+    """`aux` runs last on `body`'s output, but the forward returns `head`'s alone."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.body = nn.Linear(3, 4)
+        self.head = nn.Linear(4, 2)
+        self.aux = nn.Linear(4, 1)
+
+    def forward(self, x):
+        h = self.body(x)
+        out = self.head(h)
+        self.last_aux = self.aux(h)
+
+        return out
+
+
+def _regression_batch():
+    g = torch.Generator().manual_seed(0)
+
+    return lk.Batch(torch.randn(8, 3, generator=g), torch.randn(8, 2, generator=g))
+
+
+@pytest.mark.parametrize(
+    "subset",
+    [
+        lk.subsets.named("aux.*"),
+        lk.subsets.named("head.*", "aux.weight"),
+        lk.subsets.from_mask({"aux.weight": torch.ones(1, 4, dtype=torch.bool)}),
+    ],
+    ids=["named", "mixed", "selection"],
+)
+def test_subset_with_disconnected_parameters_raises(subset):
+    torch.manual_seed(0)
+
+    with pytest.raises(lk.StructureError, match=r"don't depend on .*aux\.weight") as e:
+        lk.laplace(_AuxHead(), [_regression_batch()], lk.Gaussian(), subset=subset)
+
+    assert "choose a subset of parameters" in str(e.value)
+    assert "head.weight" not in str(e.value)
+
+
+def test_disconnected_subset_error_lists_at_most_five_names():
+    torch.manual_seed(0)
+
+    class Net(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.head = nn.Linear(3, 2)
+            self.unused = nn.ModuleList(nn.Linear(1, 1) for _ in range(4))
+
+        def forward(self, x):
+            return self.head(x)
+
+    model = Net()
+
+    with pytest.raises(lk.StructureError) as e:
+        lk.laplace(model, [_regression_batch()], lk.Gaussian(), subset=lk.subsets.all)
+
+    assert str(e.value).count("unused.") == 5
+    assert "and 3 more" in str(e.value)
+
+
+def test_fit_curvature_by_hand_refuses_disconnected_params():
+    torch.manual_seed(0)
+    model = _AuxHead()
+    fn = lk.core.ModelFn.from_module(model)
+    params = {k: v.detach() for k, v in model.named_parameters() if k.startswith("aux.")}
+    batch = _regression_batch()
+    caps = lk.core.probe(fn, lk.Gaussian(), batch, params=params)
+
+    with pytest.raises(lk.StructureError, match=r"don't depend on .*aux\.bias"):
+        lk.core.fit_curvature(fn, lk.Gaussian(), params, lk.DiagGGN(), capabilities=caps)
+
+    # Without capabilities, nothing is checked.
+    lk.core.fit_curvature(fn, lk.Gaussian(), params, lk.DiagGGN())
+
+
+def test_disconnected_subset_without_connectivity_is_not_refused():
+    torch.manual_seed(0)
+    model = _AuxHead()
+    fn = lk.core.ModelFn.from_module(model)
+    params = {k: v.detach() for k, v in model.named_parameters() if k.startswith("aux.")}
+    batch = _regression_batch()
+    caps = lk.core.replace(
+        lk.core.probe(fn, lk.Gaussian(), batch, params=params), connected=None, informed=None
+    )
+
+    lk.core.fit_curvature(fn, lk.Gaussian(), params, lk.DiagGGN(), capabilities=caps)
+
+
+def test_dead_relu_layer_is_still_accepted():
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(3, 4), nn.ReLU(), nn.Linear(4, 2))
+
+    with torch.no_grad():
+        model[0].weight.zero_()
+        model[0].bias.fill_(-1.0)
+
+    post = lk.laplace(
+        model, [_regression_batch()], lk.Gaussian(), subset=lk.subsets.all, hyper_tuner=None
+    )
+
+    assert set(post.mean) == {"0.weight", "0.bias", "2.weight", "2.bias"}
+
+
+def test_default_subset_skips_a_head_the_outputs_dont_use():
+    torch.manual_seed(0)
+    post = lk.laplace(_AuxHead(), [_regression_batch()], lk.Gaussian(), hyper_tuner=None)
+
+    assert set(post.mean) == {"head.weight", "head.bias"}
+
+
+class _CatMeanVar(nn.Module):
+    """Mean and variance heads concatenated into one `[m, v]` output; `var` runs last."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.body = nn.Linear(3, 4)
+        self.mean = nn.Linear(4, 1)
+        self.var = nn.Linear(4, 1)
+
+    def forward(self, x):
+        h = torch.tanh(self.body(x))
+
+        return torch.cat([self.mean(h), self.var(h)], dim=-1)
+
+
+@lk.core.pytree
+class _SliceMean:
+    """A Gaussian on the first half of `[m, v]`, with the variance half detached."""
+
+    def log_prob(self, f, y, /):
+        return self.distribution(f).log_prob(y).sum(-1)
+
+    def distribution(self, f, /):
+        scale = nn.functional.softplus(f[..., 1:].detach()) + 0.1
+
+        return torch.distributions.Normal(f[..., :1], scale)
+
+
+def _mean_var_batch():
+    g = torch.Generator().manual_seed(0)
+
+    return lk.Batch(torch.randn(8, 3, generator=g), torch.randn(8, 1, generator=g))
+
+
+def test_last_layer_through_laplace_skips_a_head_the_likelihood_detaches():
+    torch.manual_seed(0)
+    post = lk.laplace(
+        _CatMeanVar(), [_mean_var_batch()], _SliceMean(), hessian_approx=lk.DiagGGN(fisher="mc")
+    )
+
+    assert set(post.mean) == {"mean.weight", "mean.bias"}
+
+
+def test_subset_all_with_a_detached_head_still_fits():
+    torch.manual_seed(0)
+    post = lk.laplace(
+        _CatMeanVar(),
+        [_mean_var_batch()],
+        _SliceMean(),
+        hessian_approx=lk.DiagGGN(fisher="mc"),
+        subset=lk.subsets.all,
+    )
+
+    assert {"var.weight", "var.bias", "mean.weight"} <= set(post.mean)
+
+
+class _Output(nn.Module):
+    """One output of a `transformers` model, fed one keyword input."""
+
+    def __init__(self, model, input: str, output: str, **kwargs) -> None:
+        super().__init__()
+        self.m = model
+        self.input = input
+        self.output = output
+        self.kwargs = kwargs
+
+    def forward(self, x):
+        out = self.m(**{self.input: x}, **self.kwargs)
+
+        return getattr(out, self.output)
+
+
+def _same_variance(model, batch, likelihood, picked: str) -> None:
+    """The default subset's predictive variance equals the one with `picked` named by hand."""
+
+    post = lk.laplace(model, [batch], likelihood, hyper_tuner=None)
+    by_hand = lk.laplace(
+        model, [batch], likelihood, subset=lk.subsets.named(picked), hyper_tuner=None
+    )
+    x = batch.inputs
+    var = lk.sample_outputs(post, x, 8, generator=torch.Generator().manual_seed(1)).var(0)
+    ref = lk.sample_outputs(by_hand, x, 8, generator=torch.Generator().manual_seed(1)).var(0)
+
+    assert set(post.mean) == set(by_hand.mean)
+    assert var.abs().max() > 0
+    torch.testing.assert_close(var, ref)
+
+
+def test_beit_auxiliary_head_not_picked():
+    from transformers import BeitConfig, BeitForSemanticSegmentation
+
+    torch.manual_seed(0)
+    config = BeitConfig(
+        image_size=16,
+        patch_size=4,
+        hidden_size=16,
+        num_hidden_layers=4,
+        num_attention_heads=2,
+        intermediate_size=16,
+        out_indices=[0, 1, 2, 3],
+        pool_scales=[1, 2],
+        channels=8,
+        auxiliary_channels=8,
+        use_auxiliary_head=True,
+        num_labels=3,
+        attn_implementation="eager",
+    )
+    model = _Output(BeitForSemanticSegmentation(config).eval(), "pixel_values", "logits")
+    x = torch.randn(2, 3, 16, 16)
+    batch = lk.Batch(x, model(x).argmax(1))
+
+    _same_variance(model, batch, lk.Categorical(class_dim=1), "m.decode_head.classifier.*")
+
+
+def test_sam_default_subset_on_mask_path():
+    from transformers import (
+        SamConfig,
+        SamMaskDecoderConfig,
+        SamModel,
+        SamPromptEncoderConfig,
+        SamVisionConfig,
+    )
+
+    torch.manual_seed(0)
+    config = SamConfig(
+        vision_config=SamVisionConfig(
+            hidden_size=16,
+            output_channels=8,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            image_size=32,
+            patch_size=8,
+            mlp_dim=16,
+            global_attn_indexes=[0],
+            num_pos_feats=4,
+        ),
+        prompt_encoder_config=SamPromptEncoderConfig(
+            hidden_size=8, image_size=32, patch_size=8, mask_input_channels=4
+        ),
+        mask_decoder_config=SamMaskDecoderConfig(
+            hidden_size=8,
+            mlp_dim=16,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            iou_head_hidden_dim=8,
+        ),
+        attn_implementation="eager",
+    )
+
+    # `image_embeddings` skips the vision encoder, so its parameters are disconnected.
+    sam = SamModel(config).eval()
+    model = _Output(sam, "image_embeddings", "pred_masks", multimask_output=False)
+    e = torch.randn(2, 8, 4, 4)
+    batch = lk.Batch(e, (model(e) > 0).float())
+    post = lk.laplace(model, [batch], lk.Bernoulli(), hyper_tuner=None)
+
+    assert not any("iou_prediction_head" in n for n in post.mean)
+    assert not any("output_hypernetworks_mlps.3" in n for n in post.mean)
+
+    picked = next(iter(post.mean)).rsplit(".", 1)[0]
+    _same_variance(model, batch, lk.Bernoulli(), f"{picked}.*")
+
+
+def test_laplace_runs_the_connectivity_pass_once(monkeypatch):
+    import sys
+
+    probe_module = sys.modules["laplacekit.core.probe"]
+    calls = []
+    real = probe_module._connected
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(probe_module, "_connected", counted)
+    torch.manual_seed(0)
+    lk.laplace(_AuxHead(), [_regression_batch()], lk.Gaussian(), hyper_tuner=None)
+
+    assert len(calls) == 1

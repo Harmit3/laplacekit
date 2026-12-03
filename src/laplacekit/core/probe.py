@@ -229,7 +229,13 @@ def _module_order(
 
 
 def probe(
-    model: ModelFn, lik: LikelihoodTree, batch: Batch, /, params: Params | None = None
+    model: ModelFn,
+    lik: LikelihoodTree,
+    batch: Batch,
+    /,
+    params: Params | None = None,
+    *,
+    connectivity: Capabilities | None = None,
 ) -> Capabilities:
     """Run the model on the first two examples and record what works.
 
@@ -268,6 +274,10 @@ def probe(
             probed"). The probed names are literal: a tied tensor probed under one name
             and fitted under another is refused. Names that are not the module's own
             parameters (a `Selection`'s `"fc.weight[idx]"`) are recorded as `selected`.
+        connectivity: An earlier probe of the same model, likelihood and batch. Its
+            `connected` and `informed`, with their failures, are copied, and the
+            connectivity pass is skipped. `params` doesn't change that pass, so a probe
+            with `params={}` can give them to a later probe of the fitted parameters.
 
     Returns:
         The `Capabilities`: which transforms work, with the failure messages of those that
@@ -299,7 +309,14 @@ def probe(
         chosen = params
 
     order, fired, event_size = _order_pass(model, lik, chosen, inputs, targets, n, failures, batch)
-    connected, informed = _connected(model, lik, inputs, targets, failures)
+
+    if connectivity is None:
+        connected, informed = _connected(model, lik, inputs, targets, failures)
+    else:
+        connected, informed = connectivity.connected, connectivity.informed
+        failures.update(
+            {k: v for k, v in connectivity.failures.items() if k in ("connected", "informed")}
+        )
 
     if params is not None and not params:
         for name in TRANSFORMS:
