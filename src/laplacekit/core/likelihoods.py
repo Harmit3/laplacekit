@@ -965,13 +965,30 @@ def sample(lik: Likelihood, f: Outputs, /, *, generator: torch.Generator | None 
     )
 
 
+def _dense_event_hint(lik: Likelihood) -> str:
+    """The way out of a dense output Hessian above `MAX_DENSE_EVENT`, for error messages."""
+
+    hint = (
+        'DenseGGN(fisher="mc") and DiagGGN(fisher="mc") take per-example gradients of '
+        "drawn targets instead and work at any output size"
+    )
+
+    if isinstance(lik, HasOutputHessian):
+        return hint
+
+    return (
+        f"{hint}; or give {type(lik).__name__} an output_hessian method (HasOutputHessian) "
+        "for the closed form"
+    )
+
+
 def _dense_event(lik: Likelihood, f: Tensor, what: str) -> int:
     event = f[0].numel()
 
     if event > MAX_DENSE_EVENT:
         raise StructureError(
-            f"{what} forms a dense {event}x{event} matrix per example; give "
-            f"{type(lik).__name__} an output_hessian method (HasOutputHessian)"
+            f"{what} forms a dense {event}x{event} output Hessian per example, above "
+            f"MAX_DENSE_EVENT={MAX_DENSE_EVENT}; {_dense_event_hint(lik)}"
         )
 
     return event

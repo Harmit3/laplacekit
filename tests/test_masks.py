@@ -426,7 +426,7 @@ def test_default_skips_kfac_for_a_masked_likelihood():
     assert default(params, big, likelihood=Categorical()).by_block(["fc"])["fc"] == KFAC(
         fisher="mc"
     )
-    assert default(params, big, likelihood=MASKED).by_block(["fc"])["fc"] == DiagGGN(fisher="mc")
+    assert default(params, big, likelihood=MASKED).by_block(["fc"])["fc"] == DenseGGN(fisher="mc")
 
 
 def test_output_mask_puts_each_flag_on_its_event():

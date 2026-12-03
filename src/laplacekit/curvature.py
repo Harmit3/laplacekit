@@ -1,7 +1,7 @@
 r"""Native curvature methods.
 
 They are the exact diagonal GGN, the dense GGN, the sampled and empirical Fisher
-diagonals, the dense empirical Fisher, the exact Hessian, and a low-rank GGN.
+diagonals, the dense sampled and empirical Fishers, the exact Hessian, and a low-rank GGN.
 
 Each returns a `BlockDiag` with one block per module (see `Layout.by_module`). With
 `joint=True`, the dense ones return a `Joint` over all blocks instead; `LowRankGGN` always
@@ -20,6 +20,7 @@ Weights must be non-negative; `update` raises `ValueError` otherwise.
 import math
 from collections.abc import Callable, Mapping, Sequence
 from functools import lru_cache, partial
+from types import EllipsisType
 from typing import Any, Generic, Literal, Self, cast
 
 import torch
@@ -139,10 +140,28 @@ def _check_fisher(method: object, fisher: str, observed: bool) -> None:
         raise ValueError(f'{name}: observed=True replaces the Fisher, so it needs fisher="exact"')
 
 
+def _dense_event_hint(lik: Likelihood) -> str:
+    """The way out of a dense output Hessian above `MAX_DENSE_EVENT`, for error messages."""
+
+    hint = (
+        'DenseGGN(fisher="mc") and DiagGGN(fisher="mc") take per-example gradients of '
+        "drawn targets instead and work at any output size"
+    )
+
+    if isinstance(lik, HasOutputHessian):
+        return hint
+
+    return (
+        f"{hint}; or give {type(lik).__name__} an output_hessian method (HasOutputHessian) "
+        "for the closed form"
+    )
+
+
 def _check_event(kind: _OutputHessianKind, ctx: FitContext, what: str) -> None:
     """Before data, refuse an event size above `MAX_DENSE_EVENT` for a dense output Hessian.
 
-    The MC Fisher and the observed Hessian form a dense [E, E] block per example.
+    The MC Fisher (of `LowRankGGN`) and the observed Hessian form a dense [E, E] block per
+    example.
     """
 
     event = ctx.caps.event_size
@@ -152,9 +171,10 @@ def _check_event(kind: _OutputHessianKind, ctx: FitContext, what: str) -> None:
         return
 
     source = "observed=True" if kind == "observed" else 'fisher="mc"'
+
     raise core.StructureError(
-        f"{what} with {source} forms a dense {event}x{event} matrix per example; give "
-        f"{type(ctx.likelihood).__name__} an output_hessian method (HasOutputHessian)"
+        f"{what} with {source} forms a dense {event}x{event} output Hessian per example, "
+        f"above MAX_DENSE_EVENT={core.MAX_DENSE_EVENT}; {_dense_event_hint(ctx.likelihood)}"
     )
 
 
@@ -726,6 +746,130 @@ class _DiagSampled:
 
 
 @pytree
+class _DenseSampled:
+    r"""Dense sampled Fisher from per-example gradients of drawn targets.
+
+    $$\bar{C} = \frac{1}{W} \sum_n w_n \frac{1}{S} \sum_s g_{ns} g_{ns}^\top, \qquad
+    g_{ns} = \nabla_\theta \log p(\tilde{y}_{ns} \mid f_n), \quad
+    \tilde{y}_{ns} \sim p(y \mid f_n).$$
+
+    It equals $J_n^\top H_n J_n$ with the MC Fisher $H_n$, but forms neither $H_n$ nor
+    $J_n$, so it works at any output size. The mask comes from the batch's targets, never
+    from the draws. Per-example gradients come as in `DiagGGN(fisher="empirical")`: from
+    `vmap(grad)` when the probe found vmap, else from a forward and backward per example.
+
+    Args:
+        mc_samples: Number of draws $S$ per batch.
+        joint: Keep one matrix over all blocks, in layout order, as a `Joint`.
+    """
+
+    mc_samples: int = static(default=1)
+    joint: bool = static(default=False)
+
+    @property
+    def requires(self) -> Requirements:
+        """Needs a likelihood that can sample targets, and nothing from the model."""
+
+        return Requirements(needs_sample=True)
+
+    def init(self, params: Params, ctx: FitContext, /) -> _DenseStat:
+        """Zero matrices per block, or one over all blocks with `joint=True`.
+
+        Args:
+            params: The params the curvature is taken at.
+            ctx: The fit's context.
+
+        Returns:
+            A statistic $e$ with $e + s = s$ for every statistic $s$ of this fit.
+        """
+
+        return _init_dense(params, ctx, self.joint)
+
+    def update(
+        self,
+        stat: _DenseStat,
+        params: Params,
+        batch: Batch,
+        generator: torch.Generator,
+        ctx: FitContext,
+        /,
+    ) -> _DenseStat:
+        r"""Add $\sum_n w_n \frac{1}{S} \sum_s g_{ns} g_{ns}^\top$ over the batch.
+
+        The $S$ draws come one after another from `generator`, each over the whole batch.
+
+        Args:
+            stat: The statistic so far.
+            params: The params the curvature is taken at.
+            batch: The batch to add.
+            generator: The batch's generator, for sampled methods.
+            ctx: The fit's context.
+
+        Returns:
+            `stat` with the batch added. Updating with batches $a$, then $b$, equals adding
+            the statistics of $a$ and of $b$.
+
+        Raises:
+            ValueError: `batch.weights` has a negative entry.
+            CapabilityError: The likelihood masks by targets, and the batch has none.
+            StructureError: The likelihood refuses the outputs or the drawn targets, or its
+                mask is not bool or not shaped like its `log_prob`.
+        """
+
+        n = batch.size
+        w = _weights(batch, stat.weight)
+
+        with torch.no_grad():
+            f = _forward(ctx, dict(params), batch)
+
+        sums = dict(stat.sum)
+
+        for _ in range(self.mc_samples):
+            y = sample(ctx.likelihood, f, generator=generator)
+
+            if ctx.caps.vmap:
+                per = _vmap_grads(ctx, dict(params), batch.inputs, y, targets=batch.targets)
+                g = _flat_blocks(ctx, per, n)
+            else:
+                g = _loop_grads(ctx, params, batch, y, targets=batch.targets)
+
+            for k, gk in _joined(g, stat).items():
+                gk = gk.to(w.dtype)
+                sums[k] = sums[k] + torch.einsum("n,np,nq->pq", w, gk, gk) / self.mc_samples
+
+        return replace(stat, sum=sums, weight=stat.weight + w.sum())
+
+    def finalize(self, stat: _DenseStat, /) -> BlockDiag[core.Dense] | Joint[core.Dense]:
+        r"""$\bar{C}$ as `Dense` operators per block, or one `Joint` with `joint=True`.
+
+        Args:
+            stat: The statistic over all the data, after `all_reduce`.
+
+        Returns:
+            The per-example average $\bar{C} = \sum_n w_n C_n / \sum_n w_n$. The posterior
+            multiplies it by `scale`.
+        """
+
+        return _finalize_dense(stat)
+
+    def template(
+        self, params: Params, ctx: FitContext, /
+    ) -> BlockDiag[core.Dense] | Joint[core.Dense]:
+        """Zero `Dense` operators, per block or one `Joint`.
+
+        Args:
+            params: The params the curvature is taken at.
+            ctx: The fit's context.
+
+        Returns:
+            A zero operator with the operator types, blocks, static fields, leaf shapes
+            and dtypes that `finalize` returns.
+        """
+
+        return _dense_template(params, ctx, self.joint)
+
+
+@pytree
 class _DiagEmpirical:
     r"""Diagonal empirical Fisher at the batch's targets.
 
@@ -1080,16 +1224,26 @@ class DiagGGN(_Delegating[BlockDiag[core.Diag]]):
 
 @pytree
 class DenseGGN(_Delegating[BlockDiag[core.Dense] | Joint[core.Dense]]):
-    r"""Dense GGN, $C_n = J_n^\top H_n J_n$, with $J_n$ from `jacrev`.
+    r"""Dense GGN, $C_n = J_n^\top H_n J_n$.
 
     So $\bar{C} = \frac{1}{W} \sum_n w_n J_n^\top H_n J_n$. Per block by default:
-    cross-block entries are not stored. `fisher` picks $H_n$ (see `Fisher`); with
-    `"empirical"` it is the dense empirical Fisher of the per-example gradients.
+    cross-block entries are not stored. `fisher` picks $H_n$ (see `Fisher`):
+
+    - `"exact"`: the closed form, made dense per example, with $J_n$ from `jacrev`
+      (needs vjp and vmap).
+    - `"mc"`: the Monte Carlo Fisher, from the per-example gradients
+      $g_{ns} = \nabla_\theta \log p(\tilde{y}_{ns} \mid f_n)$ of drawn targets,
+      $\frac{1}{S} \sum_s g_{ns} g_{ns}^\top$. It forms neither $H_n$ nor $J_n$, so it
+      works at any output size (per-pixel logits, say). Gradients come from `vmap(grad)`
+      when the probe found vmap, else from a forward and backward per example.
+    - `"empirical"`: the dense empirical Fisher of the per-example gradients at the
+      batch's targets.
+
     `observed=True` takes the Hessian of $-\log p(y \mid f)$ at the batch's targets.
 
     Args:
         fisher: Which Fisher, `"exact"`, `"mc"` or `"empirical"`.
-        mc_samples: Draws for `fisher="mc"`, at least 1 (1 when `None`). Refused with
+        mc_samples: Draws $S$ for `fisher="mc"`, at least 1 (1 when `None`). Refused with
             another `fisher`.
         observed: Use the observed output Hessian at the targets. Needs `fisher="exact"`.
         joint: Keep one matrix over all blocks, in layout order, as a `Joint`
@@ -1110,14 +1264,15 @@ class DenseGGN(_Delegating[BlockDiag[core.Dense] | Joint[core.Dense]]):
         _check_mc(self, self.fisher, self.mc_samples)
 
     def _impl(self) -> Any:
+        if self.fisher == "mc":
+            return _DenseSampled(mc_samples=self.mc_samples or 1, joint=self.joint)
+
         if self.fisher == "empirical":
             return _DenseEmpirical(joint=self.joint)
 
-        kind = "observed" if self.observed else self.fisher
+        kind = "observed" if self.observed else "exact"
 
-        return _DenseJacobian(
-            output_hessian=kind, mc_samples=self.mc_samples or 1, joint=self.joint
-        )
+        return _DenseJacobian(output_hessian=kind, joint=self.joint)
 
 
 @pytree
@@ -1531,25 +1686,49 @@ class LowRankGGN:
         return Joint(op, sizes)
 
 
-def _vmap_grads(ctx: FitContext, p: Params, inputs: Inputs, y: Targets) -> Mapping[str, Tensor]:
-    """Per-example gradients of the masked log-likelihood, name -> [N, *shape]."""
+_BatchTargets = TypeAliasType("_BatchTargets", Targets | None | EllipsisType)
+"""The batch's targets when `y` is drawn (None: it has none). `...`: `y` is the batch's."""
 
-    def one(x: Any, y: Any) -> Mapping[str, Tensor]:
-        xb, yb = _lead(x), _lead(y)
+
+def _example(t: _BatchTargets, lead: Callable[[Any], Any]) -> _BatchTargets:
+    """One example of the batch's targets, through `lead`; `None` and `...` as they are."""
+
+    if t is None or isinstance(t, EllipsisType):
+        return t
+
+    return lead(t)
+
+
+def _vmap_grads(
+    ctx: FitContext, p: Params, inputs: Inputs, y: Targets, *, targets: _BatchTargets = ...
+) -> Mapping[str, Tensor]:
+    """Per-example gradients of the masked log-likelihood, name -> [N, *shape].
+
+    `targets` works as in `core.log_prob`: the batch's targets, for the mask, when `y` is
+    drawn.
+    """
+
+    def one(x: Any, y: Any, t: Any = targets) -> Mapping[str, Tensor]:
+        xb, yb, tb = _lead(x), _lead(y), _example(t, _lead)
 
         def lp(q: Params) -> Tensor:
-            return log_prob(ctx.likelihood, ctx.model(q, xb), yb, inputs=xb).sum()
+            return log_prob(ctx.likelihood, ctx.model(q, xb), yb, inputs=xb, targets=tb).sum()
 
         return cast(Mapping[str, Tensor], grad(lp)(p))
 
-    return vmap(one)(inputs, y)
+    if targets is None or isinstance(targets, EllipsisType):
+        return vmap(one)(inputs, y)
+
+    return vmap(one)(inputs, y, targets)
 
 
-def _loop_grads(ctx: FitContext, params: Params, batch: Batch, y: Targets) -> dict[str, Tensor]:
+def _loop_grads(
+    ctx: FitContext, params: Params, batch: Batch, y: Targets, *, targets: _BatchTargets = ...
+) -> dict[str, Tensor]:
     """Per-example gradients, block -> [N, P_b], from one forward and backward per example.
 
     Each example runs alone, so the batch costs N single-example passes. The graph to
-    `params` is kept when they require grad (D8).
+    `params` is kept when they require grad (D8). `targets` is as in `_vmap_grads`.
     """
 
     keep = torch.is_grad_enabled() and any(v.requires_grad for v in params.values())
@@ -1562,9 +1741,10 @@ def _loop_grads(ctx: FitContext, params: Params, batch: Batch, y: Targets) -> di
     for i in range(batch.size):
         xi = tree_map(partial(_row, i=i), batch.inputs)
         yi = tree_map(partial(_row, i=i), y)
+        ti = _example(targets, partial(tree_map, partial(_row, i=i)))
 
         with torch.enable_grad():
-            per = log_prob(ctx.likelihood, ctx.model(p, xi), yi, inputs=xi)
+            per = log_prob(ctx.likelihood, ctx.model(p, xi), yi, inputs=xi, targets=ti)
             grads = cast(
                 Sequence[Tensor | None],
                 torch.autograd.grad(
@@ -1609,8 +1789,15 @@ def _choose(
     )
 
     # The exact methods cost one pass per output entry, or a dense [N, E, E] output Hessian.
+    # The sampled ones need no vjp or vmap: the dense one falls back to a loop.
     if caps.event_size is not None and caps.event_size > core.MAX_DENSE_EVENT:
-        return KFAC(fisher="mc") if kfac else DiagGGN(fisher="mc")
+        if kfac:
+            return KFAC(fisher="mc")
+
+        if layout.size(block) <= DENSE_MAX_PARAMS:
+            return DenseGGN(fisher="mc")
+
+        return DiagGGN(fisher="mc")
 
     # Without a closed-form output Hessian, the GGN methods take the Monte Carlo Fisher.
     closed = likelihood is None or isinstance(likelihood, HasOutputHessian)
@@ -1643,8 +1830,10 @@ def default(
     Plugins never change the choice.
 
     Outputs of more than `MAX_DENSE_EVENT` entries per example (`caps.event_size`, e.g.
-    tokens times vocabulary) get only sampled methods: `KFAC(fisher="mc")` where KFAC
-    fits, else `DiagGGN(fisher="mc")`.
+    tokens times vocabulary, or pixels times classes) get only sampled methods:
+    `KFAC(fisher="mc")` where KFAC fits, else `DenseGGN(fisher="mc")` for blocks of at
+    most `DENSE_MAX_PARAMS` parameters, else `DiagGGN(fisher="mc")`. None of them needs
+    vjp or vmap.
 
     KFAC is skipped when `KFAC.supports` refuses the block (the likelihood, or a tied
     tensor) or the batches carry per-example weights. It is skipped on every block once
