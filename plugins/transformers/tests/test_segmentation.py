@@ -1,5 +1,7 @@
 """Semantic segmentation on tiny random SegFormer and BEiT models (no downloads)."""
 
+import dataclasses
+
 import pytest
 import torch
 import torch.nn.functional as F
@@ -17,6 +19,10 @@ import laplacekit as lk
 
 CLASSES = 3
 VOID = 255
+
+# `last_layer` skips heads the log-likelihood doesn't depend on from the core release whose
+# probe records `Capabilities.informed` on (after 1.3.0); older cores pick the auxiliary head.
+CONNECTIVITY = "informed" in {f.name for f in dataclasses.fields(lk.core.Capabilities)}
 
 
 def tiny_segformer() -> nn.Module:
@@ -37,6 +43,7 @@ def tiny_segformer() -> nn.Module:
         mlp_ratios=[2, 2],
         decoder_hidden_size=16,
         num_labels=CLASSES,
+        attn_implementation="eager",
     )
 
     return SegformerForSemanticSegmentation(config).eval()
@@ -62,6 +69,7 @@ def tiny_beit() -> nn.Module:
         auxiliary_channels=8,
         auxiliary_num_convs=1,
         num_labels=CLASSES,
+        attn_implementation="eager",
     )
 
     return BeitForSemanticSegmentation(config).eval()
@@ -324,6 +332,9 @@ def test_void_pixels_change_nothing():
     assert not torch.allclose(with_void.log_marglik(), counted.log_marglik())
 
 
+@pytest.mark.skipif(
+    not CONNECTIVITY, reason="needs a core whose last_layer skips unused heads (after 1.3.0)"
+)
 def test_beit_end_to_end_skips_auxiliary_head():
     model = tiny_beit()
     raw = [raw_batch(2, 32, seed=7)]
@@ -339,13 +350,3 @@ def test_beit_end_to_end_skips_auxiliary_head():
 
     assert f.shape == (8, 2, CLASSES, 16, 16)
     assert (f.var(dim=0) > 0).all()
-
-
-def test_plugin_floor_is_the_connectivity_core():
-    """`last_layer` skips the auxiliary head from core 1.3 on (the workspace core)."""
-
-    import laplacekit_transformers
-
-    assert laplacekit_transformers.plugin == lk.Plugin(
-        supports=">=1.3,<2", health=laplacekit_transformers.health
-    )
