@@ -296,8 +296,7 @@ def probe(
             with `params={}` can give them to a later probe of the fitted parameters.
             `"params"` runs the pass on the module parameters in `params` alone (a
             `Selection`'s entries by their source tensor): the backward goes into those
-            only, and `connected` and `informed` name only those. When none of them reach
-            the outputs, both are empty.
+            only, and `connected` and `informed` name only those.
 
     Returns:
         The `Capabilities`: which transforms work, with the failure messages of those that
@@ -491,7 +490,7 @@ def _reachable_names(
     require gradients during the pass, and every flag and `.grad` is restored after. With
     a `scope`, only the parameters with a name in it get copies and the backward; frozen
     ones outside it still require gradients, so the graph shows what it would without a
-    scope. Outputs that need no gradient then mean none of the scoped ones is reached.
+    scope.
 
     A custom autograd `Function` in the graph (a reentrant checkpoint, say) hides which
     parameters its backward reaches, so the pass fails rather than guess.
@@ -530,9 +529,6 @@ def _reachable_names(
         with torch.enable_grad():
             f = model(passed, inputs)
             root = _connectivity_root(lik, f, inputs, targets)
-
-        if scope is not None and not root.requires_grad:
-            return frozenset(), frozenset()
 
         if originals and not root.requires_grad:
             raise RuntimeError(

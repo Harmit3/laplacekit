@@ -1537,3 +1537,27 @@ def test_scoped_connectivity_pass_behind_a_reentrant_checkpoint_is_unknown() -> 
     assert m.b.bias.grad is grad and torch.equal(grad, torch.full_like(m.b.bias, 3.0))
     assert m.b.weight.grad is None and m.a.weight.grad is None
     assert not m.a.weight.requires_grad
+
+
+def test_scoped_connectivity_pass_without_a_graph_is_unknown() -> None:
+    """A forward under `no_grad` gives no evidence: `None`, not empty sets."""
+
+    from laplacekit.curvlinops import KFAC
+
+    class NoGrad(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = nn.Linear(3, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            with torch.no_grad():
+                return self.lin(x)
+
+    m = NoGrad()
+    params = {"lin.weight": m.lin.weight}
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch(), params=params, connectivity="params")
+
+    assert caps.connected is None and caps.informed is None
+    assert "don't require gradients" in caps.failures["connected"]
+    assert "don't require gradients" in caps.failures["informed"]
+    assert KFAC.supports(Gaussian(), caps, ["lin.weight"])
