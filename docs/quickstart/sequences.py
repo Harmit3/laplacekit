@@ -19,7 +19,7 @@
 #
 # ::: {.callout-tip title="Import error with `torchvision::nms` or `BloomPreTrainedModel`?" collapse="true"}
 # ```bash
-# pip install --force-reinstall --no-deps torchvision --index-url https://download.pytorch.org/whl/$(python -c "import torch; print(torch.__version__.split('+')[1])")
+# pip install --force-reinstall --no-deps $(python -c 'import importlib.metadata as m, torch; print("torchvision==" + m.version("torchvision").split("+")[0], "--index-url https://download.pytorch.org/whl/" + (torch.__version__.partition("+")[2] or "cpu"))')
 # ```
 # :::
 #
