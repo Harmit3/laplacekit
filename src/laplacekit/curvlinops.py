@@ -39,7 +39,7 @@ from laplacekit.core import (
     static,
     tied_names,
 )
-from laplacekit.likelihoods import Bernoulli, Categorical, Gaussian
+from laplacekit.likelihoods import Bernoulli, Categorical, Gaussian, _can_mask
 
 __all__ = ["KFAC", "KronStat"]
 
@@ -178,16 +178,17 @@ class KronStat:
 def _unsupported(lik: Likelihood) -> str | None:
     """Why KFAC can't fit `lik`, or None when it can."""
 
-    if isinstance(lik, Categorical):
-        if lik.mask_fn is not None or lik.ignore_index is not None:
-            # Masking the output only zeroes the gradient factor's rows; its normalisation and the
-            # whole input factor still count every position, and Curvlinops 3.0.1 can't drop any.
-            return (
-                "KFAC doesn't support masks, so it can't fit a Categorical with mask_fn or "
-                "ignore_index: Curvlinops 3.0.1 can't leave positions out of the input factor; "
-                'use DenseGGN(fisher="mc") or DiagGGN(fisher="mc")'
-            )
+    if _can_mask(lik):
+        # Masking the output only zeroes the gradient factor's rows; its normalisation and the
+        # whole input factor still count every position, and Curvlinops 3.0.1 can't drop any.
+        return (
+            f"KFAC doesn't support masks, so it can't fit {type(lik).__name__}, a likelihood "
+            "that can mask (mask_fn, ignore_index, or its own mask or target_mask): "
+            "Curvlinops 3.0.1 can't leave positions out of the input factor; "
+            'use DenseGGN(fisher="mc") or DiagGGN(fisher="mc")'
+        )
 
+    if isinstance(lik, Categorical):
         return None
 
     # BCE is elementwise, so the factors don't depend on how many axes form the event.

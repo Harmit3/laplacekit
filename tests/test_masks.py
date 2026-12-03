@@ -900,6 +900,46 @@ def test_kfac_refuses_masks(lik):
     assert "Curvlinops 3.0.1 can't leave positions out of the input factor" in message
 
 
+@core.pytree
+class _OwnMask(Categorical):
+    """A Categorical with its own input mask, no mask_fn."""
+
+    def mask(self, f, inputs, /):
+        return inputs["mask"]
+
+
+@pytest.mark.parametrize("lik", [_IgnoreTwo(), _OwnMask()], ids=["target_mask", "mask"])
+def test_kfac_refuses_a_subclass_that_can_mask(lik):
+    from laplacekit.curvlinops import KFAC
+
+    fn, params, caps = _kfac_setup()
+
+    assert not KFAC.supports(lik)
+
+    with pytest.raises(CapabilityError) as info:
+        KFAC().init(params, FitContext(fn, lik, Layout.by_module(params), caps))
+
+    message = str(info.value)
+
+    assert "can mask" in message
+    assert 'DenseGGN(fisher="mc")' in message and 'DiagGGN(fisher="mc")' in message
+
+    vjp_only = Capabilities(vjp=True, hooked_types={"fc": nn.Linear})
+    fc = {"fc.weight": torch.zeros(3, 2), "fc.bias": torch.zeros(3)}
+    chosen = default(fc, vjp_only, likelihood=lik).by_block(["fc"])["fc"]
+
+    assert chosen == DiagGGN(fisher="mc")
+
+
+def test_kfac_accepts_a_plain_categorical_with_any_class_axis():
+    from laplacekit.curvlinops import KFAC
+
+    fn, params, caps = _kfac_setup()
+
+    assert KFAC.supports(Categorical(class_dim=1))
+    KFAC().init(params, FitContext(fn, Categorical(class_dim=1), Layout.by_module(params), caps))
+
+
 def test_default_skips_kfac_with_ignore_index():
     params = {"fc.weight": torch.zeros(3, 2), "fc.bias": torch.zeros(3)}
     vjp_only = Capabilities(vjp=True, hooked_types={"fc": nn.Linear})
