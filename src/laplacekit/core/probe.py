@@ -272,12 +272,13 @@ def probe(
         lik: The likelihood, or a mapping of them. A likelihood mapping needs outputs and
             targets that are mappings with its keys.
         batch: The batch whose first two examples are probed.
-        params: The params the transforms are taken with respect to; the transforms
-            never clone or differentiate any other parameter (the connectivity pass does,
-            once). `None` means every module parameter. An empty mapping skips the transforms (all False, "not
-            probed"). The probed names are literal: a tied tensor probed under one name
-            and fitted under another is refused. Names that are not the module's own
-            parameters (a `Selection`'s `"fc.weight[idx]"`) are recorded as `selected`.
+        params: The params the transforms are taken with respect to. The transforms
+            never clone or differentiate any other parameter; the connectivity pass
+            differentiates every one, once. `None` means every module parameter. An empty
+            mapping skips the transforms (all False, "not probed"). The probed names are
+            literal: a tied tensor probed under one name and fitted under another is
+            refused. Names that are not the module's own parameters (a `Selection`'s
+            `"fc.weight[idx]"`) are recorded as `selected`.
         connectivity: An earlier probe of the same model, likelihood and batch. Its
             `connected` and `informed`, with their failures, are copied, and the
             connectivity pass is skipped. `params` doesn't change that pass, so a probe
@@ -531,11 +532,11 @@ def _informed(
     """Names of the `tensors` whose gradient of `root` is not all zero.
 
     One backward, into the `tensors` only: a leaf outside the module (a likelihood's
-    learnable scale) gets no `.grad`. A reentrant checkpoint refuses that, so the backward
-    then runs again into every leaf, and the likelihood's tensors get their `.grad` back. Each leaf's hook records whether its gradient has a
-    nonzero entry and then drops the gradient, so at most about one parameter's gradient
-    is held at a time, never the full set. A sparse gradient (`nn.Embedding(sparse=True)`)
-    is read through its coalesced values.
+    learnable scale) gets no `.grad` (see `_backward_into` for a reentrant checkpoint).
+    Each leaf's hook records whether its gradient has a nonzero entry and then drops the
+    gradient, so at most about one parameter's gradient is held at a time, never the full
+    set. A sparse gradient (`nn.Embedding(sparse=True)`) is read through its coalesced
+    values.
     """
 
     found: set[str] = set()
