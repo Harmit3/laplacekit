@@ -138,19 +138,21 @@ def _moments(chunks: Iterator[Tensor]) -> tuple[Tensor, Tensor]:
     """Mean and unbiased variance of the draws, chunk by chunk, in the draws' dtype.
 
     Chunks combine by Chan et al.'s pairwise update, which stays stable where the sum of
-    squares would cancel. The sums run in float64 (float16 draws overflow them).
+    squares would cancel. float16 and bfloat16 draws, which overflow the sums, sum in
+    float32 (not float64, which MPS lacks); other draws sum in their own dtype.
     """
 
     first = next(chunks)
     dtype = first.dtype
-    high = first.to(torch.float64)
+    acc = torch.float32 if dtype in (torch.float16, torch.bfloat16) else dtype
+    high = first.to(acc)
     mu = high.mean(0)
     m2 = ((high - mu) ** 2).sum(0)
     n = first.shape[0]
 
     for c in chunks:
         k = c.shape[0]
-        high = c.to(torch.float64)
+        high = c.to(acc)
         mc = high.mean(0)
         delta = mc - mu
 

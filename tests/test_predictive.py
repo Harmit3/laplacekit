@@ -2131,3 +2131,31 @@ def test_mc_link_draws_through_a_covariance_subclass_sample(kind: str) -> None:
 
     assert calls == [5]
     torch.testing.assert_close(d.probs, torch.softmax(mu, -1))
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_gaussian_draw_moments_stay_off_float64(dtype) -> None:
+    """MPS has no float64: low-precision draws sum in float32, the others in their own dtype."""
+
+    class Dtypes(torch.utils._python_dispatch.TorchDispatchMode):
+        def __init__(self) -> None:
+            super().__init__()
+            self.seen: set[torch.dtype] = set()
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            out = func(*args, **(kwargs or {}))
+
+            for t in out if isinstance(out, tuple | list) else (out,):
+                if isinstance(t, Tensor) and t.is_floating_point():
+                    self.seen.add(t.dtype)
+
+            return out
+
+    f = torch.randn(13, N, 2).to(dtype)
+
+    with Dtypes() as recorder:
+        mu, var = lk.predictive._moments(iter(f.split(lk.predictive._DRAW_CHUNK)))
+
+    assert torch.float64 not in recorder.seen
+    assert mu.dtype == var.dtype == dtype
+    torch.testing.assert_close(var.float(), f.float().var(0), rtol=1e-2, atol=1e-2)
