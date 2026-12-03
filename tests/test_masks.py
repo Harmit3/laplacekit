@@ -897,7 +897,7 @@ def test_kfac_refuses_masks(lik):
 
     assert "mask" in message
     assert 'DenseGGN(fisher="mc")' in message and 'DiagGGN(fisher="mc")' in message
-    assert "Curvlinops" not in message
+    assert "Curvlinops 3.0.1 can't leave positions out of the input factor" in message
 
 
 def test_default_skips_kfac_with_ignore_index():

@@ -184,7 +184,8 @@ def _unsupported(lik: Likelihood) -> str | None:
             # whole input factor still count every position, and Curvlinops 3.0.1 can't drop any.
             return (
                 "KFAC doesn't support masks, so it can't fit a Categorical with mask_fn or "
-                'ignore_index; use DenseGGN(fisher="mc") or DiagGGN(fisher="mc")'
+                "ignore_index: Curvlinops 3.0.1 can't leave positions out of the input factor; "
+                'use DenseGGN(fisher="mc") or DiagGGN(fisher="mc")'
             )
 
         return None
