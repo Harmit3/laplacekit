@@ -824,7 +824,7 @@ def _check_connected(model: ModelFn, params: Params, caps: Capabilities) -> None
     more = f" and {len(missing) - _LISTED} more" if len(missing) > _LISTED else ""
 
     warnings.warn(
-        f"fit_curvature: the outputs don't depend on {listed}{more} on the probe's examples: "
+        f"the outputs don't depend on {listed}{more} on the probe's examples: "
         "computed under no_grad, a head the outputs don't use, or used only by other inputs "
         "(routing). Their curvature from those examples is zero, and their posterior stays "
         "at the prior unless other data reaches them",

@@ -1781,6 +1781,7 @@ def test_subset_with_disconnected_parameters_warns(subset):
     message = str(_disconnected(record)[0].message)
 
     assert "routing" in message
+    assert message.startswith("the outputs don't depend on")  # also raised from lk.laplace
     assert "head.weight" not in message
     assert _disconnected(record)[0].filename == __file__
     assert any(k.startswith("aux.") for k in post.mean)
@@ -2092,7 +2093,11 @@ def test_sam_default_subset_on_mask_path():
     assert not any("iou_prediction_head" in n for n in post.mean)
     assert not any("output_hypernetworks_mlps.3" in n for n in post.mean)
 
-    picked = next(iter(post.mean)).rsplit(".", 1)[0]
+    # With multimask_output=False, the masks come from the first hypernetwork MLP alone.
+    picked = "m.mask_decoder.output_hypernetworks_mlps.0.proj_out"
+
+    assert set(post.mean) == {f"{picked}.weight", f"{picked}.bias"}
+
     _same_variance(model, batch, lk.Bernoulli(), f"{picked}.*")
 
 
