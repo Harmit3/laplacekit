@@ -31,6 +31,8 @@ print(
 # A subset is called after the probe has run the model on the first batch, and before any data goes into the fit.
 # `caps.module_order` lists the modules that own parameters, in the order their forward finished, so the last $n$ entries are the last $n$ layers.
 # The root module comes first as `ROOT_BLOCK` when it owns parameters itself.
+# The order doesn't say which layers feed the output, though: an auxiliary head that runs last but isn't returned is last here too.
+# `caps.connected` and `caps.informed` name the parameters the log-likelihood depends on, and `lk.subsets.last_layer` uses them to skip such a head.
 # If we ask for more layers than the model has, it raises `CapabilityError` with the count instead of returning fewer layers.
 #
 # The subset returns the module's own parameter tensors under their names.
