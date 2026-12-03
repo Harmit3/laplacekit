@@ -988,3 +988,180 @@ def test_root_parameters_checked() -> None:
 
 def test_capabilities_connected_defaults_to_none() -> None:
     assert Capabilities().connected is None
+
+
+class _CatMeanVar(nn.Module):
+    """Mean and variance heads concatenated into one `[m, v]` output."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.body = nn.Linear(3, 4)
+        self.mean = nn.Linear(4, 1)
+        self.var = nn.Linear(4, 1)
+
+    def forward(self, x: Tensor) -> Tensor:
+        h = torch.tanh(self.body(x))
+
+        return torch.cat([self.mean(h), self.var(h)], dim=-1)
+
+
+class _SliceMean:
+    """A Gaussian on the first half of `[m, v]`, with the variance half detached."""
+
+    def log_prob(self, f: Tensor, y: Tensor, /) -> Tensor:
+        return self.distribution(f).log_prob(y).sum(-1)
+
+    def distribution(self, f: Tensor, /) -> Distribution:
+        return Normal(f[..., :1], F.softplus(f[..., 1:].detach()) + 0.1)
+
+
+@pytest.mark.parametrize("targets", [True, False], ids=["targets", "no-targets"])
+def test_informed_skips_a_detached_slice_of_concatenated_heads(targets: bool) -> None:
+    m = _CatMeanVar()
+    x = torch.randn(4, 3)
+    batch = Batch(x, torch.randn(4, 1)) if targets else Batch(x)
+    caps = probe(ModelFn.from_module(m), _SliceMean(), batch)
+
+    assert caps.connected == _names(m, "body.", "mean.", "var.")
+    assert caps.informed == _names(m, "body.", "mean.")
+    assert "informed" not in caps.failures
+
+
+def test_informed_skips_a_whole_dead_relu_layer() -> None:
+    """The dead layer's gradient is all zero, and so is the next weight's (its input is 0)."""
+
+    m = nn.Sequential(nn.Linear(3, 4), nn.ReLU(), nn.Linear(4, 2))
+
+    with torch.no_grad():
+        m[0].weight.zero_()
+        m[0].bias.fill_(-1.0)
+
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.connected == _names(m, "0.", "2.")
+    assert caps.informed == {"2.bias"}
+
+
+def test_informed_keeps_a_layer_with_a_few_dead_units() -> None:
+    m = nn.Sequential(nn.Linear(3, 4), nn.ReLU(), nn.Linear(4, 2))
+
+    with torch.no_grad():
+        m[0].weight[:2].zero_()
+        m[0].bias[:2].fill_(-1.0)
+        m[0].bias[2:].fill_(10.0)
+
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.informed == _names(m, "0.", "2.")
+
+
+def test_informed_frozen_and_tied() -> None:
+    m = _Tied()
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.informed == {"body.weight", "body.bias", "head.weight", "emb.weight"}
+
+
+def test_informed_keeps_existing_gradients_and_sets_none() -> None:
+    m = nn.Sequential(nn.Linear(3, 4), nn.Tanh(), nn.Linear(4, 2))
+    m[0].weight.grad = torch.full_like(m[0].weight, 7.0)
+
+    probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert torch.equal(m[0].weight.grad, torch.full_like(m[0].weight, 7.0))
+    assert all(p.grad is None for k, p in m.named_parameters() if k != "0.weight")
+
+    direct = probe(ModelFn(lambda _p, x: m(x), m), Gauss(), _batch(), params={})
+
+    assert direct.informed == _names(m, "0.", "2.")
+    assert torch.equal(m[0].weight.grad, torch.full_like(m[0].weight, 7.0))
+    assert all(p.grad is None for k, p in m.named_parameters() if k != "0.weight")
+
+
+def test_informed_none_when_the_backward_fails() -> None:
+    class NoBackward(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx: Any, x: Tensor) -> Tensor:
+            return x.clone()
+
+        @staticmethod
+        def backward(ctx: Any, g: Tensor) -> Tensor:
+            raise RuntimeError("no backward here")
+
+    class M(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = nn.Linear(3, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            out = NoBackward.apply(self.lin(x))
+            assert isinstance(out, Tensor)
+
+            return out
+
+    m = M()
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.connected == _names(m, "lin.")
+    assert caps.informed is None
+    assert caps.failures["informed"] == "RuntimeError: no backward here"
+    assert all(p.grad is None for p in m.parameters())
+
+
+class _FrozenDirect(nn.Module):
+    """A frozen head whose forward reads its weight directly."""
+
+    def __init__(self, fail: bool = False) -> None:
+        super().__init__()
+        self.body = nn.Linear(3, 4)
+        self.head = nn.Linear(4, 2)
+        self.head.requires_grad_(False)
+        self.fail = fail
+
+    def forward(self, x: Tensor) -> Tensor:
+        if self.fail and torch.is_grad_enabled():
+            raise RuntimeError("fails with gradients")
+
+        return F.linear(torch.tanh(self.body(x)), self.head.weight, self.head.bias)
+
+
+def test_frozen_parameters_read_directly_are_connected_and_informed() -> None:
+    m = _FrozenDirect()
+    flags = {k: p.requires_grad for k, p in m.named_parameters()}
+    caps = probe(ModelFn(lambda _p, x: m(x), m), Gauss(), _batch(), params={})
+
+    assert caps.connected == _names(m, "body.", "head.")
+    assert caps.informed == _names(m, "body.", "head.")
+    assert {k: p.requires_grad for k, p in m.named_parameters()} == flags
+    assert all(p.grad is None for p in m.parameters())
+
+
+def test_frozen_flags_restored_when_the_forward_raises() -> None:
+    m = _FrozenDirect(fail=True)
+    flags = {k: p.requires_grad for k, p in m.named_parameters()}
+    caps = probe(ModelFn(lambda _p, x: m(x), m), Gauss(), _batch(), params={})
+
+    assert caps.connected is None and caps.informed is None
+    assert "connected" in caps.failures and "informed" in caps.failures
+    assert {k: p.requires_grad for k, p in m.named_parameters()} == flags
+
+
+def test_capabilities_informed_defaults_to_none() -> None:
+    assert Capabilities().informed is None
+
+
+def test_connected_skips_integer_parameters() -> None:
+    class WithIndex(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.head = nn.Linear(3, 2)
+            self.index = nn.Parameter(torch.arange(2), requires_grad=False)
+
+        def forward(self, x: Tensor) -> Tensor:
+            return self.head(x)[:, self.index]
+
+    m = WithIndex()
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.connected == _names(m, "head.")
+    assert caps.informed == _names(m, "head.")

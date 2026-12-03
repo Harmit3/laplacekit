@@ -278,6 +278,11 @@ class Capabilities:
             sample, else the outputs themselves. A parameter used only under `no_grad`, or
             in a branch the outputs don't use, is missing. `None` when there is no module
             or the check failed (see `failures["connected"]`).
+        informed: Parameter names whose gradient of the same quantity, on the probed
+            examples, is not all zero, with every name of a tied tensor. A subset of
+            `connected` that also drops a layer behind a ReLU that is all zero, or a head
+            whose output the likelihood slices off and detaches. `None` as for `connected`
+            (see `failures["informed"]`).
     """
 
     vjp: bool = static(default=False)
@@ -292,6 +297,7 @@ class Capabilities:
     probed: frozenset[str] | None = static(default=None)
     selected: frozenset[str] = static(default=frozenset())
     connected: frozenset[str] | None = static(default=None)
+    informed: frozenset[str] | None = static(default=None)
 
     @staticmethod
     def unprobed() -> "Capabilities":

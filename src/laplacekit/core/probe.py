@@ -244,9 +244,11 @@ def probe(
     module parameter, frozen ones included, to record which parameters the outputs
     depend on (`connected`). It follows the likelihood's `log_prob` at the targets, or at
     targets drawn with a fixed generator when the batch has none and the likelihood can
-    sample, else the sum of the floating outputs. It walks the autograd graph without a
-    backward, so no `.grad` is set. A failure of this pass is recorded under
-    `"connected"`.
+    sample, else the sum of the floating outputs. A walk of the autograd graph gives
+    `connected`, and one backward from the same scalar gives `informed`, the parameters
+    whose gradient is not all zero. Frozen parameters require gradients during this pass
+    only, and no `.grad` is left changed. Failures are recorded under `"connected"` and
+    `"informed"`.
 
     A `HasOutputCheck` likelihood (each such leaf of a tree) checks the order pass's
     outputs, with or without targets, before any transform is tried; what it raises
@@ -270,7 +272,7 @@ def probe(
     Returns:
         The `Capabilities`: which transforms work, with the failure messages of those that
         don't, the module order, the hooked Linear and Conv2d types, the event size, the
-        tied names, the probed and selected names, and the connected names.
+        tied names, the probed and selected names, and the connected and informed names.
 
     Raises:
         StructureError: The likelihood is a mapping and the outputs or targets are not
@@ -297,7 +299,7 @@ def probe(
         chosen = params
 
     order, fired, event_size = _order_pass(model, lik, chosen, inputs, targets, n, failures, batch)
-    connected = _connected(model, lik, inputs, targets, failures)
+    connected, informed = _connected(model, lik, inputs, targets, failures)
 
     if params is not None and not params:
         for name in TRANSFORMS:
@@ -319,6 +321,7 @@ def probe(
         probed=frozenset(params) if params is not None else None,
         selected=_selected(params),
         connected=connected,
+        informed=informed,
     )
 
 
@@ -403,26 +406,27 @@ def _connected(
     inputs: PyTree,
     targets: PyTree | None,
     failures: dict[str, str],
-) -> frozenset[str] | None:
-    """Names of the module parameters the outputs depend on, or `None`.
+) -> tuple[frozenset[str] | None, frozenset[str] | None]:
+    """Names of the module parameters the outputs depend on, and those with a gradient.
 
-    `None` without a module, or when the pass fails; the failure goes to
-    `failures["connected"]`. A `StructureError` propagates.
+    Each is `None` without a module, or when its part of the pass fails; the failure goes
+    to `failures["connected"]` or `failures["informed"]` (both when the forward fails). A
+    `StructureError` propagates.
     """
 
     module = model.module
 
     if module is None:
-        return None
+        return None, None
 
     try:
-        return _reachable_names(model, module, lik, inputs, targets)
+        return _reachable_names(model, module, lik, inputs, targets, failures)
     except StructureError:
         raise
     except Exception as e:  # noqa: BLE001
-        failures["connected"] = _failure(e)
+        failures["connected"] = failures["informed"] = _failure(e)
 
-        return None
+        return None, None
 
 
 def _reachable_names(
@@ -431,12 +435,13 @@ def _reachable_names(
     lik: LikelihoodTree,
     inputs: PyTree,
     targets: PyTree | None,
-) -> frozenset[str]:
-    """One forward with gradients on leaf copies of every parameter, then a graph walk.
+    failures: dict[str, str],
+) -> tuple[frozenset[str], frozenset[str] | None]:
+    """One forward with gradients on leaf copies of every parameter, a graph walk, a backward.
 
     The copies share storage with the parameters, so nothing is cloned or changed. A
-    forward that reads the module's own parameters instead is seen too, for those that
-    require gradients.
+    forward that reads the module's own parameters instead is seen too: frozen ones
+    require gradients during the pass, and every flag and `.grad` is restored after.
     """
 
     names: dict[int, list[str]] = {}
@@ -444,23 +449,75 @@ def _reachable_names(
     for name, p in module.named_parameters(remove_duplicate=False):
         names.setdefault(id(p), []).append(name)
 
-    leaves = {k: v.detach().requires_grad_() for k, v in module.named_parameters()}
-    nodes: dict[Node, list[str]] = {}
+    # Integer parameters can't require gradients: passed as they are, never connected.
+    params = dict(module.named_parameters())
+    originals = {k: p for k, p in params.items() if p.is_floating_point() or p.is_complex()}
+    frozen = [p for p in originals.values() if not p.requires_grad]
+    saved = [(p, p.grad) for p in originals.values()]
 
-    for k, leaf in leaves.items():
-        nodes[get_gradient_edge(leaf).node] = names[id(module.get_parameter(k))]
+    try:
+        for p in frozen:
+            p.requires_grad_(True)
 
-    for p in module.parameters():
-        if p.requires_grad:
-            nodes[get_gradient_edge(p).node] = names[id(p)]
+        for p in originals.values():
+            p.grad = None
 
-    with torch.enable_grad():
-        f = model(leaves, inputs)
-        root = _connectivity_root(lik, f, targets)
+        leaves = {k: v.detach().requires_grad_() for k, v in originals.items()}
+        passed = {**params, **leaves}
+        tensors = [(leaf, names[id(originals[k])]) for k, leaf in leaves.items()]
+        tensors += [(p, names[id(p)]) for p in originals.values()]
+        nodes = {get_gradient_edge(t).node: found for t, found in tensors}
 
-    reached = _graph_nodes(root)
+        with torch.enable_grad():
+            f = model(passed, inputs)
+            root = _connectivity_root(lik, f, targets)
 
-    return frozenset(n for node, found in nodes.items() if node in reached for n in found)
+        reached = _graph_nodes(root)
+        connected = frozenset(n for node, found in nodes.items() if node in reached for n in found)
+
+        try:
+            informed: frozenset[str] | None = _informed(root, tensors)
+        except Exception as e:  # noqa: BLE001
+            failures["informed"] = _failure(e)
+            informed = None
+
+        return connected, informed
+    finally:
+        for p in frozen:
+            p.requires_grad_(False)
+
+        for p, g in saved:
+            p.grad = g
+
+
+def _informed(root: Tensor, tensors: list[tuple[Tensor, list[str]]]) -> frozenset[str]:
+    """Names of the `tensors` whose gradient of `root` is not all zero.
+
+    One backward. Each leaf's hook records whether its gradient has a nonzero entry and
+    then drops the gradient, so at most about one parameter's gradient is held at a time,
+    never the full set.
+    """
+
+    found: set[str] = set()
+    handles: list[RemovableHandle] = []
+
+    def hook(t: Tensor, names: list[str]) -> None:
+        if t.grad is not None and bool(t.grad.ne(0).any()):
+            found.update(names)
+
+        t.grad = None
+
+    try:
+        for t, names in tensors:
+            handles.append(t.register_post_accumulate_grad_hook(partial(hook, names=names)))
+
+        if root.requires_grad:
+            root.backward()
+    finally:
+        for h in handles:
+            h.remove()
+
+    return frozenset(found)
 
 
 def _connectivity_root(lik: LikelihoodTree, f: PyTree, targets: PyTree | None) -> Tensor:
