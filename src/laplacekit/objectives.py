@@ -15,8 +15,7 @@ from laplacekit.core import (
     Batch,
     CapabilityError,
     FunctionPosterior,
-    HasMask,
-    Inputs,
+    HasTargetMask,
     LaplacePosterior,
     Objective,
     Posterior,
@@ -24,6 +23,7 @@ from laplacekit.core import (
     StructureError,
     WeightPosterior,
     generator_for_batch,
+    position_mask,
     spawn_generator,
 )
 from laplacekit.data import Data, as_data
@@ -86,12 +86,15 @@ def predictive_nll(
 
     where $p(\cdot \mid x_n, \mathcal{D})$ is the predictive distribution.
 
-    With a single `HasMask` likelihood the masked positions drop out, as in `core.log_prob`
-    with inputs. The mask reads the outputs at the mean, which costs one extra model call
-    per batch for a weight-space posterior and one extra `at(inputs)` for a function posterior. The
-    built-in `Categorical` and `from_log_prob` without `mask_fn` skip it. The mask covers
-    the leading axes of the log-probabilities of the distribution under any `Independent`
-    wrappers.
+    The positions the posterior's likelihood masks drop out of the sums, as in
+    `core.log_prob`: the `HasMask` mask of the inputs and the `HasTargetMask` mask of the
+    targets (`Categorical(ignore_index=255)`, say). Masked targets are replaced by
+    `valid_targets` before the predictive evaluates them. The mask reads the outputs at the
+    mean, which costs one extra model call per batch for a weight-space posterior and one
+    extra `at(inputs)` for a function posterior. The built-in `Categorical` without
+    `mask_fn` and `ignore_index`, and `from_log_prob` without `mask_fn`, skip it. The mask
+    covers the leading axes of the log-probabilities of the distribution under any
+    `Independent` wrappers.
 
     Args:
         data: Data with targets, in any form `lk.laplace` takes: a list or `DataLoader`
@@ -120,11 +123,8 @@ def predictive_nll(
         n = 0
 
         for b in data:
-            if b.targets is None:
-                raise ValueError("predictive_nll needs batches with targets")
-
+            y = _targets("predictive_nll", b)
             d = pred(posterior, b.inputs, generator=generator_for_batch(root, n))
-            y = cast(torch.Tensor, b.targets)
             want = d.batch_shape + d.event_shape
 
             if y.shape != want:
@@ -133,7 +133,8 @@ def predictive_nll(
                     f"batch and event shapes), got {tuple(y.shape)}"
                 )
 
-            mask = _mask(posterior, b.inputs)
+            mask = _mask(posterior, b)
+            y = _valid(posterior, y)
 
             if mask is None:
                 total = total - d.log_prob(y).sum()
@@ -147,31 +148,52 @@ def predictive_nll(
     return objective
 
 
-def _mask(posterior: Posterior, inputs: Inputs) -> Tensor | None:
-    """The likelihood's mask at the outputs at the mean, or None without one."""
+def _mask(posterior: Posterior, b: Batch) -> Tensor | None:
+    """The likelihood's position mask for batch `b`, at the outputs at the mean.
+
+    None for a posterior without a likelihood, or a likelihood that masks nothing.
+    """
 
     if not isinstance(posterior, WeightPosterior | FunctionPosterior):
         return None
 
     lik = posterior.likelihood
 
-    if not isinstance(lik, HasMask) or not _can_mask(lik):
+    if not _can_mask(lik):
         return None
 
     with torch.no_grad():
         if isinstance(posterior, FunctionPosterior):
-            f = posterior.at(inputs).mean
+            f = posterior.at(b.inputs).mean
         else:
-            f = posterior.model(posterior.mean, inputs)
+            f = posterior.model(posterior.mean, b.inputs)
 
-    mask = lik.mask(f, inputs)
+    return position_mask(lik, f, b.inputs, targets=b.targets)
 
-    if mask is not None and mask.dtype != torch.bool:
+
+def _valid(posterior: Posterior, y: Tensor) -> Tensor:
+    """`y` with the masked targets inside the support, by the likelihood's `valid_targets`."""
+
+    if not isinstance(posterior, WeightPosterior | FunctionPosterior):
+        return y
+
+    lik = posterior.likelihood
+
+    return cast(Tensor, lik.valid_targets(y)) if isinstance(lik, HasTargetMask) else y
+
+
+def _on_leading(name: str, mask: Tensor, like: Tensor) -> Tensor:
+    """`mask` on the leading axes of `like`, broadcast to its shape."""
+
+    if mask.ndim > like.ndim or mask.shape != like.shape[: mask.ndim]:
         raise StructureError(
-            f"{type(lik).__name__}.mask returned a {mask.dtype} tensor; the mask must be bool"
+            f"{name}: the likelihood's mask is shaped {tuple(mask.shape)}, but it must "
+            f"cover the leading axes of {tuple(like.shape)}"
         )
 
-    return mask
+    mask = mask.reshape(*mask.shape, *([1] * (like.ndim - mask.ndim))).to(like.device)
+
+    return mask.expand_as(like)
 
 
 def _masked_log_prob(d: Distribution, y: Tensor, mask: Tensor) -> Tensor:
@@ -185,15 +207,7 @@ def _masked_log_prob(d: Distribution, y: Tensor, mask: Tensor) -> Tensor:
 
     lp = d.log_prob(y)
 
-    if mask.ndim > lp.ndim or mask.shape != lp.shape[: mask.ndim]:
-        raise StructureError(
-            f"predictive_nll: the likelihood's mask is shaped {tuple(mask.shape)}, but it must "
-            f"cover the leading axes of the log-probabilities {tuple(lp.shape)}"
-        )
-
-    mask = mask.reshape(*mask.shape, *([1] * (lp.ndim - mask.ndim))).to(lp.device)
-
-    return torch.where(mask, lp, 0)
+    return torch.where(_on_leading("predictive_nll", mask, lp), lp, 0)
 
 
 def _probs(name: str, d: Distribution) -> tuple[Tensor, bool]:
@@ -281,7 +295,8 @@ def brier(
     where $j$ runs over classes (against one-hot class indices $t$) for a `Categorical`
     predictive, or over outputs for a `Bernoulli` one, and over positions. A two-class
     `Categorical` therefore gives twice the Brier score of the matching single-output
-    `Bernoulli`. Every position counts: a likelihood's mask is not applied.
+    `Bernoulli`. The positions the posterior's likelihood masks drop out, as in
+    `predictive_nll`.
 
     Args:
         data: Data with targets, in any form `lk.laplace` takes: a list or `DataLoader`
@@ -299,8 +314,9 @@ def brier(
         The objective, a function of a posterior to a 0-dim tensor. When called, it raises
         `CapabilityError` for a predictive distribution other than a `Categorical` or a
         `Bernoulli` (under any `Independent` wrappers), `StructureError` for targets of
-        another shape, and `ValueError` for a batch without targets, non-integer or
-        out-of-range class indices, or Bernoulli targets outside $[0, 1]$.
+        another shape or a mask as in `predictive_nll`, and `ValueError` for a batch
+        without targets, non-integer or out-of-range class indices (`ignore_index` aside),
+        or Bernoulli targets outside $[0, 1]$.
     """
 
     data = _batches(data, "brier")
@@ -315,14 +331,20 @@ def brier(
             y = _targets("brier", b)
             d = pred(posterior, b.inputs, generator=generator_for_batch(root, n))
             p, classes = _probs("brier", d)
+            mask = _mask(posterior, b)
+            y = _valid(posterior, y)
             _check_targets("brier", p, classes, y)
 
             if classes:
                 target = torch.nn.functional.one_hot(y.long(), p.shape[-1]).to(p)
+                err = ((p - target) ** 2).sum(-1)
             else:
-                target = y.to(p)
+                err = (p - y.to(p)) ** 2
 
-            total = total + ((p - target) ** 2).sum()
+            if mask is not None:
+                err = torch.where(_on_leading("brier", mask, err), err, 0)
+
+            total = total + err.sum()
             n += b.size
 
         return total / n
@@ -349,9 +371,10 @@ def ece(
         - \operatorname{conf}(S_b) \right|.
     $$
 
-    Binning follows `torchmetrics`: a confidence of exactly 1.0 forms its own bin. Every
-    position counts: a likelihood's mask is not applied. The value is detached, so tune it
-    with `lk.GridSearch`, not `lk.Minimize`.
+    Binning follows `torchmetrics`: a confidence of exactly 1.0 forms its own bin. The
+    positions the posterior's likelihood masks are left out, as in `predictive_nll`, so
+    $M$ counts the rest. The value is detached, so tune it with `lk.GridSearch`, not
+    `lk.Minimize`.
 
     Args:
         data: Data with targets, in any form `lk.laplace` takes, checked as in `brier`.
@@ -390,6 +413,8 @@ def ece(
                 d = pred(posterior, b.inputs, generator=generator_for_batch(root, n))
                 p, classes = _probs("ece", d)
                 n += b.size
+                mask = _mask(posterior, b)
+                y = _valid(posterior, y)
                 _check_targets("ece", p, classes, y)
 
                 if classes:
@@ -398,7 +423,12 @@ def ece(
                 else:
                     conf, hit = p, y.to(p)
 
-                conf, hit = conf.reshape(-1).contiguous(), hit.reshape(-1).contiguous()
+                if mask is None:
+                    conf, hit = conf.reshape(-1).contiguous(), hit.reshape(-1).contiguous()
+                else:
+                    keep = _on_leading("ece", mask, conf)
+                    conf, hit = conf[keep], hit[keep]
+
                 edges = torch.linspace(0, 1, n_bins + 1, dtype=conf.dtype, device=conf.device)
                 idx = torch.bucketize(conf, edges, right=True) - 1
 

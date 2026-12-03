@@ -65,6 +65,7 @@ from laplacekit.core.likelihoods import (
     observed_output_hessian,
     output_hessian,
     output_mask,
+    position_mask,
     sample,
 )
 from laplacekit.core.model import ModelFn, tied_names
@@ -169,6 +170,7 @@ __all__ = [
     "observed_output_hessian",
     "output_hessian",
     "output_mask",
+    "position_mask",
     "sample",
     "DEFAULT_OUTPUT_SAMPLES",
     "Batch",

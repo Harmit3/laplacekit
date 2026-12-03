@@ -16,6 +16,7 @@ from laplacekit.core import (
     HasOutputHessian,
     HasSample,
     HasTargetCheck,
+    HasTargetMask,
     Requirements,
     StructureError,
     can_sample,
@@ -684,3 +685,82 @@ def test_gaussian_per_output_fit_stat_refuses_mis_shaped_targets() -> None:
 
     with pytest.raises(StructureError, match=r"\(6, 3\).*\(6, 1\)"):
         lik.fit_stat(f, torch.randn(6, 1), None)
+
+
+# --- Categorical(ignore_index=...) -------------------------------------------------------
+
+
+def _by_hand(f: Tensor, at: Tensor, class_dim: int) -> Tensor:
+    """log softmax(f)[at] per position, the class axis at `class_dim`."""
+
+    lp = F.log_softmax(f, class_dim).movedim(class_dim, -1)
+
+    return lp.gather(-1, at.long().unsqueeze(-1)).squeeze(-1)
+
+
+@pytest.mark.parametrize("dtype", [torch.uint8, torch.long])
+def test_categorical_ignore_index_on_void_pixels(dtype) -> None:
+    torch.manual_seed(0)
+    f = torch.randn(2, 3, 4, 5)  # [N, C, H, W]
+    y = torch.randint(0, 3, (2, 4, 5)).to(dtype)
+    y[0, 1, 2] = y[1, 3, 0] = 255
+    lik = Categorical(class_dim=1, ignore_index=255)
+
+    assert isinstance(lik, HasTargetMask)
+
+    lik.check_targets(y)
+
+    keep = lik.target_mask(y)
+    assert keep is not None
+    assert torch.equal(keep, y != 255)
+    assert int((~keep).sum()) == 2
+
+    valid = cast(Tensor, lik.valid_targets(y))
+    assert valid.dtype == dtype
+    assert torch.equal(valid, torch.where(y == 255, 0, y))
+
+    # Unmasked: the ignored positions are evaluated at class 0, nothing is zeroed.
+    zeroed = torch.where(y == 255, 0, y)
+    torch.testing.assert_close(lik.log_prob(f, y), _by_hand(f, zeroed, 1))
+
+    # The core masks them.
+    want = (_by_hand(f, zeroed, 1) * keep).sum((1, 2))
+    torch.testing.assert_close(log_prob(lik, f, y), want)
+
+
+def test_categorical_ignore_index_on_tokens() -> None:
+    torch.manual_seed(0)
+    f = torch.randn(3, 6, 4)  # [N, T, C]
+    y = torch.randint(0, 4, (3, 6))
+    y[:, 4:] = -100
+    lik = Categorical(ignore_index=-100)
+
+    lik.check_targets(y)
+
+    want = (_by_hand(f, torch.where(y == -100, 0, y), -1) * (y != -100)).sum(1)
+    torch.testing.assert_close(log_prob(lik, f, y), want)
+
+
+def test_categorical_ignore_index_needs_targets() -> None:
+    assert Categorical().target_mask(None) is None
+    assert Categorical().target_mask(torch.tensor([0, 1])) is None
+
+    with pytest.raises(CapabilityError) as info:
+        Categorical(ignore_index=255).target_mask(None)
+
+    assert str(info.value) == (
+        "Categorical(ignore_index=255) needs targets in every batch to leave the ignored "
+        "positions out"
+    )
+
+
+def test_categorical_ignore_index_inside_the_classes_keeps_drawn_targets() -> None:
+    """With a real class ignored, a drawn target of that class is evaluated as drawn."""
+
+    torch.manual_seed(0)
+    f = torch.randn(5, 3)
+    drawn = torch.tensor([0, 1, 2, 1, 1])
+
+    torch.testing.assert_close(
+        Categorical(ignore_index=1).log_prob(f, drawn), _by_hand(f, drawn, -1)
+    )

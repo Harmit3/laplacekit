@@ -174,13 +174,12 @@ def _unsupported(lik: Likelihood) -> str | None:
     """Why KFAC can't fit `lik`, or None when it can."""
 
     if isinstance(lik, Categorical):
-        if lik.mask_fn is not None:
+        if lik.mask_fn is not None or lik.ignore_index is not None:
             # Masking the output only zeroes the gradient factor's rows; its normalisation and the
             # whole input factor still count every position, and Curvlinops 3.0.1 can't drop any.
             return (
-                "KFAC can't fit a Categorical with mask_fn: Curvlinops 3.0.1 sums the input "
-                "factor over every position, padding included, and has no option to leave "
-                "positions out; use DenseGGN or DiagGGN, or a Categorical without mask_fn"
+                "KFAC doesn't support masks, so it can't fit a Categorical with mask_fn or "
+                'ignore_index; use DenseGGN(fisher="mc") or DiagGGN(fisher="mc")'
             )
 
         return None if lik.class_dim == -1 else "KFAC needs Categorical with class_dim=-1"
@@ -312,8 +311,8 @@ class KFAC:
     is per sequence.
 
     Per-example weights are not supported. Masked likelihoods
-    (`Categorical(mask_fn=...)`) are refused: Curvlinops builds the input factor from
-    every position's layer input and can't leave padding out. Tied tensors are refused,
+    (`Categorical(mask_fn=...)` or `Categorical(ignore_index=...)`) are refused: use
+    `DenseGGN(fisher="mc")` or `DiagGGN(fisher="mc")` for them. Tied tensors are refused,
     since the hooks see only the layer's own use.
 
     Args:
@@ -355,7 +354,8 @@ class KFAC:
 
         Args:
             likelihood: The likelihood, or None to skip its check. KFAC takes `Gaussian`,
-                `Bernoulli`, and `Categorical` with `class_dim=-1` and no `mask_fn`.
+                `Bernoulli`, and `Categorical` with `class_dim=-1`, no `mask_fn` and no
+                `ignore_index`.
             caps: The probe's capabilities, read for the tied tensors `caps.tied`. None
                 skips the tie check.
             names: Parameter names. A name of a tied tensor is refused: the hooks see only

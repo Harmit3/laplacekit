@@ -690,6 +690,41 @@ def _masked(
     return MaskedOutputHessian(hess, mask, event_axes=axes)
 
 
+def position_mask(
+    lik: Likelihood,
+    f: Outputs,
+    /,
+    inputs: Inputs | None = None,
+    *,
+    targets: Targets | None = None,
+) -> Tensor | None:
+    """The likelihood's mask over positions, shaped like the output of `lik.log_prob`.
+
+    The mask is the `HasMask` mask AND the `HasTargetMask` mask, checked as in
+    `output_mask`. Use it where log-probabilities are per position, such as a predictive
+    distribution's; `output_mask` spreads it over the entries of f.
+
+    Args:
+        lik: The likelihood.
+        f: Model outputs for a batch, a single tensor.
+        inputs: The batch's inputs. Without `inputs` the `HasMask` mask is not applied.
+        targets: The batch's targets, for `HasTargetMask`. `None` means the batch has none.
+
+    Returns:
+        A bool tensor shaped like f without its event axes, True where a position counts.
+        `None` when no mask applies or every position counts.
+
+    Raises:
+        CapabilityError: The likelihood needs targets to mask, and `targets` is `None`.
+        StructureError: A mask is not bool, the two masks differ in shape, or the mask is
+            not shaped like `f` without its event axes.
+    """
+
+    found = _position_mask(lik, f, inputs, targets)
+
+    return None if found is None else found[0]
+
+
 def output_mask(
     lik: Likelihood,
     f: Outputs,

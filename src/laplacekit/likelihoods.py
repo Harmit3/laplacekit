@@ -19,6 +19,7 @@ from torch.func import vmap
 
 from laplacekit.core import (
     MAX_DENSE_EVENT,
+    CapabilityError,
     HasMask,
     HasTargetMask,
     Inputs,
@@ -89,11 +90,19 @@ class Categorical:
     Targets are class indices, shaped like $f$ without the class axis. `log_prob` is per
     position, shaped like the targets.
 
+    `ignore_index` leaves out the positions with that label, such as the void pixels (255)
+    of a segmentation map or the ignored tokens (-100) of a language model. They drop out
+    of the data fit, every curvature and the metrics in `lk.objectives`. `lik.log_prob`
+    alone doesn't mask; `lk.core.log_prob` does.
+
     Args:
         class_dim: The class axis of $f$. The default is the last axis.
         mask_fn: `mask_fn(f, inputs)` returns a bool tensor shaped like the targets, False
             at positions that don't count (padding, say), or None when every position
             counts. Without it, every position counts.
+        ignore_index: The label of the positions that don't count, inside the class range
+            or not. Each batch then needs targets. With `mask_fn` too, a position counts
+            when both say so.
 
     Raises:
         StructureError: `class_dim` is 0, the batch axis.
@@ -101,6 +110,7 @@ class Categorical:
 
     class_dim: int = static(default=-1)
     mask_fn: Callable[[Outputs, Inputs], Tensor | None] | None = static(default=None)
+    ignore_index: int | None = static(default=None)
 
     def __post_init__(self) -> None:
         if self.class_dim == 0:
@@ -113,7 +123,7 @@ class Categorical:
         """Raise `ValueError` unless the targets are integer class indices.
 
         A torch `Categorical` casts float targets to integers, so `1.7` would count as
-        class 1.
+        class 1. Any integer dtype passes, `uint8` included, and so does `ignore_index`.
 
         Args:
             y: The batch's targets.
@@ -128,7 +138,10 @@ class Categorical:
             )
 
     def log_prob(self, f: Outputs, y: Targets, /) -> Tensor:
-        r"""$\log q_y$ at each position.
+        r"""$\log q_y$ at each position, with no mask applied.
+
+        A label `ignore_index` outside the class range is evaluated as class 0. Nothing is
+        zeroed here: `lk.core.log_prob` applies the mask, taken from the batch's targets.
 
         Args:
             f: Model outputs for a batch.
@@ -141,7 +154,57 @@ class Categorical:
             StructureError: `y` is not shaped like $f$ without the class axis.
         """
 
+        ft = cast(Tensor, f)
+        ignore = self.ignore_index
+
+        # A drawn target of a real class stays as drawn: only an out-of-range label needs a
+        # stand-in for the torch distribution.
+        if ignore is not None and not 0 <= ignore < ft.shape[self.class_dim]:
+            y = self.valid_targets(y)
+
         return default_log_prob(self, f, y)
+
+    def target_mask(self, y: Targets | None, /) -> Tensor | None:
+        """`y != ignore_index`, or None without `ignore_index`.
+
+        Args:
+            y: The batch's targets, or `None` when the batch has none.
+
+        Returns:
+            A bool tensor shaped like the targets, True where a position counts, or `None`
+            without `ignore_index`.
+
+        Raises:
+            CapabilityError: `ignore_index` is set and `y` is `None`.
+        """
+
+        if self.ignore_index is None:
+            return None
+
+        if y is None:
+            raise CapabilityError(
+                f"Categorical(ignore_index={self.ignore_index}) needs targets in every batch "
+                "to leave the ignored positions out"
+            )
+
+        return cast(Tensor, y) != self.ignore_index
+
+    def valid_targets(self, y: Targets, /) -> Targets:
+        """The targets with class 0 at the ignored positions, in their own dtype.
+
+        Args:
+            y: The batch's targets.
+
+        Returns:
+            `y` without `ignore_index`, or `y` itself without `ignore_index` set.
+        """
+
+        if self.ignore_index is None:
+            return y
+
+        t = cast(Tensor, y)
+
+        return torch.where(t == self.ignore_index, 0, t)
 
     def distribution(self, f: Outputs, /) -> Distribution:
         """A torch `Categorical` with logits $f$, the class axis moved last.
@@ -760,15 +823,18 @@ def from_log_prob(
 def _can_mask(lik: Likelihood, /) -> bool:
     """False for a likelihood whose mask is always None, known without a forward pass.
 
-    That is: neither `HasMask` nor `HasTargetMask`, or the built-in `Categorical` or
-    `LogProb` without `mask_fn`. Exactly those classes: a subclass may define its own
-    `mask`.
+    That is: neither `HasMask` nor `HasTargetMask`, the built-in `Categorical` without
+    `mask_fn` and `ignore_index`, or `LogProb` without `mask_fn`. Exactly those classes: a
+    subclass may define its own masks.
     """
 
     if not isinstance(lik, HasMask | HasTargetMask):
         return False
 
-    if type(lik) is Categorical or type(lik) is LogProb:
+    if type(lik) is Categorical:
+        return lik.mask_fn is not None or lik.ignore_index is not None
+
+    if type(lik) is LogProb:
         return lik.mask_fn is not None
 
     return True

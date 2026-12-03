@@ -19,7 +19,7 @@ from laplacekit.core import (
 )
 from laplacekit.core.likelihoods import DenseOutputHessian
 from laplacekit.curvature import DenseGGN, DenseHessian, DiagGGN, LowRankGGN, default
-from laplacekit.likelihoods import Categorical
+from laplacekit.likelihoods import Categorical, Gaussian
 
 N, C, D = 6, 3, 3
 
@@ -410,21 +410,6 @@ def _kfac_setup():
     return fn, params, caps
 
 
-def test_kfac_refuses_mask():
-    from laplacekit.curvlinops import KFAC
-
-    fn, params, caps = _kfac_setup()
-
-    assert KFAC.supports(Categorical())
-    assert not KFAC.supports(MASKED)
-
-    ctx = FitContext(fn, MASKED, Layout.by_module(params), caps)
-
-    # The refusal says why: Curvlinops' input factor sums over every position.
-    with pytest.raises(CapabilityError, match="mask_fn.*every position.*DenseGGN"):
-        KFAC().init(params, ctx)
-
-
 def test_default_skips_kfac_for_a_masked_likelihood():
     from laplacekit.curvlinops import KFAC
 
@@ -723,7 +708,8 @@ def test_target_mask_is_checked():
 
 def test_has_target_mask_is_public():
     assert isinstance(_IgnoreTwo(), core.HasTargetMask)
-    assert not isinstance(Categorical(), core.HasTargetMask)
+    assert isinstance(Categorical(), core.HasTargetMask)  # masks nothing without ignore_index
+    assert not isinstance(Gaussian(), core.HasTargetMask)
     assert "HasTargetMask" in core.__all__
 
 
@@ -771,3 +757,194 @@ def test_late_likelihood_with_an_active_target_mask_raises(active):
             fit.update(fit.init(), batch)
     else:
         assert fit.update(fit.init(), batch).data_fit is not None
+
+
+# --- Categorical(ignore_index=...) --------------------------------------------------------
+
+
+class PerPixel(nn.Module):
+    """A 1x1-conv net: x [N, D, H, W] -> logits [N, C, H, W]. The mask is data."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.net = nn.Sequential(nn.Conv2d(D, 4, 1), nn.Tanh(), nn.Conv2d(4, C, 1))
+
+    def forward(self, x: Tensor, mask: Tensor) -> Tensor:
+        del mask
+        return self.net(x)
+
+
+def _pixel_run(method, batch: Batch, lik):
+    torch.manual_seed(0)
+    module = PerPixel().double()
+    params = {k: v.detach() for k, v in module.named_parameters()}
+    fn = ModelFn.from_module(module)
+    fit = fit_curvature(fn, lik, params, method, generator=torch.Generator().manual_seed(3))
+    stat = fit.update(fit.init(), batch)
+
+    return stat.curvature.sum, stat.data_fit
+
+
+def _void_pixels(dtype: torch.dtype) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    """Inputs [N, D, 3, 4], targets with 255 at void pixels, the counted pixels, and the
+    targets with random classes at the void pixels instead."""
+
+    g = torch.Generator().manual_seed(21)
+    x = torch.randn(N, D, 3, 4, generator=g, dtype=torch.float64)
+    counts = torch.rand(N, 3, 4, generator=g) < 0.6
+    labels = torch.randint(0, C, (N, 3, 4), generator=g)
+    y = torch.where(counts, labels, 255).to(dtype)
+    garbage = torch.where(counts, labels, torch.randint(0, C, (N, 3, 4), generator=g))
+
+    assert 0 < int(counts.sum()) < counts.numel()
+
+    return x, y, counts, garbage
+
+
+def _pixel_mask(f, inputs):
+    return inputs["mask"]
+
+
+def _same(s, r, ll, rl):
+    for b in r:
+        assert torch.equal(s[b], r[b]), b
+
+    assert torch.equal(ll, rl)
+
+
+@pytest.mark.parametrize("dtype", [torch.uint8, torch.long], ids=str)
+@pytest.mark.parametrize(
+    "method", [DiagGGN(), DiagGGN(fisher="mc"), DenseGGN(fisher="empirical")], ids=repr
+)
+def test_ignore_index_on_void_pixels_matches_mask_fn(method, dtype):
+    x, y, counts, garbage = _void_pixels(dtype)
+    inputs = {"x": x, "mask": counts}
+
+    s, ll = _pixel_run(method, Batch(inputs, y), Categorical(class_dim=1, ignore_index=255))
+    r, rl = _pixel_run(
+        method, Batch(inputs, garbage), Categorical(class_dim=1, mask_fn=_pixel_mask)
+    )
+
+    _same(s, r, ll, rl)
+
+
+@pytest.mark.parametrize("method", [DiagGGN(), DenseGGN(fisher="empirical")], ids=repr)
+def test_ignore_index_on_tokens_matches_mask_fn(method):
+    x, y, counts, garbage = _void_data()
+    y = torch.where(counts, y, -100)
+    inputs = {"x": x, "mask": counts}
+
+    s, ll = _run(method, Batch(inputs, y), Categorical(ignore_index=-100))
+    r, rl = _run(method, Batch(inputs, garbage), MASKED)
+
+    _same(s, r, ll, rl)
+
+
+@pytest.mark.parametrize("method", [DiagGGN(), DiagGGN(fisher="mc")], ids=repr)
+def test_ignore_index_and_mask_fn_both_apply(method):
+    x, y, counts, garbage = _void_data()
+    y = torch.where(counts, y, -100)
+    _, _, padding = _data(5, seed=4)
+    both = counts & padding
+
+    assert 0 < int(both.sum()) < int(counts.sum())
+
+    lik = Categorical(mask_fn=_mask_fn, ignore_index=-100)
+    s, ll = _run(method, Batch({"x": x, "mask": padding}, y), lik)
+    r, rl = _run(method, Batch({"x": x, "mask": both}, garbage), MASKED)
+
+    _same(s, r, ll, rl)
+
+
+@pytest.mark.parametrize("ignore", [0, 1])
+@pytest.mark.parametrize(
+    "method", [DiagGGN(fisher="mc", mc_samples=4), DenseGGN(fisher="mc", mc_samples=4)], ids=repr
+)
+def test_ignore_index_of_a_real_class_with_mc(method, ignore):
+    """Drawn targets of the ignored class still count at the counted positions."""
+
+    g = torch.Generator().manual_seed(12)
+    x = torch.randn(N, 5, D, generator=g, dtype=torch.float64)
+    y = torch.randint(0, C, (N, 5), generator=g)
+    counts = y != ignore
+    inputs = {"x": x, "mask": counts}
+
+    assert 0 < int(counts.sum()) < counts.numel()
+
+    s, ll = _run(method, Batch(inputs, y), Categorical(ignore_index=ignore))
+    r, rl = _run(method, Batch(inputs, y), MASKED)
+
+    _same(s, r, ll, rl)
+
+
+@pytest.mark.parametrize(
+    "lik",
+    [Categorical(ignore_index=255), Categorical(mask_fn=_mask_fn)],
+    ids=["ignore_index", "mask_fn"],
+)
+def test_kfac_refuses_masks(lik):
+    from laplacekit.curvlinops import KFAC
+
+    fn, params, caps = _kfac_setup()
+
+    assert KFAC.supports(Categorical())
+    assert not KFAC.supports(lik)
+
+    with pytest.raises(CapabilityError) as info:
+        KFAC().init(params, FitContext(fn, lik, Layout.by_module(params), caps))
+
+    message = str(info.value)
+
+    assert "mask" in message
+    assert 'DenseGGN(fisher="mc")' in message and 'DiagGGN(fisher="mc")' in message
+    assert "Curvlinops" not in message
+
+
+def test_default_skips_kfac_with_ignore_index():
+    params = {"fc.weight": torch.zeros(3, 2), "fc.bias": torch.zeros(3)}
+    vjp_only = Capabilities(vjp=True, hooked_types={"fc": nn.Linear})
+    lik = Categorical(ignore_index=255)
+
+    assert default(params, vjp_only, likelihood=lik).by_block(["fc"])["fc"] == DiagGGN(fisher="mc")
+
+
+def test_predict_with_ignore_index_on_inputs_only():
+    import laplacekit as lk
+
+    x, y, counts, _ = _void_pixels(torch.uint8)
+    torch.manual_seed(0)
+    module = PerPixel().double()
+    lik = Categorical(class_dim=1, ignore_index=255)
+    data = [Batch({"x": x, "mask": counts}, y)]
+    post = lk.laplace(module, data, lik, hessian_approx=DiagGGN(), hyper_tuner=None)
+
+    inputs = {"x": x, "mask": counts}
+    d = lk.predict(post, inputs)
+
+    assert d.batch_shape == (N, 3, 4)
+    assert torch.isfinite(d.probs).all()
+
+    draws = lk.sample_outputs(post, inputs, 3, generator=torch.Generator().manual_seed(0))
+
+    assert draws.shape == (3, N, C, 3, 4)
+
+
+def test_position_mask_is_shaped_like_log_prob():
+    f = torch.randn(N, C, 3, 4)
+    y = torch.randint(0, C, (N, 3, 4))
+    y[0, 0, 0] = 255
+    keep = torch.rand(N, 3, 4) < 0.5
+    lik = Categorical(class_dim=1, mask_fn=_mask_fn, ignore_index=255)
+
+    got = core.position_mask(lik, f, {"mask": keep}, targets=y)
+
+    assert got is not None
+    assert torch.equal(got, keep & (y != 255))
+    assert torch.equal(core.position_mask(lik, f, targets=y), y != 255)
+    assert core.position_mask(Categorical(class_dim=1), f, targets=y) is None
+
+    with pytest.raises(CapabilityError, match="needs targets"):
+        core.position_mask(lik, f, {"mask": keep})
+
+    with pytest.raises(StructureError, match=r"shaped \(6, 3, 4\)"):
+        core.position_mask(lik, f, {"mask": keep[:, :2]}, targets=y[:, :2])
