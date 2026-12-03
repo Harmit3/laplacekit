@@ -1116,6 +1116,9 @@ def test_versions_taken_again_with_param_versions(subset):
 
     copied = lk.core.tree_map(lambda t: t.clone() if isinstance(t, torch.Tensor) else t, post)
 
+    # The fit's versions hold only fixed parameters, so a copy passes without taking them again.
+    torch.testing.assert_close(lk.predict_outputs(copied, x).variance, want)
+
     for p in (post, copied):
         again = lk.replace(p, versions=lk.core.param_versions(p.model, p.mean))
 

@@ -490,8 +490,10 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
         versions: Version counters at fit time, by parameter name (see `check_versions`). A
             name in `mean` is compared with the mean's tensor, any other with the module's
             parameter. The fit records only the module's other, fixed parameters, since the
-            mean is the posterior's own copy. `lk.core.param_versions(model, mean)` gives
-            valid versions, for example after copying the posterior's tensors.
+            mean is the posterior's own copy, so copying the posterior's tensors (`.to()`)
+            keeps them valid. `lk.core.param_versions(model, mean)` also gives versions the
+            check accepts, but from the current counters: call `check_versions` before
+            taking them, or a change since the fit goes unnoticed.
     """
 
     model: ModelFn = static()
