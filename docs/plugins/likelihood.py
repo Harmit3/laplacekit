@@ -11,7 +11,7 @@
 # [Protocols in one page](protocols.py) shows how.
 # :::
 #
-# A likelihood needs one method, `log_prob(f, y)`, which returns $\log p(y \mid f)$ per example, shaped `[N]`.
+# A likelihood needs one method, `log_prob(f, y)`, which returns $\log p(y \mid f)$ per example, shaped `[N]` (or `[N, *positions]`, which the core sums over positions).
 # Each optional hook unlocks more methods:
 #
 # ```python
@@ -475,7 +475,8 @@ print(f"observed: relative error {rel_err(observed):.1e}")
 # `target_mask(y)` returns False at the ignored positions, and `valid_targets(y)` puts a label from the support there.
 # The core evaluates `log_prob` at the valid targets and then masks, so the stand-in label never counts.
 # The masks apply in `lk.core.log_prob(lik, f, y)`, which the fit and the metrics use; `lik.log_prob` alone doesn't mask.
-# A mask is shaped like `log_prob`'s output, one flag per position, and covers each position's whole event.
+# A masking likelihood's `log_prob` returns one value per position, `[N, *positions]`, and the core sums them per example.
+# A mask has that shape and covers each position's whole event.
 # By default the event is the trailing axes of $f$; `event_axes` (`HasEventAxes`) names others, such as the class axis 1 above.
 #
 # Two more hooks catch mistakes early.
@@ -493,7 +494,7 @@ print(f"observed: relative error {rel_err(observed):.1e}")
 # %% [markdown]
 # ## The test
 #
-# `lk.testing.check_likelihood` checks the laws the core relies on, such as a `log_prob` shaped `[N]` and a symmetric PSD output Hessian.
+# `lk.testing.check_likelihood` checks the laws the core relies on, such as a `log_prob` shaped `[N]` or `[N, *positions]` and a symmetric PSD output Hessian.
 # A wrong Hessian can keep those laws, so we also test the hooks against independent references.
 # We compare the closed-form output Hessian with `torch.func.hessian` of $-\log p(y \mid f)$, which for Bradley–Terry doesn't depend on $y$.
 # We also check `sqrt_mv` against $A A^\top = H$.
