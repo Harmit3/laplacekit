@@ -482,8 +482,11 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
         kernel: The name of the prior's kernel, for display only. The kernel itself was
             used at fit time.
         strategy: How the fit formed $J(x) U_M$ for the Gram matrix.
-        versions: The version counters of the module's fixed parameters at fit time (see
-            `check_versions`).
+        versions: Version counters at fit time, by parameter name (see `check_versions`). A
+            name in `mean` is compared with the mean's tensor, any other with the module's
+            parameter. The fit records only the module's other, fixed parameters, since the
+            mean is the posterior's own copy. `lk.core.param_versions(model, mean)` gives
+            valid versions, for example after copying the posterior's tensors.
     """
 
     model: ModelFn = static()
@@ -511,7 +514,7 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
         )
 
     def check_versions(self) -> None:
-        """Raise `RuntimeError` if a fixed parameter of the module changed in place since the fit.
+        """Raise `RuntimeError` if a parameter in `versions` changed in place since the fit.
 
         The basis, the context Jacobian and the Gram matrix were computed with the old
         value, so the posterior no longer describes the model. `cov_mv`, `cov_sqrt_mv`,
@@ -521,6 +524,7 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
 
         check_versions(
             self.model,
+            self.mean,
             self.versions,
             "the basis, the context Jacobian and the Gram matrix used its old value",
         )

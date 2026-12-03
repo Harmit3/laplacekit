@@ -90,9 +90,12 @@ class NystromGP(Generic[_L_co]):  # noqa: UP046
         n_data: $s$, the total weight of the data.
         strategy: Whether `at` forms $\Phi$ in forward mode (`"forward-mode"`) or reverse mode
             (`"reverse-mode"`).
-        versions: The version counters of the module's fixed parameters at fit time.
-            `at` raises `RuntimeError` when one has changed in place since then (see
-            `check_versions`).
+        versions: Version counters at fit time, by parameter name. `at` raises
+            `RuntimeError` when one has changed in place since then (see `check_versions`).
+            A name in `mean` is compared with the mean's tensor, any other with the module's
+            parameter. The fit records only the module's other, fixed parameters, since the
+            mean is the posterior's own copy. `lk.core.param_versions(model, mean)` gives
+            valid versions, for example after copying the posterior's tensors.
     """
 
     model: ModelFn = static()
@@ -123,12 +126,14 @@ class NystromGP(Generic[_L_co]):  # noqa: UP046
         )
 
     def check_versions(self) -> None:
-        """Raise `RuntimeError` if a fixed parameter of the module changed in place since the fit.
+        """Raise `RuntimeError` if a parameter in `versions` changed in place since the fit.
 
         The basis and $G$ were computed with the old value. `at` calls this first.
         """
 
-        check_versions(self.model, self.versions, "the basis and the Gram used its old value")
+        check_versions(
+            self.model, self.mean, self.versions, "the basis and the Gram used its old value"
+        )
 
     def at(self, inputs: Inputs, /) -> OutputGaussian:
         r"""The Gaussian over the outputs at `inputs`, with one $E \times E$ block per input.

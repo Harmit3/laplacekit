@@ -657,6 +657,45 @@ def test_staleness_guard():
         gp.kl()
 
 
+def test_versions_taken_again_with_param_versions():
+    """Versions from `lk.core.param_versions(gp.model, gp.mean)` pass the check and still catch
+    an in-place change of the mean or of a fixed parameter."""
+
+    model = net()
+
+    with torch.no_grad():
+        for p in model.parameters():
+            p.add_(0.0)  # as optimizer steps move the counters
+
+    x, y = blobs(24)
+    gp = fit(
+        model,
+        loader(x, y),
+        lk.Categorical(),
+        lk.gp.VaLLA(lk.gp.from_data(6)),
+        subset=lk.subsets.last_layer,
+    )
+    want = gp.at(x_test()).cov.per_input()
+    again = lk.replace(gp, versions=lk.core.param_versions(gp.model, gp.mean))
+
+    torch.testing.assert_close(again.at(x_test()).cov.per_input(), want)
+    again.kl()
+
+    with torch.no_grad():
+        again.mean["2.weight"].add_(0.0)
+
+    with pytest.raises(RuntimeError, match=r"posterior parameter '2\.weight' changed in place"):
+        again.at(x_test())
+
+    again = lk.replace(again, versions=lk.core.param_versions(again.model, again.mean))
+
+    with torch.no_grad():
+        model[0].weight.add_(0.0)
+
+    with pytest.raises(RuntimeError, match=r"fixed parameter '0\.weight' changed in place"):
+        again.kl()
+
+
 # --- the objective --------------------------------------------------------------------------
 
 
