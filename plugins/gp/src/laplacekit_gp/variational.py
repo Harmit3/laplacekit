@@ -142,9 +142,14 @@ class VariationalGP(Generic[_L_co]):  # noqa: UP046
         coords: The flattened output coordinate of each inducing point, `[M]` int64.
         factor: The variational factor, `[M, M]`. Only its lower triangle $L$ is used.
         n_data: The total weight of the data, $N$ in `variational_loss`.
-        versions: The version counters of the module's fixed parameters at fit time. `at`
-            and `kl` raise `RuntimeError` when one has changed in place since then (see
-            `check_versions`).
+        versions: Version counters at fit time, by parameter name. `at` and `kl` raise
+            `RuntimeError` when one has changed in place since then (see `check_versions`).
+            A name in `mean` is compared with the mean's tensor, any other with the module's
+            parameter. The fit records only the module's other, fixed parameters, since the
+            mean is the posterior's own copy, so copying the posterior's tensors (`.to()`)
+            keeps them valid. `lk.core.param_versions(model, mean)` also gives versions the
+            check accepts, but from the current counters: call `check_versions` before
+            taking them, or a change since the fit goes unnoticed.
     """
 
     model: ModelFn = static()
@@ -170,12 +175,14 @@ class VariationalGP(Generic[_L_co]):  # noqa: UP046
         return Requirements(vjp=True, vmap=True)
 
     def check_versions(self) -> None:
-        """Raise `RuntimeError` if a fixed parameter of the module changed in place since the fit.
+        """Raise `RuntimeError` if a parameter in `versions` changed in place since the fit.
 
         The GP linearizes the model at the old value. `at` and `kl` call this first.
         """
 
-        check_versions(self.model, self.versions, "the GP linearizes the model at its old value")
+        check_versions(
+            self.model, self.mean, self.versions, "the GP linearizes the model at its old value"
+        )
 
     def at(self, inputs: Inputs, /) -> OutputGaussian:
         r"""The Gaussian over the outputs at `inputs`, with one $E \times E$ block per input.

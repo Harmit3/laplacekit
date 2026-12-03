@@ -453,6 +453,11 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
       equals the prior's in exact arithmetic, and the slack keeps rounding from dropping
       the column with the most variance.
 
+    The bound holds at the context points only. Between them, the variance can go above
+    the prior's $k(x, x)$, because the prior pulled back to the weights matches the GP only
+    at the context points. Cinquin et al. take the context points from a low-discrepancy
+    sequence over the input region, 10,000 of them for Bayesian optimization.
+
     `lk.core.mean_outputs`, `lk.predict_outputs` and `lk.sample_outputs` call `check_versions` first
     (`HasVersions`).
 
@@ -482,8 +487,13 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
         kernel: The name of the prior's kernel, for display only. The kernel itself was
             used at fit time.
         strategy: How the fit formed $J(x) U_M$ for the Gram matrix.
-        versions: The version counters of the module's fixed parameters at fit time (see
-            `check_versions`).
+        versions: Version counters at fit time, by parameter name (see `check_versions`). A
+            name in `mean` is compared with the mean's tensor, any other with the module's
+            parameter. The fit records only the module's other, fixed parameters, since the
+            mean is the posterior's own copy, so copying the posterior's tensors (`.to()`)
+            keeps them valid. `lk.core.param_versions(model, mean)` also gives versions the
+            check accepts, but from the current counters: call `check_versions` before
+            taking them, or a change since the fit goes unnoticed.
     """
 
     model: ModelFn = static()
@@ -511,7 +521,7 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
         )
 
     def check_versions(self) -> None:
-        """Raise `RuntimeError` if a fixed parameter of the module changed in place since the fit.
+        """Raise `RuntimeError` if a parameter in `versions` changed in place since the fit.
 
         The basis, the context Jacobian and the Gram matrix were computed with the old
         value, so the posterior no longer describes the model. `cov_mv`, `cov_sqrt_mv`,
@@ -521,6 +531,7 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
 
         check_versions(
             self.model,
+            self.mean,
             self.versions,
             "the basis, the context Jacobian and the Gram matrix used its old value",
         )
@@ -912,7 +923,10 @@ def fsp_laplace(
             only the kernel's name, so `lk.tune` cannot change a kernel hyperparameter.
             Fit again to use another kernel.
         context: Picks the context points $C$ as one tensor that the kernel accepts:
-            `grid`, `uniform`, `fixed`, `from_data` or `kmeans`.
+            `grid`, `uniform`, `fixed`, `from_data` or `kmeans`. The posterior's variance
+            is at most the prior's at these points only, so they should cover the inputs
+            to predict at. For Bayesian optimization, Cinquin et al. use 10,000 points over
+            the search space; `fixed` takes points from `torch.quasirandom.SobolEngine`.
         rank: The number of Lanczos steps on the $n_C \times n_C$ kernel matrix. At most
             $n_C$ of them run. The basis has up to $\text{rank} \cdot E$ columns.
         subset: The parameters to fit, as for `lk.function_space.laplace`: a subset

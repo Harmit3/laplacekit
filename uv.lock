@@ -1866,7 +1866,7 @@ wheels = [
 
 [[package]]
 name = "laplacekit"
-version = "1.1.0"
+version = "1.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "curvlinops-for-pytorch" },
@@ -2047,7 +2047,7 @@ dependencies = [
 
 [[package]]
 name = "laplacekit-gp"
-version = "1.1.0"
+version = "1.2.0"
 source = { editable = "plugins/gp" }
 dependencies = [
     { name = "laplacekit" },
@@ -2102,7 +2102,7 @@ requires-dist = [{ name = "laplacekit", editable = "." }]
 
 [[package]]
 name = "laplacekit-transformers"
-version = "1.1.0"
+version = "1.2.0"
 source = { editable = "plugins/transformers" }
 dependencies = [
     { name = "laplacekit" },
