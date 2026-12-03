@@ -18,7 +18,7 @@ from laplacekit.core import (
     fit_curvature,
 )
 from laplacekit.core.likelihoods import DenseOutputHessian
-from laplacekit.curvature import DenseGGN, DiagGGN, default
+from laplacekit.curvature import DenseGGN, DenseHessian, DiagGGN, LowRankGGN, default
 from laplacekit.likelihoods import Categorical
 
 N, C, D = 6, 3, 3
@@ -465,3 +465,309 @@ def test_output_mask_puts_each_flag_on_its_event():
 
     with pytest.raises(StructureError, match=r"shaped \(6, 4\)"):
         core.output_mask(CLASS_FIRST, ft, {"mask": torch.ones(N, C).bool()})
+
+
+# --- target masks (HasTargetMask) --------------------------------------------------------
+
+
+@core.pytree
+class _IgnoreTwo(Categorical):
+    """A Categorical that leaves out the positions labelled 2."""
+
+    def target_mask(self, y, /):
+        if y is None:
+            raise CapabilityError("_IgnoreTwo needs targets")
+
+        return y != 2
+
+    def valid_targets(self, y, /):
+        return torch.where(y == 2, 0, y)
+
+
+@core.pytree
+class _IgnoreZero(Categorical):
+    """A Categorical that leaves out the positions labelled 0, a real class."""
+
+    def target_mask(self, y, /):
+        if y is None:
+            raise CapabilityError("_IgnoreZero needs targets")
+
+        return y != 0
+
+    def valid_targets(self, y, /):
+        return torch.where(y == 0, 0, y)
+
+
+@core.pytree
+class _NoMaskWithoutTargets(Categorical):
+    """Masks nothing when the batch has no targets."""
+
+    def target_mask(self, y, /):
+        return None if y is None else y != 2
+
+    def valid_targets(self, y, /):
+        return torch.where(y == 2, 0, y)
+
+
+def _void_data(t: int = 5) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    """Inputs, targets with void (2) positions, the counted positions, and targets with
+    random labels at the void positions instead."""
+
+    g = torch.Generator().manual_seed(11)
+    x = torch.randn(N, t, D, generator=g, dtype=torch.float64)
+    counts = torch.rand(N, t, generator=g) < 0.6
+    y = torch.where(counts, torch.randint(0, 2, (N, t), generator=g), 2)
+    garbage = torch.where(counts, y, torch.randint(0, C, (N, t), generator=g))
+
+    assert 0 < int(counts.sum()) < counts.numel()
+    assert not torch.equal(y, garbage)
+
+    return x, y, counts, garbage
+
+
+TARGET_METHODS = [
+    *METHODS,
+    DiagGGN(fisher="empirical"),
+    DenseGGN(fisher="empirical"),
+    DenseGGN(fisher="mc"),
+    DenseHessian(),
+    LowRankGGN(rank=4),
+]
+
+
+@pytest.mark.parametrize("method", TARGET_METHODS, ids=repr)
+def test_target_mask_changes_nothing(method):
+    x, y, counts, garbage = _void_data()
+    inputs = {"x": x, "mask": counts}
+
+    s, ll = _run(method, Batch(inputs, y), _IgnoreTwo())
+
+    # Today's path: the mask from an input entry, any labels at the void positions.
+    for targets in (y, garbage):
+        r, rl = _run(method, Batch(inputs, targets), MASKED)
+
+        for b in r:
+            assert torch.equal(s[b], r[b]), b
+
+        assert torch.equal(ll, rl)
+
+    # Without a mask the void positions count.
+    u, _ = _run(method, Batch(inputs, y), Categorical())
+
+    assert not all(torch.equal(s[b], u[b]) for b in u)
+
+
+@pytest.mark.parametrize(
+    "method", [DiagGGN(fisher="mc", mc_samples=4), DenseGGN(fisher="mc", mc_samples=4)], ids=repr
+)
+def test_mc_masks_by_batch_targets(method):
+    """With 0 ignored, draws of class 0 at counted positions still count."""
+
+    g = torch.Generator().manual_seed(12)
+    x = torch.randn(N, 5, D, generator=g, dtype=torch.float64)
+    y = torch.randint(0, C, (N, 5), generator=g)
+    counts = y != 0
+    inputs = {"x": x, "mask": counts}
+
+    assert 0 < int(counts.sum()) < counts.numel()
+
+    s, ll = _run(method, Batch(inputs, y), _IgnoreZero())
+    r, rl = _run(method, Batch(inputs, y), MASKED)
+
+    for b in r:
+        assert torch.equal(s[b], r[b]), b
+
+    assert torch.equal(ll, rl)
+
+
+def test_target_mask_needs_targets():
+    import laplacekit as lk
+
+    torch.manual_seed(0)
+    module = PerPosition().double()
+    x = torch.randn(N, 4, D, dtype=torch.float64)
+    data = [Batch({"x": x, "mask": torch.ones(N, 4, dtype=torch.bool)})]
+
+    with pytest.raises(CapabilityError, match="needs targets"):
+        lk.laplace(module, data, _IgnoreTwo(), hessian_approx=DiagGGN(), hyper_tuner=None)
+
+    post = lk.laplace(
+        module, data, _NoMaskWithoutTargets(), hessian_approx=DiagGGN(), hyper_tuner=None
+    )
+    ref = lk.laplace(module, data, Categorical(), hessian_approx=DiagGGN(), hyper_tuner=None)
+
+    for a, b in zip(core.tree_leaves(post.curvature), core.tree_leaves(ref.curvature), strict=True):
+        torch.testing.assert_close(a, b)
+
+
+@pytest.mark.parametrize(
+    ("method", "same_draws"),
+    [
+        (DiagGGN(), True),
+        (DiagGGN(fisher="mc"), False),  # the draws change with the batch size
+        (DiagGGN(fisher="empirical"), True),
+        (DenseGGN(observed=True), True),
+    ],
+    ids=repr,
+)
+def test_all_void_example(method, same_draws):
+    x, y, counts, _ = _void_data()
+    y = y.clone()
+    y[0] = 2
+
+    s, ll = _run(method, Batch({"x": x, "mask": counts}, y), _IgnoreTwo())
+    rest = {"x": x[1:], "mask": counts[1:]}
+    r, rl = _run(method, Batch(rest, y[1:]), _IgnoreTwo())
+
+    for b in s:
+        assert torch.isfinite(s[b]).all(), b
+
+    assert torch.isfinite(ll)
+
+    if same_draws:
+        for b in s:
+            torch.testing.assert_close(s[b], r[b])
+
+        torch.testing.assert_close(ll, rl)
+
+
+def test_log_prob_masks_by_the_batch_targets():
+    torch.manual_seed(0)
+    f = torch.randn(N, 4, C)
+    y = torch.randint(0, C, (N, 4))
+    drawn = torch.randint(0, C, (N, 4))
+    keep = torch.rand(N, 4) < 0.5
+    lp = torch.log_softmax(f, -1)
+
+    def by_hand(at: Tensor, mask: Tensor) -> Tensor:
+        return (lp.gather(-1, at.unsqueeze(-1)).squeeze(-1) * mask).sum(1)
+
+    # At the batch's targets: evaluated at valid_targets(y), masked where y == 2.
+    want = by_hand(torch.where(y == 2, 0, y), y != 2)
+    torch.testing.assert_close(core.log_prob(_IgnoreTwo(), f, y), want)
+
+    # At drawn targets: evaluated at the draws as they are, masked by the batch's targets.
+    want = by_hand(drawn, y != 2)
+    torch.testing.assert_close(core.log_prob(_IgnoreTwo(), f, drawn, targets=y), want)
+
+    # With an input mask too: both masks apply.
+    lik = _IgnoreTwo(mask_fn=_mask_fn)
+    want = by_hand(torch.where(y == 2, 0, y), (y != 2) & keep)
+    torch.testing.assert_close(core.log_prob(lik, f, y, inputs={"mask": keep}), want)
+
+    # A batch without targets.
+    with pytest.raises(CapabilityError, match="needs targets"):
+        core.log_prob(_IgnoreTwo(), f, drawn, targets=None)
+
+    torch.testing.assert_close(
+        core.log_prob(_NoMaskWithoutTargets(), f, drawn, targets=None),
+        core.log_prob(Categorical(), f, drawn),
+    )
+
+
+def test_output_hessians_mask_by_the_batch_targets():
+    torch.manual_seed(0)
+    f = torch.randn(N, 4, C, dtype=torch.float64)
+    y = torch.randint(0, C, (N, 4))
+    keep = (y != 2).unsqueeze(-1).expand(N, 4, C).reshape(N, 4 * C).to(f.dtype)
+
+    def masked(h: Tensor) -> Tensor:
+        return keep.unsqueeze(2) * h * keep.unsqueeze(1)
+
+    exact = core.output_hessian(_IgnoreTwo(), f, targets=y)
+    inner = core.output_hessian(Categorical(), f).dense()
+    torch.testing.assert_close(exact.dense(), masked(inner))
+
+    obs = core.observed_output_hessian(_IgnoreTwo(), f, y)
+    inner = core.observed_output_hessian(Categorical(), f, y).dense()
+    torch.testing.assert_close(obs.dense(), masked(inner))
+
+    want = (y != 2).unsqueeze(-1).expand(N, 4, C)
+    assert torch.equal(core.output_mask(_IgnoreTwo(), f, targets=y), want)
+
+    with pytest.raises(CapabilityError, match="needs targets"):
+        core.output_hessian(_IgnoreTwo(), f)
+
+    assert core.output_mask(_NoMaskWithoutTargets(), f) is None
+
+
+def test_target_mask_is_checked():
+    f = torch.randn(N, 4, C)
+    y = torch.randint(0, C, (N, 4))
+
+    @core.pytree
+    class FloatMask(_IgnoreTwo):
+        def target_mask(self, y, /):
+            return (y != 2).float()
+
+    @core.pytree
+    class WrongShape(_IgnoreTwo):
+        def target_mask(self, y, /):
+            return (y != 2)[:, :3]
+
+    with pytest.raises(StructureError, match="target_mask.*bool"):
+        core.log_prob(FloatMask(), f, y)
+
+    with pytest.raises(StructureError, match=r"target_mask.*\(6, 3\)"):
+        core.log_prob(WrongShape(), f, y)
+
+    with pytest.raises(StructureError, match=r"target_mask.*\(6, 3\)"):
+        core.output_hessian(WrongShape(), f, targets=y)
+
+    # The input mask and the target mask must have the same shape.
+    lik = _IgnoreTwo(mask_fn=_mask_fn)
+
+    with pytest.raises(StructureError, match="mask.*target_mask"):
+        core.log_prob(lik, f, y, inputs={"mask": torch.ones(N, 3, dtype=torch.bool)})
+
+
+def test_has_target_mask_is_public():
+    assert isinstance(_IgnoreTwo(), core.HasTargetMask)
+    assert not isinstance(Categorical(), core.HasTargetMask)
+    assert "HasTargetMask" in core.__all__
+
+
+@core.pytree
+class _TargetMaskedLate:
+    """A late likelihood whose target mask is on or off."""
+
+    active: bool = core.static(default=True)
+
+    def log_prob(self, f, y, /):
+        return Categorical().log_prob(f, y)
+
+    def distribution(self, f, /):
+        return Categorical().distribution(f)
+
+    def target_mask(self, y, /):
+        return torch.ones(y.shape, dtype=torch.bool) if self.active else None
+
+    def valid_targets(self, y, /):
+        return y
+
+    def unit(self):
+        return Categorical()
+
+    def curvature_scale(self):
+        return torch.tensor(1.0)
+
+    def fit_stat(self, f, y, weights):
+        return core.log_prob(Categorical(), f, y).sum()
+
+    def log_lik(self, stat):
+        return stat
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_late_likelihood_with_an_active_target_mask_raises(active):
+    fn, params = _model()
+    x, y, counts, _ = _void_data()
+    lik = _TargetMaskedLate(active)
+    fit = fit_curvature(fn, lik, params, DiagGGN(fisher="mc"))
+    batch = Batch({"x": x, "mask": counts}, y)
+
+    if active:
+        with pytest.raises(StructureError, match="mask"):
+            fit.update(fit.init(), batch)
+    else:
+        assert fit.update(fit.init(), batch).data_fit is not None

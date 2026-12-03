@@ -258,17 +258,20 @@ def _promote(t: Any) -> Any:
 def _batch_data_fit(lik: Likelihood, f: Any, batch: Batch) -> Tensor:
     """The batch's data-fit term, weighted per example when `batch.weights` is set.
 
-    `fit_stat` for a `LateLikelihood`, the summed log p(y|f) otherwise. `fit_stat` takes no
-    inputs, so a late likelihood with an active mask raises `StructureError`.
+    `fit_stat` for a `LateLikelihood`, the summed log p(y|f) otherwise. `fit_stat` applies no
+    mask, so a late likelihood with an active mask (`HasMask` or `HasTargetMask`) raises
+    `StructureError`.
     """
 
     assert batch.targets is not None
 
     if isinstance(lik, LateLikelihood):
-        if _mask(lik, f, batch.inputs) is not None:
+        found = _mask(lik, f, batch.inputs, batch.targets)
+
+        if found is not None:
             raise StructureError(
-                f"{type(lik).__name__} is a LateLikelihood with a mask, but fit_stat takes no "
-                "inputs and can't apply it; drop one of the two"
+                f"{type(lik).__name__} is a LateLikelihood with a mask ({found[1]}), but "
+                "fit_stat applies no mask; drop one of the two"
             )
 
         weights = None if batch.weights is None else batch.weights.to(cast(Tensor, f).dtype)

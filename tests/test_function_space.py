@@ -1241,3 +1241,40 @@ def test_class_dim_1_mask_matches_class_last():
     torch.testing.assert_close(
         cov_first.reshape(2, 9, 9), cov_last.reshape(2, 9, 9)[:, perm][:, :, perm]
     )
+
+
+@lk.core.pytree
+class _IgnoreTwo(lk.Categorical):
+    """A Categorical that leaves out the positions labelled 2."""
+
+    def target_mask(self, y, /):
+        if y is None:
+            raise lk.CapabilityError("_IgnoreTwo needs targets")
+
+        return y != 2
+
+    def valid_targets(self, y, /):
+        return torch.where(y == 2, 0, y)
+
+
+def test_target_mask_matches_the_input_mask():
+    """Positions labelled 2 drop out of the evidence and of `at`, as the same positions do
+    under a `mask_fn`."""
+
+    g = torch.Generator().manual_seed(3)
+    x = torch.randn(12, 3, 2, generator=g, dtype=torch.float64)
+    mask = _position_mask(None, x)
+    y = torch.where(mask, torch.randint(0, 2, (12, 3), generator=g), 2)
+
+    assert 0 < int(mask.sum()) < mask.numel()
+
+    model = _PerPosition(class_first=False)
+    gp = _fit_all(model, x, y, _IgnoreTwo())
+    ref = _fit_all(model, x, y, lk.Categorical(mask_fn=_position_mask))
+    plain = _fit_all(model, x, y, lk.Categorical())
+
+    torch.testing.assert_close(gp.log_marglik(), ref.log_marglik())
+    assert not torch.allclose(gp.log_marglik(), plain.log_marglik())
+
+    xt = torch.randn(2, 3, 2, generator=g, dtype=torch.float64)
+    torch.testing.assert_close(gp.at(xt).cov.per_input(), ref.at(xt).cov.per_input())

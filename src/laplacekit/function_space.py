@@ -469,7 +469,7 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
 
         # Masked entries leave every term: K and r keep the observed entries only, and the
         # roots lose their masked rows (W Wᵀ is then H with those rows and columns zero).
-        observed = _observed_entries(self.likelihood, f, inputs)
+        observed = _observed_entries(self.likelihood, f, inputs, self.targets)
         k_obs, r_obs = k, r
 
         if observed is not None:
@@ -538,7 +538,7 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
 
         inputs = as_pytree(self.inputs)
         f = cast(Tensor, self.model(self.mean, inputs))
-        observed = _observed_entries(self.likelihood, f, inputs)
+        observed = _observed_entries(self.likelihood, f, inputs, self.targets)
 
         if observed is None:
             return root
@@ -564,13 +564,15 @@ def _chol_wkw(k: Tensor, root: Tensor) -> Tensor:
     return torch.linalg.cholesky(sym)
 
 
-def _observed_entries(lik: Likelihood, f: Tensor, inputs: Inputs) -> Tensor | None:
-    """The output entries a `HasMask` likelihood counts, flat over [m E] (bool).
+def _observed_entries(
+    lik: Likelihood, f: Tensor, inputs: Inputs, targets: Targets | None
+) -> Tensor | None:
+    """The output entries a masked likelihood counts, flat over [m E] (bool).
 
     None when every entry counts. The mask has the layout of the fit (`core.output_mask`).
     """
 
-    mask = output_mask(lik, f, inputs)
+    mask = output_mask(lik, f, inputs, targets=targets)
 
     return None if mask is None else mask.reshape(-1)
 
@@ -739,7 +741,9 @@ class _Subset:
         inputs = rows_of(batch.inputs, keep)
         targets = None if batch.targets is None else rows_of(batch.targets, keep)
         fk = f[keep.to(f.device)]
-        hess = output_hessian(ctx.likelihood, fk, generator=generator, inputs=inputs)
+        hess = output_hessian(
+            ctx.likelihood, fk, generator=generator, inputs=inputs, targets=targets
+        )
         dense = self.structure == "joint"
         root = (_dense_root if dense else _diagonal_root)(hess, fk).to(stat_dtype(f.dtype))
 

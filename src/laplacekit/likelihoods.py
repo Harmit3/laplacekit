@@ -20,6 +20,7 @@ from torch.func import vmap
 from laplacekit.core import (
     MAX_DENSE_EVENT,
     HasMask,
+    HasTargetMask,
     Inputs,
     Likelihood,
     LinkApprox,
@@ -759,11 +760,12 @@ def from_log_prob(
 def _can_mask(lik: Likelihood, /) -> bool:
     """False for a likelihood whose mask is always None, known without a forward pass.
 
-    That is: no `HasMask`, or the built-in `Categorical` or `LogProb` without `mask_fn`.
-    Exactly those classes: a subclass may define its own `mask`.
+    That is: neither `HasMask` nor `HasTargetMask`, or the built-in `Categorical` or
+    `LogProb` without `mask_fn`. Exactly those classes: a subclass may define its own
+    `mask`.
     """
 
-    if not isinstance(lik, HasMask):
+    if not isinstance(lik, HasMask | HasTargetMask):
         return False
 
     if type(lik) is Categorical or type(lik) is LogProb:

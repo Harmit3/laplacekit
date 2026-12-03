@@ -441,6 +441,7 @@ quartodoc:
         - core.HasDefaultLink
         - core.HasSampleAverage
         - core.HasMask
+        - core.HasTargetMask
         - core.HasEventAxes
         - core.HasOutputCheck
         - core.HasTargetCheck

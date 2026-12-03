@@ -172,6 +172,7 @@ def _output_hessian(
             f,
             generator=generator,
             inputs=batch.inputs,
+            targets=batch.targets,
             mc_samples=mc_samples,
             fisher=kind,
         )
@@ -675,7 +676,7 @@ class _DiagSampled:
 
             for _ in range(self.mc_samples):
                 y = sample(ctx.likelihood, f.detach(), generator=generator)
-                per = log_prob(ctx.likelihood, f, y, inputs=batch.inputs)
+                per = log_prob(ctx.likelihood, f, y, inputs=batch.inputs, targets=batch.targets)
                 obj = (sqrt_w.to(per.dtype) * per).sum()
 
                 names = list(p)
