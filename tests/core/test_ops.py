@@ -1203,8 +1203,8 @@ GUARD_MALLOC = Path("/usr/lib/libgmalloc.dylib")
     sys.platform != "darwin" or not GUARD_MALLOC.exists(), reason="needs macOS's Guard Malloc"
 )
 def test_dense_factor_writes_in_bounds_on_macos() -> None:
-    """Accelerate's `dpotrf` for the upper factor writes past its buffer from n of about 1536
-    on (float64, macOS 27), which corrupts the heap and crashes a later, unrelated call. Guard
+    """Accelerate's `dpotrf` for the upper factor writes out of bounds from n of about 1536 on
+    (float64, macOS 27), which corrupts the heap and crashes a later, unrelated call. Guard
     Malloc turns that write into a crash right away, so the subprocess dies before the fix."""
 
     script = textwrap.dedent(
@@ -1226,7 +1226,7 @@ def test_dense_factor_writes_in_bounds_on_macos() -> None:
         )
         """
     )
-    env = {**os.environ, "DYLD_INSERT_LIBRARIES": str(GUARD_MALLOC), "MALLOC_PROTECT_BEFORE": "1"}
+    env = {**os.environ, "DYLD_INSERT_LIBRARIES": str(GUARD_MALLOC)}
 
     done = subprocess.run(
         [sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=300
