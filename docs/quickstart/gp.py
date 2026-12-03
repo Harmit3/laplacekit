@@ -223,8 +223,8 @@ print("std at x = -2, 0, 2:", [round(float(std[i]), 3) for i in (0, 100, 200)])
 
 # %% [markdown]
 # Away from the data, the posterior goes back to the prior.
-# The mean returns to zero at both ends, and the standard deviation returns to the prior's 1: 0.97 at $x = -2$ and 0.943 at $x = 2$.
-# In the gap, at $x = 0$, it is 0.815.
+# The mean returns to zero at both ends, and the standard deviation returns to the prior's 1: 0.981 at $x = -2$ and 0.941 at $x = 2$.
+# In the gap, at $x = 0$, it is 0.818.
 #
 # ::: {.callout-note collapse="true" title="The math"}
 # **The GP view.** Let $J(x)$ be the Jacobian of the outputs with respect to the parameters at $\theta_*$ and $\Sigma_0 = \lambda^{-1} I$ the prior covariance.
@@ -278,6 +278,7 @@ print("std at x = -2, 0, 2:", [round(float(std[i]), 3) for i in (0, 100, 200)])
 # On the range of $U_M$, the posterior precision is $A = D_M^2 + U_M^\top G \, U_M$, with $G$ the GGN.
 # With $A = U_A D_A U_A^\top$, the weight covariance is $S S^\top$ with $S = U_M U_A D_A^{-1/2}$.
 # The columns of $S$ with the most variance are dropped until the variance at every context point is at most the prior's.
+# Between the context points, the variance can still go above the prior's, so the context points should cover the inputs we predict at.
 # :::
 #
 # The full tutorials: [Nyström and variational GPs](../examples/scalable_gp.py) and [Function-space priors](../examples/fsp.py)
