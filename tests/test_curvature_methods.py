@@ -149,7 +149,16 @@ def test_dense_and_diag_with_a_class_axis_per_position():
         torch.testing.assert_close(diag.blocks[b].diagonal(), full.diagonal()[s])
 
 
-@pytest.mark.parametrize("method", [DiagGGN(), DenseGGN(), DiagGGN(fisher="mc")])
+@pytest.mark.parametrize(
+    "method",
+    [
+        DiagGGN(),
+        DenseGGN(),
+        DiagGGN(fisher="mc"),
+        DenseGGN(fisher="mc"),
+        DenseGGN(fisher="mc", joint=True),
+    ],
+)
 def test_monoid_law(method):
     ctx, params, x = make("cat", torch.float64)
     bs = batches(x)
@@ -202,7 +211,9 @@ def test_sampled_fisher_converges_and_reproducible():
         torch.testing.assert_close(a.sum[k], c.sum[k])
 
 
-@pytest.mark.parametrize("method", [DiagGGN(), DenseGGN(), DiagGGN(fisher="mc")])
+@pytest.mark.parametrize(
+    "method", [DiagGGN(), DenseGGN(), DiagGGN(fisher="mc"), DenseGGN(fisher="mc")]
+)
 def test_weights(method):
     ctx, params, x = make("gauss", torch.float64)
     w = torch.rand(32, dtype=torch.float64) + 0.5
@@ -252,7 +263,9 @@ def test_weighted_fisher_matches_weighted_ggn_in_expectation():
         assert ((a[m] - c[m]).abs() / c[m]).max() < 0.1
 
 
-@pytest.mark.parametrize("method", [DiagGGN(), DenseGGN(), DiagGGN(fisher="mc")])
+@pytest.mark.parametrize(
+    "method", [DiagGGN(), DenseGGN(), DiagGGN(fisher="mc"), DenseGGN(fisher="mc")]
+)
 def test_scaled(method):
     ctx, params, x = make("cat", torch.float64)
     bs = batches(x)
@@ -273,7 +286,16 @@ def test_scaled(method):
         )
 
 
-@pytest.mark.parametrize("method", [DiagGGN(), DenseGGN(), DiagGGN(fisher="mc")])
+@pytest.mark.parametrize(
+    "method",
+    [
+        DiagGGN(),
+        DenseGGN(),
+        DiagGGN(fisher="mc"),
+        DenseGGN(fisher="mc"),
+        DenseGGN(fisher="mc", joint=True),
+    ],
+)
 def test_bad_weights(method):
     ctx, params, x = make("cat", torch.float64)
     w = torch.ones(32, dtype=torch.float64)
@@ -292,7 +314,10 @@ def test_bad_weights(method):
         method.finalize(method.init(params, ctx))
 
 
-@pytest.mark.parametrize("approx", [DiagGGN(), DenseGGN()])
+@pytest.mark.parametrize(
+    "approx",
+    [DiagGGN(), DenseGGN(), DenseGGN(fisher="mc"), DenseGGN(fisher="mc", joint=True)],
+)
 def test_fit_is_differentiable_in_params(approx):
     """D8: grad of the finalized curvature's logdet matches central finite differences."""
 
