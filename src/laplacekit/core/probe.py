@@ -3,10 +3,11 @@
 import warnings
 from collections.abc import Callable, Mapping
 from functools import partial
-from typing import cast
+from typing import Literal, cast
 
 import torch
 from torch import Tensor, nn
+from torch.autograd.function import BackwardCFunction
 from torch.autograd.graph import Node, get_gradient_edge
 from torch.func import grad, jvp, vjp, vmap
 from torch.utils.hooks import RemovableHandle
@@ -241,7 +242,7 @@ def probe(
     /,
     params: Params | None = None,
     *,
-    connectivity: Capabilities | None = None,
+    connectivity: Capabilities | Literal["params"] | None = None,
 ) -> Capabilities:
     """Run the model on the first two examples and record what works.
 
@@ -264,7 +265,9 @@ def probe(
     frozen parameters have `requires_grad` set, which other threads using the module can
     see. No `.grad` is left changed. Failures are recorded under `"connected"` and
     `"informed"`. Passing `connectivity=lk.core.Capabilities()`, which records nothing,
-    skips the pass.
+    skips the pass, and `connectivity="params"` bounds it by `params`. The pass is not
+    safe to run while the same module trains in another thread: it clears and restores
+    `.grad` and flips `requires_grad`.
 
     A `HasOutputCheck` likelihood (each such leaf of a tree) checks the order pass's
     outputs, with or without targets, before any transform is tried; what it raises
@@ -280,7 +283,8 @@ def probe(
         batch: The batch whose first two examples are probed.
         params: The params the transforms are taken with respect to. The transforms
             never clone or differentiate any other parameter; the connectivity pass
-            differentiates every one, once. `None` means every module parameter. An empty
+            differentiates every one, once, unless `connectivity="params"`. `None` means
+            every module parameter. An empty
             mapping skips the transforms (all False, "not probed"). The probed names are
             literal: a tied tensor probed under one name and fitted under another is
             refused. Names that are not the module's own parameters (a `Selection`'s
@@ -289,6 +293,11 @@ def probe(
             `connected` and `informed`, with their failures, are copied, and the
             connectivity pass is skipped. `params` doesn't change that pass, so a probe
             with `params={}` can give them to a later probe of the fitted parameters.
+            `"params"` runs the pass on the module parameters in `params` alone (a
+            `Selection`'s entries by their source tensor): the backward goes into those
+            only, and `connected` and `informed` name only those. When none of them reach
+            the outputs, both are empty. When one may sit inside a reentrant checkpoint,
+            the backward runs through the whole model, as without `"params"`.
 
     Returns:
         The `Capabilities`: which transforms work, with the failure messages of those that
@@ -321,8 +330,9 @@ def probe(
 
     order, fired, event_size = _order_pass(model, lik, chosen, inputs, targets, n, failures, batch)
 
-    if connectivity is None:
-        connected, informed = _connected(model, lik, inputs, targets, failures)
+    if connectivity is None or connectivity == "params":
+        scope = None if connectivity is None or params is None else _sources(params)
+        connected, informed = _connected(model, lik, inputs, targets, failures, scope)
     else:
         connected, informed = connectivity.connected, connectivity.informed
         failures.update(
@@ -360,6 +370,12 @@ def _selected(params: Params | None) -> frozenset[str]:
         return frozenset()
 
     return frozenset(n for n in params if n.endswith(_SELECTED_SUFFIX))
+
+
+def _sources(params: Params) -> frozenset[str]:
+    """The probed names, a `Selection`'s by the name of their source tensor."""
+
+    return frozenset(n.removesuffix(_SELECTED_SUFFIX) for n in params)
 
 
 def _order_pass(
@@ -434,11 +450,13 @@ def _connected(
     inputs: PyTree,
     targets: PyTree | None,
     failures: dict[str, str],
+    scope: frozenset[str] | None,
 ) -> tuple[frozenset[str] | None, frozenset[str] | None]:
     """Names of the module parameters the outputs depend on, and those with a gradient.
 
-    Each is `None` without a module, or when its part of the pass fails; the failure goes
-    to `failures["connected"]` or `failures["informed"]` (both when the forward fails). A
+    With a `scope`, only the parameters with a name in it are checked. Each is `None`
+    without a module, or when its part of the pass fails; the failure goes to
+    `failures["connected"]` or `failures["informed"]` (both when the forward fails). A
     `StructureError` propagates.
     """
 
@@ -448,7 +466,7 @@ def _connected(
         return None, None
 
     try:
-        return _reachable_names(model, module, lik, inputs, targets, failures)
+        return _reachable_names(model, module, lik, inputs, targets, failures, scope)
     except StructureError:
         raise
     except Exception as e:  # noqa: BLE001
@@ -464,12 +482,15 @@ def _reachable_names(
     inputs: PyTree,
     targets: PyTree | None,
     failures: dict[str, str],
+    scope: frozenset[str] | None,
 ) -> tuple[frozenset[str], frozenset[str] | None]:
-    """One forward with gradients on leaf copies of every parameter, a graph walk, a backward.
+    """One forward with gradients on leaf copies of the parameters, a graph walk, a backward.
 
     The copies share storage with the parameters, so nothing is cloned or changed. A
     forward that reads the module's own parameters instead is seen too: frozen ones
-    require gradients during the pass, and every flag and `.grad` is restored after.
+    require gradients during the pass, and every flag and `.grad` is restored after. With
+    a `scope`, only the parameters with a name in it get copies, and outputs that need no
+    gradient mean none of them is reached.
     """
 
     names: dict[int, list[str]] = {}
@@ -482,7 +503,14 @@ def _reachable_names(
 
     # Integer parameters can't require gradients: passed as they are, never connected.
     params = dict(module.named_parameters())
-    originals = {k: p for k, p in params.items() if p.is_floating_point() or p.is_complex()}
+    originals = {
+        k: p
+        for k, p in params.items()
+        if (p.is_floating_point() or p.is_complex())
+        and (scope is None or any(n in scope for n in names[id(p)]))
+    }
+    # Out of scope, a plain backward (see `_backward_into`) must leave their `.grad` alone.
+    others: list[Tensor] = [p for k, p in params.items() if k not in originals and p.requires_grad]
     frozen = [p for p in originals.values() if not p.requires_grad]
     saved = [(p, p.grad) for p in originals.values()]
 
@@ -503,6 +531,9 @@ def _reachable_names(
             f = model(passed, inputs)
             root = _connectivity_root(lik, f, inputs, targets)
 
+        if scope is not None and not root.requires_grad:
+            return frozenset(), frozenset()
+
         if originals and not root.requires_grad:
             raise RuntimeError(
                 "the outputs don't require gradients with respect to any parameter (a "
@@ -512,8 +543,17 @@ def _reachable_names(
         reached = _graph_nodes(root)
         connected = frozenset(n for node, found in nodes.items() if node in reached for n in found)
 
+        # A reentrant checkpoint (a custom autograd Function) hides its segment from the
+        # graph, and a backward into the scoped tensors alone may skip it: when one of them
+        # is not reached, the backward runs through everything instead.
+        plain = (
+            scope is not None
+            and any(node not in reached for node in nodes)
+            and any(isinstance(node, BackwardCFunction) for node in reached)
+        )
+
         try:
-            informed: frozenset[str] | None = _informed(root, tensors, lik)
+            informed: frozenset[str] | None = _informed(root, tensors, lik, others, plain)
         except Exception as e:  # noqa: BLE001
             failures["informed"] = _failure(e)
             informed = None
@@ -533,7 +573,11 @@ def _reachable_names(
 
 
 def _informed(
-    root: Tensor, tensors: list[tuple[Tensor, list[str]]], lik: LikelihoodTree
+    root: Tensor,
+    tensors: list[tuple[Tensor, list[str]]],
+    lik: LikelihoodTree,
+    others: list[Tensor],
+    plain: bool,
 ) -> frozenset[str]:
     """Names of the `tensors` whose gradient of `root` is not all zero.
 
@@ -564,7 +608,7 @@ def _informed(
             handles.append(t.register_post_accumulate_grad_hook(partial(hook, names=names)))
 
         if root.requires_grad:
-            _backward_into(root, [t for t, _ in tensors], lik)
+            _backward_into(root, [t for t, _ in tensors], lik, others, plain)
     finally:
         for h in handles:
             h.remove()
@@ -576,24 +620,30 @@ _REENTRANT_REFUSAL = "torch.utils.checkpoint is incompatible"
 """Part of the error a reentrant checkpoint raises on `backward(inputs=...)`."""
 
 
-def _backward_into(root: Tensor, inputs: list[Tensor], lik: LikelihoodTree) -> None:
+def _backward_into(
+    root: Tensor, inputs: list[Tensor], lik: LikelihoodTree, others: list[Tensor], plain: bool
+) -> None:
     """`root.backward(inputs=inputs)`, or a plain backward where a checkpoint refuses it.
 
-    A reentrant checkpoint raises on `inputs`; any other error propagates. The graph is
-    kept for a second, plain backward, which also reaches the likelihood's tensors; their
-    `.grad` is restored from a copy, since the backward adds into it in place. Other leaves
-    outside the module (closed over by the model) keep that pass's gradient.
+    A reentrant checkpoint raises on `inputs`; any other error propagates. With `plain`,
+    only the plain backward runs. The graph is kept for that plain backward, which also
+    reaches the likelihood's tensors and the `others` (module parameters outside the pass's
+    scope); their `.grad` is restored from a copy, since the backward adds into it in
+    place. Other leaves outside the module (closed over by the model) keep that pass's
+    gradient.
     """
 
-    try:
-        root.backward(inputs=inputs, retain_graph=True)
+    if not plain:
+        try:
+            root.backward(inputs=inputs, retain_graph=True)
 
-        return
-    except RuntimeError as e:
-        if _REENTRANT_REFUSAL not in str(e):
-            raise
+            return
+        except RuntimeError as e:
+            if _REENTRANT_REFUSAL not in str(e):
+                raise
 
     own = [t for t in tree_leaves(lik) if isinstance(t, Tensor) and t.requires_grad]
+    own += others
     saved = [(t, None if t.grad is None else t.grad.clone()) for t in own]
 
     try:

@@ -21,6 +21,7 @@ from laplacekit.core import (
     is_transformed,
     probe,
     replace,
+    select,
 )
 from laplacekit.curvature import DenseGGN
 from laplacekit.likelihoods import Gaussian
@@ -1423,3 +1424,66 @@ def test_informed_applies_the_input_mask_in_a_likelihood_tree() -> None:
     caps = probe(ModelFn.from_module(m), {"tokens": Categorical(mask_fn=_first_position)}, batch)
 
     assert caps.informed == _names(m, "inner.early.")
+
+
+def test_connectivity_pass_scoped_to_the_probed_params() -> None:
+    m = _AuxHead()
+    params = {"head.weight": m.head.weight, "aux.weight": m.aux.weight}
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch(), params=params, connectivity="params")
+
+    assert caps.connected == {"head.weight"}
+    assert caps.informed == {"head.weight"}
+    assert all(p.grad is None for p in m.parameters())
+
+
+def test_scoped_connectivity_pass_names_a_selection_by_its_source() -> None:
+    m = _AuxHead()
+    picked = Selection.from_masks(
+        dict(m.named_parameters()), {"body.bias": torch.ones(4, dtype=torch.bool)}
+    )
+    fn, chosen = select(ModelFn.from_module(m), picked)
+    caps = probe(fn, Gauss(), _batch(), params=chosen, connectivity="params")
+
+    assert caps.connected == caps.informed == {"body.bias"}
+
+
+def test_scoped_connectivity_pass_with_frozen_rest_and_an_unreached_subset() -> None:
+    """Nothing in scope reaches the outputs: empty sets, not a failure."""
+
+    m = _AuxHead()
+    m.requires_grad_(False)
+    caps = probe(
+        ModelFn.from_module(m),
+        Gauss(),
+        _batch(),
+        params={"aux.weight": m.aux.weight},
+        connectivity="params",
+    )
+
+    assert caps.connected == caps.informed == frozenset()
+    assert "connected" not in caps.failures
+    assert not any(p.requires_grad for p in m.parameters())
+
+
+@pytest.mark.filterwarnings("ignore:None of the inputs have requires_grad=True:UserWarning")
+def test_scoped_connectivity_pass_keeps_other_gradients_under_a_reentrant_checkpoint() -> None:
+    class Ckpt(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.a = nn.Linear(3, 4)
+            self.b = nn.Linear(4, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            h = torch.utils.checkpoint.checkpoint(self.b, self.a(x), use_reentrant=True)
+            assert isinstance(h, Tensor)
+
+            return h
+
+    m = Ckpt()
+    m.a.weight.grad = torch.full_like(m.a.weight, 3.0)
+    params = {"b.weight": m.b.weight}
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch(), params=params, connectivity="params")
+
+    assert caps.informed == {"b.weight"}
+    assert torch.equal(m.a.weight.grad, torch.full_like(m.a.weight, 3.0))
+    assert m.a.bias.grad is None and m.b.weight.grad is None

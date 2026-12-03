@@ -2120,6 +2120,62 @@ def test_laplace_runs_the_connectivity_pass_once(monkeypatch):
     assert len(calls) == 1
 
 
+def _record_backward_inputs(monkeypatch):
+    """The storage of the tensors each connectivity backward is asked for."""
+
+    import sys
+
+    probe_module = sys.modules["laplacekit.core.probe"]
+    calls = []
+    real = probe_module._backward_into
+
+    def recorded(root, inputs, *args, **kwargs):
+        calls.append({t.untyped_storage().data_ptr() for t in inputs})
+
+        return real(root, inputs, *args, **kwargs)
+
+    monkeypatch.setattr(probe_module, "_backward_into", recorded)
+
+    return calls
+
+
+def _storage(*tensors):
+    return {t.untyped_storage().data_ptr() for t in tensors}
+
+
+@pytest.mark.parametrize("kind", ["mapping", "selection"])
+def test_explicit_subset_bounds_the_connectivity_pass(monkeypatch, kind):
+    """An explicit subset runs the connectivity backward once, into its parameters only."""
+
+    torch.manual_seed(0)
+    model = _AuxHead()
+    calls = _record_backward_inputs(monkeypatch)
+
+    if kind == "mapping":
+        subset = {"head.weight": model.head.weight, "aux.weight": model.aux.weight}
+    else:
+        mask = torch.zeros(1, 4, dtype=torch.bool)
+        mask[0, :2] = True
+        masks = {"head.weight": torch.ones(2, 4, dtype=torch.bool), "aux.weight": mask}
+        subset = lk.core.Selection.from_masks(dict(model.named_parameters()), masks)
+
+    with pytest.warns(UserWarning, match=r"don't depend on aux\.weight on the probe"):
+        lk.laplace(model, [_regression_batch()], lk.Gaussian(), subset=subset, hyper_tuner=None)
+
+    assert calls == [_storage(model.head.weight, model.aux.weight)]
+
+
+def test_last_layer_connectivity_pass_covers_the_module(monkeypatch):
+    torch.manual_seed(0)
+    model = _AuxHead()
+    calls = _record_backward_inputs(monkeypatch)
+
+    post = lk.laplace(model, [_regression_batch()], lk.Gaussian(), hyper_tuner=None)
+
+    assert calls == [_storage(*model.parameters())]
+    assert set(post.mean) == {"head.weight", "head.bias"}
+
+
 class _SegAux(nn.Module):
     """A conv segmenter whose auxiliary head runs on the features, but isn't returned."""
 

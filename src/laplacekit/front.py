@@ -269,13 +269,17 @@ def laplace(
 
     # The order pass and the connectivity pass pick the subset; the transforms are then
     # probed on the subset only, so they never clone or differentiate the rest of the model.
-    order: Capabilities = core.probe(fn, likelihood, first, params={})
+    # An explicit subset needs no connectivity pass to be picked: it runs later, on the
+    # subset alone.
+    given = isinstance(subset, Selection | Mapping)
+    skip = Capabilities() if given else None
+    order: Capabilities = core.probe(fn, likelihood, first, params={}, connectivity=skip)
     picked: Params | Selection
 
-    if isinstance(subset, Selection | Mapping):
+    if given:
         picked, subset_name = cast(Params | Selection, subset), "given"
     else:
-        picked, subset_name = subset(fn, order), _name(subset)
+        picked, subset_name = cast(Subset, subset)(fn, order), _name(cast(Subset, subset))
 
     # A `Selection` fits its entries as parameters of their own, through a model that
     # scatters them back.
@@ -287,8 +291,10 @@ def laplace(
     chosen = {k: v.detach() for k, v in chosen.items()}
 
     _check_deterministic("laplace", lambda x: fn(chosen, x), first.inputs)
-    # The connectivity pass doesn't depend on the probed params: the order pass's is reused.
-    caps: Capabilities = core.probe(fn, likelihood, first, params=chosen, connectivity=order)
+    # A subset function's pick reuses the order pass's connectivity; an explicit subset's
+    # pass runs here, its backward into the chosen parameters only.
+    scope = "params" if given else order
+    caps: Capabilities = core.probe(fn, likelihood, first, params=chosen, connectivity=scope)
 
     chosen_approx: HessianApprox[Any] = (
         curvature.default(chosen, caps, likelihood=likelihood, weighted=first.weights is not None)
