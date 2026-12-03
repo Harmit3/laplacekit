@@ -98,8 +98,10 @@ class HasMask(Protocol):
 class HasTargetMask(Protocol):
     """Which positions count, read from the batch's targets, e.g. void pixels labelled 255.
 
-    The core ANDs it with `HasMask`. The mask always comes from the batch's targets, also
-    where `log_prob` is evaluated at drawn targets (the MC Fisher).
+    A position counts when both this mask and the `HasMask` mask say so. The mask always
+    comes from the batch's targets, also where `log_prob` is evaluated at drawn targets
+    (the MC Fisher). `check_targets` (`HasTargetCheck`) sees the raw targets, so it must
+    accept the ignored value.
     """
 
     @abstractmethod

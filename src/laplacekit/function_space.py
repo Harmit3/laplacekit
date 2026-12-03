@@ -341,8 +341,9 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
         where $K_{ab}$ is the kernel between $a$ and $b$, $m$ stands for the subset, and $W$
         is block diagonal with the roots $A$ of the output Hessians. This form needs no
         inverse of the output Hessian, so a singular one (softmax) is fine. The algebra runs
-        in `stat_dtype` of the outputs. With a `HasMask` likelihood the masked entries of
-        the subset drop out, as in `log_marglik`, also after a likelihood swap.
+        in `stat_dtype` of the outputs. When the likelihood masks (`HasMask`, or
+        `HasTargetMask` such as `Categorical(ignore_index=...)`), the masked entries of the
+        subset drop out, as in `log_marglik`, also after a likelihood swap.
 
         Args:
             inputs: A batch of inputs.
@@ -414,8 +415,9 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
           is laplace-torch's `scatter(eps)`.
 
         With `structure="independent"` $K$ is block diagonal over the outputs, so both are
-        sums over the outputs. With a `HasMask` likelihood the masked output entries drop
-        out of every term: the evidence is that of the observed entries only.
+        sums over the outputs. When the likelihood masks (`HasMask`, or `HasTargetMask` such
+        as `Categorical(ignore_index=...)`), the masked output entries drop out of every
+        term, so the evidence is that of the observed entries only.
         Differentiable in the prior's and the likelihood's tensors.
 
         Returns:
@@ -532,7 +534,8 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
         Masking is idempotent, so roots already masked at fit time are unchanged.
         """
 
-        # A likelihood that never masks (a built-in without `mask_fn`): skip the forward pass.
+        # A likelihood that never masks (a built-in without `mask_fn` or `ignore_index`): skip
+        # the forward pass.
         if not _can_mask(self.likelihood):
             return root
 

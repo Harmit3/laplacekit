@@ -1132,7 +1132,8 @@ class WeightSamples:
 class Entropies:
     r"""The predictive entropy and its aleatoric and epistemic parts, each `[N, *positions]`.
 
-    `entropies` returns it. Up to rounding, `total = aleatoric + epistemic`.
+    `entropies` returns it. The epistemic part is `total - aleatoric` clamped at 0, so the
+    parts add up to the total unless rounding makes that difference negative.
 
     Args:
         total: The entropy of the averaged prediction,
@@ -1168,7 +1169,7 @@ def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
     `Categorical` (its `class_dim`), or the sigmoid of a `Bernoulli`, which gives a binary
     entropy per output entry. The total is $\mathbb{H}\big[\tfrac1S \sum_s p_s\big]$, the
     aleatoric part $\tfrac1S \sum_s \mathbb{H}[p_s]$ and the epistemic part their
-    difference. The sums run in log space, so saturated logits stay finite.
+    difference, clamped at 0. The sums run in log space, so saturated logits stay finite.
 
     Args:
         likelihood: A `Categorical` or a `Bernoulli`.
