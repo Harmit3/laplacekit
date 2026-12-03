@@ -1,4 +1,9 @@
+import os
+import subprocess
+import sys
+import textwrap
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -1189,3 +1194,42 @@ def test_with_eigen_maps_dense_operators() -> None:
     assert len(b.blocks["a"].eig) == 2 and b.blocks["b"] is bd.blocks["b"]
 
     assert with_eigen(diag) is diag
+
+
+GUARD_MALLOC = Path("/usr/lib/libgmalloc.dylib")
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or not GUARD_MALLOC.exists(), reason="needs macOS's Guard Malloc"
+)
+def test_dense_factor_writes_in_bounds_on_macos() -> None:
+    """Accelerate's `dpotrf` for the upper factor writes past its buffer from n of about 1536
+    on (float64, macOS 27), which corrupts the heap and crashes a later, unrelated call. Guard
+    Malloc turns that write into a crash right away, so the subprocess dies before the fix."""
+
+    script = textwrap.dedent(
+        """
+        import torch
+        from laplacekit.core import Dense
+
+        n = 1600
+        g = torch.Generator().manual_seed(0)
+        a = torch.randn(n, n, generator=g, dtype=torch.float64)
+        mat = a @ a.T + n * torch.eye(n, dtype=torch.float64)
+        v = torch.randn(n, generator=g, dtype=torch.float64)
+        op = Dense(mat)
+
+        torch.testing.assert_close(op.solve(v), torch.linalg.solve(mat, v))
+        torch.testing.assert_close(op.logdet(), torch.linalg.slogdet(mat)[1])
+        torch.testing.assert_close(
+            op.inverse_diagonal(), torch.linalg.inv(mat).diagonal(), rtol=1e-8, atol=0.0
+        )
+        """
+    )
+    env = {**os.environ, "DYLD_INSERT_LIBRARIES": str(GUARD_MALLOC), "MALLOC_PROTECT_BEFORE": "1"}
+
+    done = subprocess.run(
+        [sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=300
+    )
+
+    assert done.returncode == 0, f"exit {done.returncode}: {done.stderr[-2000:]}"
