@@ -2133,9 +2133,17 @@ def test_mc_link_draws_through_a_covariance_subclass_sample(kind: str) -> None:
     torch.testing.assert_close(d.probs, torch.softmax(mu, -1))
 
 
-@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
-def test_gaussian_draw_moments_stay_off_float64(dtype) -> None:
-    """MPS has no float64: low-precision draws sum in float32, the others in their own dtype."""
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+def test_moments_accumulator_dtype(device: str) -> None:
+    """float64 sums, except on MPS, which has no float64: float32 there, for any draws."""
+
+    got = lk.predictive._accumulator_dtype(torch.device(device))
+
+    assert got == (torch.float32 if device == "mps" else torch.float64)
+
+
+def test_moments_sum_in_the_accumulator_dtype(monkeypatch) -> None:
+    """On a device without float64 (simulated), no op makes a float64 tensor."""
 
     class Dtypes(torch.utils._python_dispatch.TorchDispatchMode):
         def __init__(self) -> None:
@@ -2151,11 +2159,25 @@ def test_gaussian_draw_moments_stay_off_float64(dtype) -> None:
 
             return out
 
-    f = torch.randn(13, N, 2).to(dtype)
+    monkeypatch.setattr(lk.predictive, "_accumulator_dtype", lambda device: torch.float32)
 
-    with Dtypes() as recorder:
-        mu, var = lk.predictive._moments(iter(f.split(lk.predictive._DRAW_CHUNK)))
+    for dtype in (torch.float16, torch.bfloat16, torch.float32):
+        f = torch.randn(13, N, 2).to(dtype)
 
-    assert torch.float64 not in recorder.seen
-    assert mu.dtype == var.dtype == dtype
-    torch.testing.assert_close(var.float(), f.float().var(0), rtol=1e-2, atol=1e-2)
+        with Dtypes() as recorder:
+            mu, var = lk.predictive._moments(iter(f.split(lk.predictive._DRAW_CHUNK)))
+
+        assert torch.float64 not in recorder.seen
+        assert mu.dtype == var.dtype == dtype
+
+
+def test_gaussian_draw_moments_of_huge_float32_draws() -> None:
+    """The squared deviations of +-1e19 overflow float32; their variance doesn't."""
+
+    f = torch.tensor([-1e19, 1e19] * 4, dtype=torch.float32).reshape(8, 1)
+    mu, var = lk.predictive._moments(iter(f.split(lk.predictive._DRAW_CHUNK)))
+    want = f.double().var(0).float()
+
+    assert mu.dtype == var.dtype == torch.float32
+    assert bool(torch.isfinite(var).all())
+    torch.testing.assert_close(var, want)

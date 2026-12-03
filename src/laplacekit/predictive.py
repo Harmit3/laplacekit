@@ -134,17 +134,24 @@ def _average_chunks(lik: Likelihood, chunks: Iterator[Tensor]) -> Distribution:
     )
 
 
+def _accumulator_dtype(device: torch.device) -> torch.dtype:
+    """The dtype `_moments` sums draws in, whatever their dtype: float64, or float32 on MPS."""
+
+    return torch.float32 if device.type == "mps" else torch.float64
+
+
 def _moments(chunks: Iterator[Tensor]) -> tuple[Tensor, Tensor]:
     """Mean and unbiased variance of the draws, chunk by chunk, in the draws' dtype.
 
     Chunks combine by Chan et al.'s pairwise update, which stays stable where the sum of
-    squares would cancel. float16 and bfloat16 draws, which overflow the sums, sum in
-    float32 (not float64, which MPS lacks); other draws sum in their own dtype.
+    squares would cancel. The sums run in float64, since the squared deviations of float16
+    or large float32 draws overflow their own dtype; on MPS, which has no float64, in
+    float32.
     """
 
     first = next(chunks)
     dtype = first.dtype
-    acc = torch.float32 if dtype in (torch.float16, torch.bfloat16) else dtype
+    acc = _accumulator_dtype(first.device)
     high = first.to(acc)
     mu = high.mean(0)
     m2 = ((high - mu) ** 2).sum(0)
