@@ -442,3 +442,26 @@ def test_default_skips_kfac_for_a_masked_likelihood():
         fisher="mc"
     )
     assert default(params, big, likelihood=MASKED).by_block(["fc"])["fc"] == DiagGGN(fisher="mc")
+
+
+def test_output_mask_puts_each_flag_on_its_event():
+    mask = torch.rand(N, 4) < 0.5
+    inputs = {"mask": mask}
+    ft = torch.randn(N, C, 4)
+    fl = torch.randn(N, 4, C)
+
+    # Entry (n, c, s) counts when position (n, s) does, built by hand.
+    want = torch.zeros(N, C, 4, dtype=torch.bool)
+
+    for n in range(N):
+        for c in range(C):
+            for s in range(4):
+                want[n, c, s] = bool(mask[n, s])
+
+    assert torch.equal(core.output_mask(CLASS_FIRST, ft, inputs), want)
+    assert torch.equal(core.output_mask(MASKED, fl, inputs), want.movedim(1, -1))
+    assert core.output_mask(MASKED, fl) is None
+    assert core.output_mask(Categorical(), fl, inputs) is None
+
+    with pytest.raises(StructureError, match=r"shaped \(6, 4\)"):
+        core.output_mask(CLASS_FIRST, ft, {"mask": torch.ones(N, C).bool()})

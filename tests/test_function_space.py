@@ -1194,3 +1194,50 @@ def test_at_skips_the_mask_forward_without_mask_fn(lik, calls):
 
     assert len(seen) == calls
     assert seen[0] == x_test().shape[0]
+
+
+class _PerPosition(nn.Module):
+    """A small MLP on each of T positions: x [N, T, 2] -> logits [N, T, C], or [N, C, T]."""
+
+    def __init__(self, class_first: bool) -> None:
+        super().__init__()
+        torch.manual_seed(0)
+        self.net = nn.Sequential(nn.Linear(2, 5), nn.Tanh(), nn.Linear(5, 3)).double()
+        self.class_first = class_first
+
+    def forward(self, x):
+        f = self.net(x)
+        return f.movedim(-1, 1) if self.class_first else f
+
+
+def _position_mask(f, inputs):
+    return inputs[..., 0] > -0.3
+
+
+def test_class_dim_1_mask_matches_class_last():
+    """With C == T a mask on the wrong axis still has the right shape, so only the values
+    tell. `Categorical(class_dim=1)` on [N, C, T] must match the class-last model."""
+
+    g = torch.Generator().manual_seed(2)
+    x = torch.randn(12, 3, 2, generator=g, dtype=torch.float64)
+    y = torch.randint(0, 3, (12, 3), generator=g)
+    mask = _position_mask(None, x)
+
+    assert 0 < int(mask.sum()) < mask.numel()
+
+    last = _PerPosition(class_first=False)
+    first = _PerPosition(class_first=True)
+    gp_last = _fit_all(last, x, y, lk.Categorical(mask_fn=_position_mask))
+    gp_first = _fit_all(first, x, y, lk.Categorical(class_dim=1, mask_fn=_position_mask))
+
+    torch.testing.assert_close(gp_first.log_marglik(), gp_last.log_marglik())
+
+    # `at` drops the masked rows too; its outputs are the permuted ones.
+    xt = torch.randn(2, 3, 2, generator=g, dtype=torch.float64)
+    cov_last = gp_last.at(xt).cov.per_input()
+    cov_first = gp_first.at(xt).cov.per_input()
+    perm = torch.arange(9).reshape(3, 3).mT.reshape(-1)  # flat [C, T] index -> flat [T, C]
+
+    torch.testing.assert_close(
+        cov_first.reshape(2, 9, 9), cov_last.reshape(2, 9, 9)[:, perm][:, :, perm]
+    )

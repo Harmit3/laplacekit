@@ -27,7 +27,6 @@ from laplacekit.core import (
     Done,
     FitContext,
     FunctionPosterior,
-    HasMask,
     Inputs,
     Likelihood,
     ModelFn,
@@ -46,6 +45,7 @@ from laplacekit.core import (
     curvature_scale,
     fit_curvature,
     output_hessian,
+    output_mask,
     pytree,
     replace,
     spawn_generator,
@@ -354,8 +354,8 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
             CapabilityError: The model lacks vjp or vmap.
             NotImplementedError: The model does not return a single tensor.
             StructureError: The likelihood's `curvature_scale` has more than one element,
-                its mask is not bool or not shaped like the leading axes of the outputs, or
-                `prior.cov_mv` refuses the parameters.
+                its mask is not bool or not shaped like the outputs without their event
+                axes, or `prior.cov_mv` refuses the parameters.
         """
 
         self.caps.check(self.requires, "SubsetGP.at")
@@ -567,23 +567,12 @@ def _chol_wkw(k: Tensor, root: Tensor) -> Tensor:
 def _observed_entries(lik: Likelihood, f: Tensor, inputs: Inputs) -> Tensor | None:
     """The output entries a `HasMask` likelihood counts, flat over [m E] (bool).
 
-    None when every entry counts. The mask covers the leading axes of f, as in the fit.
+    None when every entry counts. The mask has the layout of the fit (`core.output_mask`).
     """
 
-    mask = lik.mask(f, inputs) if isinstance(lik, HasMask) else None
+    mask = output_mask(lik, f, inputs)
 
-    if mask is None:
-        return None
-
-    if mask.dtype != torch.bool or mask.ndim > f.ndim or mask.shape != f.shape[: mask.ndim]:
-        raise StructureError(
-            f"{type(lik).__name__}.mask must be a bool tensor shaped like the leading axes of "
-            f"f {tuple(f.shape)}, got {mask.dtype} of shape {tuple(mask.shape)}"
-        )
-
-    mask = mask.reshape(*mask.shape, *([1] * (f.ndim - mask.ndim)))
-
-    return mask.expand_as(f).reshape(-1)
+    return None if mask is None else mask.reshape(-1)
 
 
 def _gaussian_evidence(
@@ -965,7 +954,7 @@ def laplace(
         StructureError: The prior's location doesn't match the fitted parameters, the
             method's budgets fail, the subset refuses the model, or the probe or a pass
             finds badly shaped outputs or targets, or a mask that is not bool or not shaped
-            like the leading axes of the outputs.
+            like the outputs without their event axes.
         ValueError: The data yields no batches or no examples, some batches have targets
             and others don't, or the likelihood finds a bad target value.
         TypeError: `data` is a one-shot iterator, or an item is neither a `Batch` nor an

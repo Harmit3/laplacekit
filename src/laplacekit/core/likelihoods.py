@@ -429,6 +429,24 @@ class DenseOutputHessian:
         return self.h
 
 
+def _expand_mask(mask: Tensor, event_axes: tuple[int, ...] | None, like: Tensor) -> Tensor:
+    """The position mask as a bool view shaped like `like` (shaped like f), without a copy.
+
+    The mask is unsqueezed at the event axes, or at the trailing axes for None, and expanded.
+    """
+
+    if event_axes is None:
+        m = mask.reshape(*mask.shape, *([1] * (like.ndim - mask.ndim)))
+        return m.expand_as(like)
+
+    m = mask
+
+    for axis in event_axes:
+        m = m.unsqueeze(axis)
+
+    return m.expand_as(like)
+
+
 @pytree
 class MaskedOutputHessian:
     r"""The output Hessian $M H M$ for the 0/1 diagonal $M$ of `mask`.
@@ -448,18 +466,7 @@ class MaskedOutputHessian:
     event_axes: tuple[int, ...] | None = static(default=None)
 
     def _m(self, like: Tensor) -> Tensor:
-        """The mask as a bool tensor shaped like `like` (shaped like f), without a copy."""
-
-        if self.event_axes is None:
-            m = self.mask.reshape(*self.mask.shape, *([1] * (like.ndim - self.mask.ndim)))
-            return m.expand_as(like)
-
-        m = self.mask
-
-        for axis in self.event_axes:
-            m = m.unsqueeze(axis)
-
-        return m.expand_as(like)
+        return _expand_mask(self.mask, self.event_axes, like)
 
     def mv(self, v: Tensor, /) -> Tensor:
         """Product $M H M v$, per example.
@@ -541,13 +548,15 @@ def _mask(lik: Likelihood, f: Outputs, inputs: Inputs | None) -> Tensor | None:
     return mask
 
 
-def _masked(
-    hess: OutputHessian, lik: Likelihood, f: Outputs, inputs: Inputs | None
-) -> OutputHessian:
+def _position_mask(
+    lik: Likelihood, f: Outputs, inputs: Inputs | None
+) -> tuple[Tensor, tuple[int, ...] | None] | None:
+    """The checked position mask and the event axes (None: trailing). None without a mask."""
+
     mask = _mask(lik, f, inputs)
 
     if mask is None:
-        return hess
+        return None
 
     shape = cast(Tensor, f).shape
 
@@ -559,7 +568,7 @@ def _masked(
                 "axes are trailing"
             )
 
-        return MaskedOutputHessian(hess, mask)
+        return mask, None
 
     axes = tuple(sorted({a % len(shape) for a in lik.event_axes(f)}))
     want = tuple(s for i, s in enumerate(shape) if i not in axes)
@@ -570,7 +579,49 @@ def _masked(
             f"{want}: f, shaped {tuple(shape)}, without its event axes {axes}"
         )
 
+    return mask, axes
+
+
+def _masked(
+    hess: OutputHessian, lik: Likelihood, f: Outputs, inputs: Inputs | None
+) -> OutputHessian:
+    found = _position_mask(lik, f, inputs)
+
+    if found is None:
+        return hess
+
+    mask, axes = found
+
     return MaskedOutputHessian(hess, mask, event_axes=axes)
+
+
+def output_mask(lik: Likelihood, f: Outputs, /, inputs: Inputs | None = None) -> Tensor | None:
+    """The likelihood's mask over the entries of f: each position's flag on its whole event.
+
+    The event axes come from `HasEventAxes`, else they are the trailing axes of f. Output
+    Hessians mask with the same layout.
+
+    Args:
+        lik: The likelihood.
+        f: Model outputs for a batch, a single tensor.
+        inputs: The batch's inputs. Without `inputs` no mask is applied.
+
+    Returns:
+        A bool tensor shaped like `f`, a broadcast view of the mask. `None` without
+        `HasMask` or `inputs`, or when every position counts.
+
+    Raises:
+        StructureError: The mask is not bool, or not shaped like `f` without its event axes.
+    """
+
+    found = _position_mask(lik, f, inputs)
+
+    if found is None:
+        return None
+
+    mask, axes = found
+
+    return _expand_mask(mask, axes, cast(Tensor, f))
 
 
 def log_prob(lik: Likelihood, f: Outputs, y: Targets, /, inputs: Inputs | None = None) -> Tensor:
