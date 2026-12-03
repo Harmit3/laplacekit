@@ -1,5 +1,6 @@
 ---
 title: "![](assets/logo.svg){.brand-mark .light-content}![](assets/logo-dark.svg){.brand-mark .dark-content}**laplacekit**"
+pagetitle: laplacekit
 ---
 
 An extensible, modern Laplace-approximation library for PyTorch, built on a plugin system.
