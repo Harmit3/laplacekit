@@ -510,6 +510,16 @@ def test_brier_and_ece_apply_mask_fn() -> None:
         torch.testing.assert_close(g, torch.tensor(w, dtype=F64))
 
 
+def test_ece_with_every_position_masked_raises() -> None:
+    probs, _, y = _void_targets(torch.long)
+    void = torch.full_like(y, 255)
+    posterior = _SeqPosterior(lk.Categorical(ignore_index=255))
+    obj = lk.objectives.ece([Batch(probs, void), Batch(probs, void)], predictive=_Stored())
+
+    with pytest.raises(ValueError, match="no position counts"):
+        obj(posterior)
+
+
 @pytest.mark.parametrize("name", ["predictive_nll", "brier", "ece"])
 def test_void_targets_checked(name: str) -> None:
     probs, _, y = _void_targets(torch.long)

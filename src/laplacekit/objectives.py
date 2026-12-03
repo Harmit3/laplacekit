@@ -390,7 +390,8 @@ def ece(
 
     Returns:
         The objective, a function of a posterior to a detached 0-dim tensor. When called, it
-        raises as `brier` does, and `ValueError` when there are no batches.
+        raises as `brier` does, and `ValueError` when there are no batches or the masks
+        leave out every position.
 
     Raises:
         ValueError: `n_bins < 1`.
@@ -442,6 +443,12 @@ def ece(
 
             if sums is None:
                 raise ValueError("ece needs at least one batch")
+
+            if not sums[0].sum() > 0:
+                raise ValueError(
+                    "ece can't be computed: no position counts in any batch, as the masks "
+                    "leave every position out"
+                )
 
             # Within a bin, |acc - conf| * count / total = |sum acc - sum conf| / total.
             return (sums[2] - sums[1]).abs().sum() / sums[0].sum()
