@@ -340,6 +340,7 @@ except AssertionError as e:
 # The likelihood needs are checked by `check_likelihood`, before any data:
 #
 # - `needs_sample`: the likelihood must draw targets (`HasSample` or `HasDistribution`), as for the sampled Fisher.
+#   A method that evaluates `core.log_prob` at drawn targets must pass `targets=batch.targets`, so that masks come from the real targets.
 # - `needs_distribution`: it must have `HasDistribution`.
 # - `needs_output_hessian`: it must give an output Hessian, either in closed form (`HasOutputHessian`) or as the MC Fisher, which needs sampling.
 # - `needs_closed_form_hessian`: it must give the output Hessian in closed form; the error names `fisher="mc"` as the way out.
