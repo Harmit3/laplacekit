@@ -988,3 +988,89 @@ def test_position_mask_is_shaped_like_log_prob():
 
     with pytest.raises(StructureError, match=r"shaped \(6, 3, 4\)"):
         core.position_mask(lik, f, {"mask": keep[:, :2]}, targets=y[:, :2])
+
+
+# --- likelihoods whose position terms couple outputs ------------------------------------
+
+
+@core.pytree
+class _Coupled:
+    """Position t is N(y_t | f_0 + ... + f_t, 1): its term depends on earlier outputs."""
+
+    def log_prob(self, f, y, /):
+        loc = f.squeeze(-1).cumsum(1)
+
+        return -0.5 * (y - loc) ** 2
+
+    def distribution(self, f, /):
+        return torch.distributions.Normal(f.squeeze(-1).cumsum(1), 1.0)
+
+
+@core.pytree
+class _CoupledMask(_Coupled):
+    def mask(self, f, inputs, /):
+        return inputs["mask"]
+
+
+@core.pytree
+class _CoupledTargetMask(_Coupled):
+    """Leaves out the positions whose target is NaN."""
+
+    def target_mask(self, y, /):
+        return ~y.isnan()
+
+    def valid_targets(self, y, /):
+        return torch.nan_to_num(y)
+
+
+def _coupled_case(kind: str):
+    torch.manual_seed(0)
+    f = torch.randn(N, 2, 1, dtype=torch.float64)
+    y = torch.randn(N, 2, dtype=torch.float64)
+    mask = torch.tensor([[True, False]] * N)
+
+    if kind == "mask":
+        return _CoupledMask(), f, y, mask, {"mask": mask}, y
+
+    return _CoupledTargetMask(), f, y, mask, None, torch.where(mask, y, torch.nan)
+
+
+@pytest.mark.parametrize("kind", ["mask", "target_mask"])
+def test_coupled_observed_hessian_differentiates_the_masked_nll(kind):
+    lik, f, y, mask, inputs, targets = _coupled_case(kind)
+
+    def nll(fi, yi, mi):
+        loc = fi.squeeze(-1).cumsum(0)
+
+        return torch.where(mi, 0.5 * (yi - loc) ** 2, 0).sum()
+
+    ref = vmap(lambda fi, yi, mi: hessian(nll)(fi, yi, mi).reshape(2, 2))(f, y, mask)
+
+    # Only position 0 counts, and its term depends on f_0 alone: curvature 1 there.
+    torch.testing.assert_close(ref, torch.tensor([[1.0, 0.0], [0.0, 0.0]]).expand(N, 2, 2).double())
+
+    obs = core.observed_output_hessian(lik, f, targets, inputs=inputs)
+
+    torch.testing.assert_close(obs.dense(), ref)
+
+
+@pytest.mark.parametrize("kind", ["mask", "target_mask"])
+def test_coupled_mc_fisher_takes_the_masked_gradient(kind):
+    lik, f, _, _, inputs, targets = _coupled_case(kind)
+    s = 4000
+
+    mc = core.output_hessian(
+        lik,
+        f,
+        generator=torch.Generator().manual_seed(0),
+        inputs=inputs,
+        targets=targets,
+        mc_samples=s,
+        fisher="mc",
+    ).dense()
+
+    # The masked gradient is (y_0 - f_0, 0) with y_0 - f_0 ~ N(0, 1): Fisher diag(1, 0).
+    # Masking the unmasked Fisher afterwards gives 2 at f_0.
+    want = torch.tensor([[1.0, 0.0], [0.0, 0.0]], dtype=f.dtype).expand(N, 2, 2)
+
+    torch.testing.assert_close(mc, want, atol=0.1, rtol=0)

@@ -1069,9 +1069,15 @@ def output_hessian(
 
     y = torch.cat(ys)
 
-    # Drawn targets lie in the support: evaluated as they are, masked below by `targets`.
+    # Drawn targets lie in the support: evaluated as they are, masked by `targets`. The
+    # mask goes in before differentiating, as a position's term may couple outputs.
+    found = _position_mask(lik, ft, inputs, targets)
+    keep = None if found is None else found[0].repeat(mc_samples, *([1] * (found[0].ndim - 1)))
+
     def total(fr: Tensor) -> Tensor:
-        return _positions(lik, fr, y).sum()
+        lp = _positions(lik, fr, y)
+
+        return (lp if keep is None else torch.where(keep, lp, 0)).sum()
 
     g = grad(total)(ft.repeat(mc_samples, *([1] * (ft.ndim - 1))))
     g = g.reshape(mc_samples, n, event)
@@ -1108,13 +1114,19 @@ def observed_output_hessian(
     ft = cast(Tensor, f)
     event = _dense_event(lik, ft, "observed_output_hessian")
 
-    def nll(fi: Tensor, yi: Tensor) -> Tensor:
-        return -_positions(lik, fi.unsqueeze(0), yi.unsqueeze(0)).sum()
+    # The mask goes in before differentiating, as a position's term may couple outputs.
+    found = _position_mask(lik, ft, inputs, y)
+    keep = torch.ones(ft.shape[0], dtype=torch.bool) if found is None else found[0]
 
-    def hess_i(fi: Tensor, yi: Tensor) -> Tensor:
-        return hessian(nll)(fi, yi).reshape(event, event)
+    def nll(fi: Tensor, yi: Tensor, ki: Tensor) -> Tensor:
+        lp = _positions(lik, fi.unsqueeze(0), yi.unsqueeze(0))
 
-    h = vmap(hess_i)(ft, cast(Tensor, _valid(lik, y)))
+        return -torch.where(ki.unsqueeze(0), lp, 0).sum()
+
+    def hess_i(fi: Tensor, yi: Tensor, ki: Tensor) -> Tensor:
+        return hessian(nll)(fi, yi, ki).reshape(event, event)
+
+    h = vmap(hess_i)(ft, cast(Tensor, _valid(lik, y)), keep)
 
     return _masked(DenseOutputHessian.from_dense(h, ft.shape), lik, f, inputs, y)
 
