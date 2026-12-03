@@ -2034,7 +2034,7 @@ class _AveragingCategorical(Categorical):
         return self.distribution(f.mean(0))
 
 
-def test_has_sample_average_wins_over_the_builtin_categorical() -> None:
+def test_has_sample_average_wins_over_the_builtin_categorical(monkeypatch) -> None:
     _SEEN.clear()
     lik = _AveragingCategorical()
 
@@ -2045,13 +2045,24 @@ def test_has_sample_average_wins_over_the_builtin_categorical() -> None:
     out = core.OutputGaussian(mu, _cov("factor", (N, C), g))
     s = 13
 
-    d = MC(n_samples=s)(lik, out, generator=torch.Generator().manual_seed(3))
+    cats: list[int] = []
+    cat = torch.cat
 
-    # All draws at once, averaged by the subclass: the softmax of the mean logits.
+    def counted(*args, **kwargs):
+        cats.append(1)
+        return cat(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "cat", counted)
+    d = MC(n_samples=s)(lik, out, generator=torch.Generator().manual_seed(3))
+    monkeypatch.setattr(torch, "cat", cat)
+
+    # All draws at once, built once (no chunks joined), averaged by the subclass: the
+    # softmax of the mean logits.
     gen = core.spawn_generator(torch.Generator().manual_seed(3))
     f = mu + out.cov.sample(s, generator=gen)
 
     assert _SEEN == [s]
+    assert not cats
     torch.testing.assert_close(d.probs, torch.softmax(f.mean(0), -1))
 
     # The sample average of a subclass also wins in the one-shot helper.
@@ -2059,6 +2070,45 @@ def test_has_sample_average_wins_over_the_builtin_categorical() -> None:
     _average(lik, f)
 
     assert _SEEN == [s]
+
+
+def test_weight_samples_has_sample_average_joins_no_chunks(monkeypatch) -> None:
+    _SEEN.clear()
+    p, x = post(_AveragingCategorical())
+    cats: list[tuple[int, ...]] = []
+    cat = torch.cat
+
+    def counted(*args, **kwargs):
+        out = cat(*args, **kwargs)
+        cats.append(tuple(out.shape))
+        return out
+
+    monkeypatch.setattr(torch, "cat", counted)
+    d = WeightSamples(n_samples=21)(p, x, generator=torch.Generator().manual_seed(5))
+    monkeypatch.setattr(torch, "cat", cat)
+
+    # The weight draws are flattened with `torch.cat`; the outputs at them are not.
+    assert _SEEN == [21]
+    assert (21, N, C) not in cats
+
+    gen = core.spawn_generator(torch.Generator().manual_seed(5))
+    draws = p.sample(21, generator=gen)["fc.weight"]
+    f = torch.stack([x @ draws[i].T for i in range(21)])
+
+    torch.testing.assert_close(d.probs, torch.softmax(f.mean(0), -1))
+
+
+def test_gaussian_draw_moments_in_float16() -> None:
+    """The chunked moments don't overflow float16: the squared deviations sum to 80000."""
+
+    f = torch.tensor([-100.0, 100.0] * 4, dtype=torch.float16).reshape(8, 1)
+    d = _average(Gaussian(), f)
+    want = f.double().var(0) + 1.0
+
+    assert d.mean.dtype == torch.float16
+    assert bool(torch.isfinite(d.variance).all())
+    torch.testing.assert_close(d.variance.half(), want.half())
+    torch.testing.assert_close(d.mean, torch.zeros(1, dtype=torch.float16))
 
 
 @pytest.mark.parametrize("kind", ["sample", "factor"])
