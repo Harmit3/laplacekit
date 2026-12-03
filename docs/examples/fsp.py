@@ -103,6 +103,16 @@
 #
 # holds at every context point.
 #
+# This bound holds at the context points only.
+# Between them, the variance can go above $k(x, x)$, since the prior that we pull back to the weights matches the GP only at $C$.
+# So the context points of the posterior should cover every input we predict at, and densely.
+# The paper takes them from a low-discrepancy sequence, and its Bayesian optimization experiments use 10,000 of them.
+#
+# ::: {.callout-tip title="Bayesian optimization"}
+# An acquisition function such as expected improvement looks for inputs with a high variance, so it finds the gaps where the variance is above the prior's.
+# So we fit the posterior with many context points over the whole search space, e.g., `lk.gp.fixed` on 10,000 Sobol points from `torch.quasirandom.SobolEngine`.
+# :::
+#
 # ## Data and models
 #
 # We use the 1-D toy problem of the paper's Appendix B.1: $y = \sin(2 \pi x)$ plus Gaussian noise with $\sigma = 0.1$, on two intervals, $[-1, -0.5] \cup [0.5, 1]$, with a gap between them.

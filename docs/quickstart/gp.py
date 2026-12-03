@@ -278,6 +278,7 @@ print("std at x = -2, 0, 2:", [round(float(std[i]), 3) for i in (0, 100, 200)])
 # On the range of $U_M$, the posterior precision is $A = D_M^2 + U_M^\top G \, U_M$, with $G$ the GGN.
 # With $A = U_A D_A U_A^\top$, the weight covariance is $S S^\top$ with $S = U_M U_A D_A^{-1/2}$.
 # The columns of $S$ with the most variance are dropped until the variance at every context point is at most the prior's.
+# Between the context points, the variance can still go above the prior's, so the context points should cover the inputs we predict at.
 # :::
 #
 # The full tutorials: [Nyström and variational GPs](../examples/scalable_gp.py) and [Function-space priors](../examples/fsp.py)

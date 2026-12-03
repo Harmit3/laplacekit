@@ -453,6 +453,11 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
       equals the prior's in exact arithmetic, and the slack keeps rounding from dropping
       the column with the most variance.
 
+    The bound holds at the context points only. Between them, the variance can go above
+    the prior's $k(x, x)$, because the prior pulled back to the weights matches the GP only
+    at the context points. Cinquin et al. take the context points from a low-discrepancy
+    sequence over the input region, 10,000 of them for Bayesian optimization.
+
     `lk.core.mean_outputs`, `lk.predict_outputs` and `lk.sample_outputs` call `check_versions` first
     (`HasVersions`).
 
@@ -916,7 +921,10 @@ def fsp_laplace(
             only the kernel's name, so `lk.tune` cannot change a kernel hyperparameter.
             Fit again to use another kernel.
         context: Picks the context points $C$ as one tensor that the kernel accepts:
-            `grid`, `uniform`, `fixed`, `from_data` or `kmeans`.
+            `grid`, `uniform`, `fixed`, `from_data` or `kmeans`. The posterior's variance
+            is at most the prior's at these points only, so they should cover the inputs
+            to predict at. For Bayesian optimization, Cinquin et al. use 10,000 points over
+            the search space; `fixed` takes points from `torch.quasirandom.SobolEngine`.
         rank: The number of Lanczos steps on the $n_C \times n_C$ kernel matrix. At most
             $n_C$ of them run. The basis has up to $\text{rank} \cdot E$ columns.
         subset: The parameters to fit, as for `lk.function_space.laplace`: a subset
