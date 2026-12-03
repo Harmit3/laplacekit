@@ -629,10 +629,10 @@ def _hooked_mlp():
     "lik",
     [
         _Custom(),
-        Categorical(class_dim=1),
+        Categorical(ignore_index=255),
         None,
     ],
-    ids=["custom", "class-dim", "weighted"],
+    ids=["custom", "ignore-index", "weighted"],
 )
 def test_default_skips_kfac_when_kfac_cannot_fit(lik):
     from laplacekit.curvlinops import KFAC
@@ -654,6 +654,7 @@ def test_kfac_supports_is_what_init_checks():
     from laplacekit.curvlinops import KFAC
 
     assert KFAC.supports(Categorical()) and KFAC.supports(Gaussian(sigma=1.0))
+    assert KFAC.supports(Categorical(class_dim=1))
     assert KFAC.supports(lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3))))
 
     params, caps = _hooked_mlp()
@@ -665,12 +666,13 @@ def test_kfac_supports_is_what_init_checks():
 
     for lik in (
         Categorical(),
+        Categorical(class_dim=1),
         Gaussian(sigma=1.0),
         lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3))),
     ):
         init(lik)
 
-    for lik in (_Custom(), Categorical(class_dim=1)):
+    for lik in (_Custom(), Categorical(ignore_index=255)):
         assert not KFAC.supports(lik)
 
         with pytest.raises(core.CapabilityError):

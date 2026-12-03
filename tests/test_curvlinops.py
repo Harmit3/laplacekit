@@ -578,6 +578,47 @@ def test_kfac_empirical_class_axis_per_position():
     torch.testing.assert_close(ours, full[order][:, order], rtol=1e-10, atol=1e-12)
 
 
+class _Segmenter(nn.Module):
+    """A conv net with logits [N, C, H, W], or [N, H, W, C] when `last`."""
+
+    def __init__(self, net: nn.Module, last: bool) -> None:
+        super().__init__()
+        self.net = net
+        self.last = last
+
+    def forward(self, x: Tensor) -> Tensor:
+        f = self.net(x)
+
+        return f.permute(0, 2, 3, 1) if self.last else f
+
+
+@pytest.mark.parametrize("fisher", ["exact", "mc", "empirical"])
+def test_class_dim_1_matches_class_last(fisher):
+    """Logits [N, C, H, W] with `Categorical(class_dim=1)` give the factors of the same
+    weights with the logits permuted to [N, H, W, C] and `Categorical()`."""
+
+    torch.manual_seed(0)
+    n, c, h, w = 6, 3, 4, 4
+    net = nn.Sequential(nn.Conv2d(2, 4, 3, padding=1), nn.Tanh(), nn.Conv2d(4, c, 1)).double()
+    x = torch.randn(n, 2, h, w, dtype=torch.float64)
+    y = torch.randint(0, c, (n, h, w))
+    bs = [Batch(x[:3], y[:3]), Batch(x[3:], y[3:])]
+
+    def dense(lik: lk.Categorical, last: bool) -> Tensor:
+        model = _Segmenter(net, last)
+        params = {k: v.detach() for k, v in model.named_parameters()}
+        caps = probe(ModelFn.from_module(model), lik, bs[0])
+        ctx = FitContext(ModelFn.from_module(model), lik, Layout.by_module(params), caps)
+        method = KFAC(fisher=fisher)
+
+        return blockdiag_dense(method.finalize(fold(method, params, ctx, bs)), ctx)
+
+    ours = dense(lk.Categorical(class_dim=1), last=False)
+    want = dense(lk.Categorical(), last=True)
+
+    torch.testing.assert_close(ours, want, rtol=1e-10, atol=1e-12)
+
+
 def test_kfac_empirical_requires():
     want = core.Requirements(
         hooks=(nn.Linear, nn.Conv2d), weights=False, needs_targets=True, late_scale=False

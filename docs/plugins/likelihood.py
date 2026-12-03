@@ -446,7 +446,7 @@ print(f"observed: relative error {rel_err(observed):.1e}")
 # | + `distribution` (`HasDistribution`) | also `DenseGGN(fisher="mc")` and `DiagGGN(fisher="mc")`, with the Monte Carlo output Hessian (the default picks them) | `Linearized` with a link that knows it |
 # | + `default_link` (`HasDefaultLink`) | the same | `lk.predict(post, x)` with no `link=` |
 # | + `output_hessian` (`HasOutputHessian`) | the same, and `fisher="exact"` (the default) with the exact output Hessian | the same |
-# | is a built-in `Categorical` (`class_dim=-1`, no `mask_fn`), `Gaussian` or `Bernoulli` | also `KFAC`, which refuses every other likelihood | the same |
+# | is a built-in `Categorical` (no `mask_fn` or `ignore_index`), `Gaussian` or `Bernoulli` | also `KFAC`, which refuses every other likelihood | the same |
 #
 # Start with `from_log_prob` when the log-likelihood is all there is, e.g., for a contrastive or energy-based objective.
 # Add `distribution` as soon as the targets have a known distribution.
