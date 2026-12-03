@@ -935,14 +935,13 @@ def test_connected_is_graph_reachability_through_a_concatenation() -> None:
 def test_connected_draws_targets_with_a_fixed_generator() -> None:
     """The draw doesn't touch torch's global RNG."""
 
-    torch.manual_seed(0)
-    want = torch.rand(3)
-    torch.manual_seed(0)
+    fn = ModelFn.from_module(_MeanNoise())
+    batch = Batch(torch.randn(4, 3))
+    state = torch.random.get_rng_state()
 
-    probe(ModelFn.from_module(_MeanNoise()), _MeanOnly(), Batch(torch.randn(4, 3)))
+    probe(fn, _MeanOnly(), batch)
 
-    torch.manual_seed(0)
-    assert torch.equal(torch.rand(3), want)
+    assert torch.equal(torch.random.get_rng_state(), state)
 
 
 @pytest.mark.parametrize("targets", [True, False], ids=["targets", "no-targets"])
