@@ -749,6 +749,10 @@ def fit_curvature(
     The likelihood needs of the method (each per-block member) are always checked, and
     those of each pass when it starts.
 
+    A `UserWarning` follows when `capabilities.connected` lacks a module parameter in
+    `params` (or the source of a `Selection`'s entries): the log-likelihood doesn't depend
+    on it on the probe's examples, so its curvature from those examples is zero.
+
     Args:
         model: The model as a function of the params.
         likelihood: The likelihood.
@@ -766,11 +770,6 @@ def fit_curvature(
     Raises:
         CapabilityError: The likelihood lacks something the method needs, or `capabilities` was
             probed for parameters that don't cover `params`.
-
-    Warns:
-        UserWarning: `capabilities.connected` lacks a module parameter in `params` (or the
-            source of a `Selection`'s entries): the log-likelihood doesn't depend on it on
-            the probe's examples. Its curvature from those examples is zero.
     """
 
     _check_likelihood(hessian_approx, likelihood)
