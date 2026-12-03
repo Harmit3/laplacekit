@@ -1347,3 +1347,157 @@ def test_broken_likelihoods_fail(lik: Any, law: str) -> None:
 
     with pytest.raises(AssertionError, match=rf"^{law}:.*{type(lik).__name__}"):
         check_likelihood(lik, f, y)
+
+
+# --- likelihoods with a target mask -------------------------------------------------------
+
+
+def _void_data(
+    n: int = 4, classes: int = 3, positions: tuple[int, ...] = (5,)
+) -> tuple[Tensor, Tensor]:
+    """Outputs `[N, *positions, C]` and targets with about a third of the labels set to 9."""
+
+    g = torch.Generator().manual_seed(5)
+    f = torch.randn(n, *positions, classes, generator=g, dtype=F64)
+    y = torch.randint(0, classes, (n, *positions), generator=g)
+    void = torch.rand(y.shape, generator=g) < 0.35
+    void.view(-1)[0] = True
+
+    return f, torch.where(void, 9, y)
+
+
+@pytree
+class _IgnoreNine:
+    """Per-position classes on the last axis; the label 9 does not count."""
+
+    def log_prob(self, f: Tensor, y: Tensor, /) -> Tensor:
+        y = torch.where(y == 9, 0, y)
+
+        return torch.log_softmax(f, -1).gather(-1, y.unsqueeze(-1)).squeeze(-1)
+
+    def target_mask(self, y: Any, /) -> Tensor | None:
+        return cast(Tensor, y) != 9
+
+    def valid_targets(self, y: Any, /) -> Any:
+        return torch.where(cast(Tensor, y) == 9, 0, cast(Tensor, y))
+
+
+@pytree
+class _FloatTargetMask(_IgnoreNine):
+    def target_mask(self, y: Any, /) -> Tensor | None:
+        return (cast(Tensor, y) != 9).to(F64)
+
+
+@pytree
+class _ShortTargetMask(_IgnoreNine):
+    """Shaped `[N]`, while `log_prob` is `[N, P]`."""
+
+    def target_mask(self, y: Any, /) -> Tensor | None:
+        return (cast(Tensor, y) != 9).all(1)
+
+
+@pytree
+class _MovesCounted(_IgnoreNine):
+    """`valid_targets` shifts every label, the counted ones too."""
+
+    def valid_targets(self, y: Any, /) -> Any:
+        t = cast(Tensor, y)
+
+        return torch.where(t == 9, 0, (t + 1) % 3)
+
+
+@pytree
+class _ReshapesTargets(_IgnoreNine):
+    def valid_targets(self, y: Any, /) -> Any:
+        return super().valid_targets(y)[:, :-1]
+
+
+@pytree
+class _OutsideSupport(_IgnoreNine):
+    """`valid_targets` keeps the 9s, where `log_prob` is -inf."""
+
+    def log_prob(self, f: Tensor, y: Tensor, /) -> Tensor:
+        lp = super().log_prob(f, y)
+
+        return torch.where(y == 9, -torch.inf, lp)
+
+    def valid_targets(self, y: Any, /) -> Any:
+        return y
+
+
+@pytree
+class _ReadsOwnMask(_IgnoreNine):
+    """`log_prob` averages over the positions it reads as counted from the `y` it gets,
+    so drawn targets (never 9) or `valid_targets(y)` change the counted values."""
+
+    def log_prob(self, f: Tensor, y: Tensor, /) -> Tensor:
+        counted = (y != 9).sum(1, keepdim=True).clamp(min=1)
+
+        return super().log_prob(f, y) / counted
+
+
+@pytree
+class _CurvesAtVoid(_IgnoreNine):
+    """Same values on `y` and `valid_targets(y)`, but on `y` the counted positions of an
+    example with a 9 gain curvature."""
+
+    def log_prob(self, f: Tensor, y: Tensor, /) -> Tensor:
+        void = (y == 9).any(1, keepdim=True).to(f.dtype)
+        bump = ((f - f.detach()) ** 2).sum(-1)
+
+        return super().log_prob(f, y) + void * bump
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["255", "-100", "in-range", "class-dim-1", "no-ignore", "ignore-nine"],
+)
+def test_target_masked_likelihoods_pass(case: str) -> None:
+    f, y = _void_data()
+
+    if case == "255":
+        check_likelihood(lk.Categorical(ignore_index=255), f, torch.where(y == 9, 255, y))
+    elif case == "-100":
+        check_likelihood(lk.Categorical(ignore_index=-100), f, torch.where(y == 9, -100, y))
+    elif case == "in-range":
+        check_likelihood(lk.Categorical(ignore_index=1), f, torch.where(y == 9, 1, y))
+    elif case == "class-dim-1":
+        f, y = _void_data(n=2, positions=(2, 3))
+        lik = lk.Categorical(class_dim=1, ignore_index=255)
+        check_likelihood(lik, f.movedim(-1, 1), torch.where(y == 9, 255, y).to(torch.uint8))
+    elif case == "no-ignore":
+        check_likelihood(lk.Categorical(), f, torch.where(y == 9, 0, y))
+    else:
+        check_likelihood(_IgnoreNine(), f, y)
+
+
+@pytest.mark.parametrize(
+    ("lik", "law"),
+    [
+        (_FloatTargetMask(), "target mask"),
+        (_ShortTargetMask(), "target mask"),
+        (_MovesCounted(), "valid targets"),
+        (_ReshapesTargets(), "valid targets"),
+        (_OutsideSupport(), "valid targets"),
+        (_ReadsOwnMask(), "masked targets"),
+        (_CurvesAtVoid(), "masked targets"),
+    ],
+    ids=["float-mask", "short-mask", "moves-counted", "reshapes", "outside", "reads", "curves"],
+)
+def test_broken_target_masks_fail(lik: Any, law: str) -> None:
+    f, y = _void_data()
+
+    with pytest.raises(AssertionError, match=rf"^{law}:.*{type(lik).__name__}"):
+        check_likelihood(lik, f, y)
+
+
+def test_curves_at_void_has_equal_log_probs() -> None:
+    """`_CurvesAtVoid` differs only in its Hessian, so the Hessian half of the law caught it."""
+
+    f, y = _void_data()
+    lik = _CurvesAtVoid()
+
+    a = core.log_prob(lik, f, y, targets=y)
+    b = core.log_prob(lik, f, lik.valid_targets(y), targets=y)
+
+    torch.testing.assert_close(a, b)
