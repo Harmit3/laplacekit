@@ -126,8 +126,11 @@ class HasDefaultLink(Protocol):
 class HasSampleAverage(Protocol):
     """The predictive from output draws.
 
-    `WeightSamples` and the `MC` link call it. `Categorical` and `Gaussian`, and their
-    subclasses, keep their own averages.
+    `WeightSamples` and the `MC` link call it, ahead of their own averages for
+    `Categorical` and `Gaussian`, so a subclass of those with `average` gets its own.
+    `average` receives every draw at once, `[S, N, ...]`. The built-in averages keep a
+    few draws at a time instead; a plugin that needs bounded memory over many draws
+    averages in chunks inside its own predictive.
     """
 
     @abstractmethod

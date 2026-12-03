@@ -88,6 +88,12 @@ def budget(max_params: int) -> Subset:
 # `caps.module_order` lists the modules that own parameters, in the order their forward finished, so we walk it backwards.
 # Each layer contributes its own parameters, under the names the module gives them, and we stop at the first layer that would go over the budget.
 #
+# :::{.callout-note}
+# The forward order doesn't say which layers feed the output.
+# An auxiliary head that runs last, but whose output the model doesn't return, is last in `caps.module_order` too.
+# `caps.connected` and `caps.informed` name the parameters the log-likelihood depends on, and `lk.subsets.last_layer` uses them to skip such a head.
+# :::
+#
 # We try it on an MLP with 96, 1,056 and 132 parameters in its three layers.
 # A budget of 500 gets the last layer only, and 1,200 gets the last two.
 
@@ -190,7 +196,7 @@ print("entries:", sum(v.numel() for v in post.mean.values()))
 #
 # A subset gets two things.
 # `model` is the `ModelFn`, and its `module` is the `nn.Module` when there is one.
-# `caps` is what the probe recorded: besides `module_order`, it has `hooked`, the `Linear` and `Conv2d` modules whose forward hooks fire (the ones KFAC can reach), and `tied`, the names of tied weights.
+# `caps` is what the probe recorded: besides `module_order`, it has `hooked`, the `Linear` and `Conv2d` modules whose forward hooks fire (the ones KFAC can reach), `tied`, the names of tied weights, and `connected` and `informed`, the parameters the log-likelihood depends on.
 # A subset should decide from these, never from the module's class or its attribute names.
 # That way, it works on models it has never seen.
 #
@@ -202,7 +208,7 @@ print("entries:", sum(v.numel() for v in post.mean.values()))
 # ## The test
 #
 # `lk.testing.check_subset` checks both rules, for `Params` and for a `Selection`.
-# It needs the forward order, which `lk.core.probe` with `subset={}` records without differentiating anything.
+# It needs the forward order, which `lk.core.probe` with `params={}` records without trying the transforms.
 # On top of it, we compare against names we write out by hand, and check the error.
 
 

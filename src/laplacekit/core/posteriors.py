@@ -45,6 +45,7 @@ from laplacekit.core.model import ModelFn
 from laplacekit.core.ops import BlockDiag, HasBlocks, Joint, Operator
 from laplacekit.core.types import (
     Capabilities,
+    CapabilityError,
     Inputs,
     Outputs,
     Params,
@@ -2011,7 +2012,21 @@ def sample_outputs(
         if strategy is None
         else strategy
     )
-    caps.check(_sampled_requires(mode), f"sample_outputs strategy {mode}")
+    requires = _sampled_requires(mode)
+
+    try:
+        caps.check(requires, f"sample_outputs strategy {mode}")
+    except CapabilityError as e:
+        if "vjp_twice" not in requires.missing(caps) or not caps.was_probed("vjp_twice"):
+            raise
+
+        forward = ' Or use strategy="forward-mode", since the model has jvp.' if caps.jvp else ""
+
+        raise CapabilityError(
+            f"{e}. The reverse-mode pushforward differentiates the model's backward, which "
+            "fused attention kernels (scaled_dot_product_attention) can't; a Hugging Face "
+            f'model loaded with attn_implementation="eager" can.{forward}'
+        ) from None
 
     mean = posterior.mean
     f = _one_tensor(posterior.model(mean, inputs))

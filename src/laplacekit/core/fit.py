@@ -25,6 +25,7 @@ derived from that seed, the pass number and the examples seen before the batch. 
 draws the same numbers however the statistics are merged later, and updates stay pure.
 """
 
+import warnings
 from collections.abc import Callable, Iterable
 from typing import Any, Generic, Self, cast, overload
 
@@ -69,7 +70,8 @@ from laplacekit.core.likelihoods import (
 )
 from laplacekit.core.model import ModelFn
 from laplacekit.core.ops import Operator
-from laplacekit.core.posteriors import LaplacePosterior, Prior, param_versions
+from laplacekit.core.posteriors import LaplacePosterior, Prior, _outside_level, param_versions
+from laplacekit.core.subsets import _SELECTED_SUFFIX
 from laplacekit.core.types import (
     Batch,
     Capabilities,
@@ -747,6 +749,10 @@ def fit_curvature(
     The likelihood needs of the method (each per-block member) are always checked, and
     those of each pass when it starts.
 
+    A `UserWarning` follows when `capabilities.connected` lacks a module parameter in
+    `params` (or the source of a `Selection`'s entries): the log-likelihood doesn't depend
+    on it on the probe's examples, so its curvature from those examples is zero.
+
     Args:
         model: The model as a function of the params.
         likelihood: The likelihood.
@@ -778,6 +784,9 @@ def fit_curvature(
                 f"with the fitted ones. Not probed: {', '.join(unprobed)}"
             )
 
+    if caps is not None:
+        _check_connected(model, params, caps)
+
     seed = _Seed.draw(generator)
 
     if isinstance(hessian_approx, Staged):
@@ -786,6 +795,42 @@ def fit_curvature(
         return StagedCurvatureFit(model, likelihood, params, staged, caps, _seed=seed)
 
     return CurvatureFit(model, likelihood, params, hessian_approx, caps, _seed=seed)
+
+
+_LISTED = 5
+"""How many disconnected parameter names the warning lists."""
+
+
+def _check_connected(model: ModelFn, params: Params, caps: Capabilities) -> None:
+    """Warn about fitted module parameters the log-likelihood doesn't depend on.
+
+    `caps.connected` comes from the probe's examples, so a parameter that only other inputs
+    reach (a routed expert) is listed too: a warning, not an error. Only names the module
+    has are checked, a `Selection`'s entries by their source tensor. Without a module or
+    `caps.connected`, nothing is checked.
+    """
+
+    if model.module is None or caps.connected is None:
+        return
+
+    own = {n for n, _ in model.module.named_parameters(remove_duplicate=False)}
+    sources = (n.removesuffix(_SELECTED_SUFFIX) for n in params)
+    missing = list(dict.fromkeys(n for n in sources if n in own and n not in caps.connected))
+
+    if not missing:
+        return
+
+    listed = ", ".join(missing[:_LISTED])
+    more = f" and {len(missing) - _LISTED} more" if len(missing) > _LISTED else ""
+
+    warnings.warn(
+        f"the outputs don't depend on {listed}{more} on the probe's examples: "
+        "computed under no_grad, a head the outputs don't use, or used only by other inputs "
+        "(routing). Their curvature from those examples is zero, and their posterior stays "
+        "at the prior unless other data reaches them",
+        UserWarning,
+        stacklevel=_outside_level(),
+    )
 
 
 @overload

@@ -73,12 +73,21 @@ def trainable(model: ModelFn, caps: Capabilities, /) -> Params:
 
 
 def last_layer(model: ModelFn, caps: Capabilities, /) -> Params:
-    """Own parameters of the last parameterized module that ran in the probe.
+    """Own parameters of the last layer the log-likelihood depends on.
+
+    The layer is the last module in `caps.module_order` with a parameter in
+    `caps.informed`, those whose gradient on the probe's examples is not all zero. So a
+    head that runs last but doesn't feed the outputs is skipped, such as an auxiliary
+    head or a variance head the likelihood detaches. When the probe couldn't record
+    `informed`, or no module has a parameter in it (a log-likelihood that is constant on
+    the probe's examples), `caps.connected` decides the same way. When the probe recorded
+    neither, the last module in `caps.module_order` is taken. Own parameters the log-likelihood
+    doesn't depend on (absent from `caps.connected`) are left out.
 
     Args:
         model: The model. It needs a module.
-        caps: The probe's capabilities. `caps.module_order` gives the last module;
-            `ROOT_BLOCK` stands for the root module.
+        caps: The probe's capabilities. `ROOT_BLOCK` in `caps.module_order` stands for
+            the root module.
 
     Returns:
         The module's own parameters, by their full names.
@@ -86,7 +95,8 @@ def last_layer(model: ModelFn, caps: Capabilities, /) -> Params:
     Raises:
         StructureError: `model.module` is `None`, or it has no submodule by the name the
             probe recorded.
-        CapabilityError: The probe found no parameterized module.
+        CapabilityError: The probe found no parameterized module, or no module with a
+            parameter the log-likelihood depends on.
     """
 
     module = _module(model, "last_layer")
@@ -94,17 +104,45 @@ def last_layer(model: ModelFn, caps: Capabilities, /) -> Params:
     if not caps.module_order:
         raise CapabilityError("subsets.last_layer: the probe found no parameterized module")
 
-    name = caps.module_order[-1]
+    if caps.connected is None and caps.informed is None:
+        return _own(module, caps.module_order[-1], None)
+
+    for used in (caps.informed, caps.connected):
+        if used is None:
+            continue
+
+        for name in reversed(caps.module_order):
+            own = _own(module, name, caps.connected)
+
+            if any(n in used for n in own):
+                return own
+
+    raise CapabilityError(
+        "subsets.last_layer: the log-likelihood depends on no parameter of the modules the "
+        "probe found; choose a subset by hand, e.g. lk.subsets.named(...)"
+    )
+
+
+def _own(module: nn.Module, name: str, connected: frozenset[str] | None) -> Params:
+    """The own parameters of the submodule `name` (`ROOT_BLOCK`: the root), by full name.
+
+    With `connected`, only those in it.
+    """
 
     if name == ROOT_BLOCK:
-        return dict(module.named_parameters(recurse=False))
+        own = dict(module.named_parameters(recurse=False))
+    else:
+        try:
+            sub = module.get_submodule(name)
+        except AttributeError as e:
+            raise StructureError(f"subsets.last_layer: no module named {name!r}") from e
 
-    try:
-        last = module.get_submodule(name)
-    except AttributeError as e:
-        raise StructureError(f"subsets.last_layer: no module named {name!r}") from e
+        own = {f"{name}.{n}": p for n, p in sub.named_parameters(recurse=False)}
 
-    return {f"{name}.{n}": p for n, p in last.named_parameters(recurse=False)}
+    if connected is None:
+        return own
+
+    return {n: p for n, p in own.items() if n in connected}
 
 
 def named(*patterns: str) -> Subset:

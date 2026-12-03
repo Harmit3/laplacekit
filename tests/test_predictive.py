@@ -1892,3 +1892,292 @@ def test_entropies_of_sampled_outputs() -> None:
 def test_entropies_need_sample_batch_and_class_axes(shape: tuple[int, ...]) -> None:
     with pytest.raises(ValueError, match=r"outputs \[S, N, \.\.\.\]"):
         lk.predictive.entropies(Categorical(), torch.randn(shape))
+
+
+# Draws in chunks: at most `_DRAW_CHUNK` draws of the outputs exist at once.
+
+
+def _cov(kind: str, shape: tuple[int, ...], g: torch.Generator) -> core.OutputCov:
+    """A covariance of outputs shaped `shape` = [N, *event], of the given type."""
+
+    event = shape[1:]
+    e = math.prod(event)
+
+    if kind == "sample":
+        return core.SampleCov(torch.randn(20, *shape, generator=g, dtype=F64))
+
+    if kind == "factor":
+        return core.FactorCov(torch.randn(*shape, 4, generator=g, dtype=F64))
+
+    root = torch.randn(shape[0], e, e, generator=g, dtype=F64)
+
+    return core.PerInputCov(root @ root.mT / e, event)
+
+
+_LIKS = {
+    "categorical": (Categorical(), (N, C)),
+    "categorical-spatial": (Categorical(class_dim=1), (N, C, 2)),
+    "gaussian": (
+        lk.replace(Gaussian(), sigma=torch.as_tensor(torch.tensor(0.3, dtype=F64))),
+        (N, 2),
+    ),
+    "bernoulli": (Bernoulli(), (N, 1)),
+}
+
+
+@pytest.mark.parametrize("kind", ["sample", "factor", "per-input"])
+@pytest.mark.parametrize("which", list(_LIKS))
+def test_mc_link_chunked_matches_unchunked(kind: str, which: str) -> None:
+    """The chunked average equals the one-shot average over the same draws."""
+
+    lik, shape = _LIKS[which]
+    g = torch.Generator().manual_seed(0)
+    mu = torch.randn(shape, generator=g, dtype=F64)
+    out = core.OutputGaussian(mu, _cov(kind, shape, g))
+    s = 13  # not a multiple of the chunk size
+
+    assert s % lk.predictive._DRAW_CHUNK != 0
+
+    d = MC(n_samples=s)(lik, out, generator=torch.Generator().manual_seed(3))
+
+    # By hand: the same draws (MC spawns its generator from the given one), averaged at once.
+    gen = core.spawn_generator(torch.Generator().manual_seed(3))
+    f = mu + out.cov.sample(s, generator=gen)
+
+    if isinstance(lik, Categorical):
+        dim = lik.class_dim + 1 if lik.class_dim >= 0 else lik.class_dim  # skip the draw axis
+        want = torch.softmax(f, dim).mean(0).movedim(lik.class_dim, -1)  # classes last
+        torch.testing.assert_close(d.probs, want)
+    elif isinstance(lik, Gaussian):
+        torch.testing.assert_close(d.mean, f.mean(0))
+        torch.testing.assert_close(d.variance, f.var(0) + 0.09)
+    else:
+        torch.testing.assert_close(d.probs, torch.sigmoid(f).mean(0))
+
+
+class _Largest(torch.utils._python_dispatch.TorchDispatchMode):
+    """The largest tensor any op makes, in entries."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.numel = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+
+        for t in out if isinstance(out, tuple | list) else (out,):
+            if isinstance(t, Tensor):
+                self.numel = max(self.numel, t.numel())
+
+        return out
+
+
+@pytest.mark.parametrize("kind", ["sample", "factor"])
+@pytest.mark.parametrize("which", ["categorical-spatial", "gaussian"])
+def test_mc_link_memory_flat_in_draws(kind: str, which: str) -> None:
+    """No op makes a tensor of more than `_DRAW_CHUNK` draws of the outputs."""
+
+    lik, shape = _LIKS[which]
+    shape = (shape[0], *shape[1:], 10)  # many outputs per draw, so one draw outweighs z
+    lik = lk.replace(lik, event_dims=len(shape) - 1) if isinstance(lik, Gaussian) else lik
+    g = torch.Generator().manual_seed(0)
+    mu = torch.randn(shape, generator=g, dtype=F64)
+    cov = _cov(kind, shape, g)
+
+    if kind == "sample":
+        cov = core.SampleCov(torch.randn(40, *shape, generator=g, dtype=F64))
+
+    with _Largest() as largest:
+        MC(n_samples=40)(
+            lik, core.OutputGaussian(mu, cov), generator=torch.Generator().manual_seed(3)
+        )
+
+    assert largest.numel <= lk.predictive._DRAW_CHUNK * mu.numel()
+
+
+def test_weight_samples_memory_flat_in_draws(monkeypatch) -> None:
+    """`WeightSamples` takes the softmax of at most `_DRAW_CHUNK` forward passes at once."""
+
+    p, x = post(Categorical())
+    leading: list[int] = []
+    softmax = torch.softmax
+
+    def recorded(f, *args, **kwargs):
+        leading.append(f.shape[0])
+        return softmax(f, *args, **kwargs)
+
+    d = WeightSamples(n_samples=21)(p, x, generator=torch.Generator().manual_seed(5))
+    monkeypatch.setattr(torch, "softmax", recorded)
+    again = WeightSamples(n_samples=21)(p, x, generator=torch.Generator().manual_seed(5))
+
+    assert leading and max(leading) <= lk.predictive._DRAW_CHUNK
+
+    # By hand: the same weight draws pushed through the model, then averaged at once.
+    gen = core.spawn_generator(torch.Generator().manual_seed(5))
+    draws = p.sample(21, generator=gen)["fc.weight"]
+    f = torch.stack([x @ draws[i].T for i in range(21)])
+
+    torch.testing.assert_close(again.probs, softmax(f, -1).mean(0))
+    torch.testing.assert_close(d.probs, again.probs)
+
+
+# The draw counts `_AveragingCategorical.average` received (the likelihood is frozen).
+_SEEN: list[int] = []
+
+
+class _AveragingCategorical(Categorical):
+    """A Categorical subclass with its own average: the mean of the logits, say."""
+
+    def average(self, f: Tensor, /) -> Distribution:
+        _SEEN.append(f.shape[0])
+
+        return self.distribution(f.mean(0))
+
+
+def test_has_sample_average_wins_over_the_builtin_categorical(monkeypatch) -> None:
+    _SEEN.clear()
+    lik = _AveragingCategorical()
+
+    assert isinstance(lik, core.HasSampleAverage)
+
+    g = torch.Generator().manual_seed(0)
+    mu = torch.randn(N, C, generator=g, dtype=F64)
+    out = core.OutputGaussian(mu, _cov("factor", (N, C), g))
+    s = 13
+
+    cats: list[int] = []
+    cat = torch.cat
+
+    def counted(*args, **kwargs):
+        cats.append(1)
+        return cat(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "cat", counted)
+    d = MC(n_samples=s)(lik, out, generator=torch.Generator().manual_seed(3))
+    monkeypatch.setattr(torch, "cat", cat)
+
+    # All draws at once, built once (no chunks joined), averaged by the subclass: the
+    # softmax of the mean logits.
+    gen = core.spawn_generator(torch.Generator().manual_seed(3))
+    f = mu + out.cov.sample(s, generator=gen)
+
+    assert _SEEN == [s]
+    assert not cats
+    torch.testing.assert_close(d.probs, torch.softmax(f.mean(0), -1))
+
+    # The sample average of a subclass also wins in the one-shot helper.
+    _SEEN.clear()
+    _average(lik, f)
+
+    assert _SEEN == [s]
+
+
+def test_weight_samples_has_sample_average_joins_no_chunks(monkeypatch) -> None:
+    _SEEN.clear()
+    p, x = post(_AveragingCategorical())
+    cats: list[tuple[int, ...]] = []
+    cat = torch.cat
+
+    def counted(*args, **kwargs):
+        out = cat(*args, **kwargs)
+        cats.append(tuple(out.shape))
+        return out
+
+    monkeypatch.setattr(torch, "cat", counted)
+    d = WeightSamples(n_samples=21)(p, x, generator=torch.Generator().manual_seed(5))
+    monkeypatch.setattr(torch, "cat", cat)
+
+    # The weight draws are flattened with `torch.cat`; the outputs at them are not.
+    assert _SEEN == [21]
+    assert (21, N, C) not in cats
+
+    gen = core.spawn_generator(torch.Generator().manual_seed(5))
+    draws = p.sample(21, generator=gen)["fc.weight"]
+    f = torch.stack([x @ draws[i].T for i in range(21)])
+
+    torch.testing.assert_close(d.probs, torch.softmax(f.mean(0), -1))
+
+
+def test_gaussian_draw_moments_in_float16() -> None:
+    """The chunked moments don't overflow float16: the squared deviations sum to 80000."""
+
+    f = torch.tensor([-100.0, 100.0] * 4, dtype=torch.float16).reshape(8, 1)
+    d = _average(Gaussian(), f)
+    want = f.double().var(0) + 1.0
+
+    assert d.mean.dtype == torch.float16
+    assert bool(torch.isfinite(d.variance).all())
+    torch.testing.assert_close(d.variance.half(), want.half())
+    torch.testing.assert_close(d.mean, torch.zeros(1, dtype=torch.float16))
+
+
+@pytest.mark.parametrize("kind", ["sample", "factor"])
+def test_mc_link_draws_through_a_covariance_subclass_sample(kind: str) -> None:
+    """A subclass of `SampleCov` or `FactorCov` keeps its own `sample`."""
+
+    g = torch.Generator().manual_seed(0)
+    base = _cov(kind, (N, C), g)
+    calls: list[int] = []
+
+    class Zero(type(base)):
+        def sample(self, n_samples, /, *, generator=None):
+            calls.append(n_samples)
+
+            return torch.zeros(n_samples, N, C, dtype=F64)
+
+    cov = Zero(base.draws) if isinstance(base, core.SampleCov) else Zero(base.factor)
+    mu = torch.randn(N, C, generator=g, dtype=F64)
+    d = MC(n_samples=5)(Categorical(), core.OutputGaussian(mu, cov), generator=g)
+
+    assert calls == [5]
+    torch.testing.assert_close(d.probs, torch.softmax(mu, -1))
+
+
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+def test_moments_accumulator_dtype(device: str) -> None:
+    """float64 sums, except on MPS, which has no float64: float32 there, for any draws."""
+
+    got = lk.predictive._accumulator_dtype(torch.device(device))
+
+    assert got == (torch.float32 if device == "mps" else torch.float64)
+
+
+def test_moments_sum_in_the_accumulator_dtype(monkeypatch) -> None:
+    """On a device without float64 (simulated), no op makes a float64 tensor."""
+
+    class Dtypes(torch.utils._python_dispatch.TorchDispatchMode):
+        def __init__(self) -> None:
+            super().__init__()
+            self.seen: set[torch.dtype] = set()
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            out = func(*args, **(kwargs or {}))
+
+            for t in out if isinstance(out, tuple | list) else (out,):
+                if isinstance(t, Tensor) and t.is_floating_point():
+                    self.seen.add(t.dtype)
+
+            return out
+
+    monkeypatch.setattr(lk.predictive, "_accumulator_dtype", lambda device: torch.float32)
+
+    for dtype in (torch.float16, torch.bfloat16, torch.float32):
+        f = torch.randn(13, N, 2).to(dtype)
+
+        with Dtypes() as recorder:
+            mu, var = lk.predictive._moments(iter(f.split(lk.predictive._DRAW_CHUNK)))
+
+        assert torch.float64 not in recorder.seen
+        assert mu.dtype == var.dtype == dtype
+
+
+def test_gaussian_draw_moments_of_huge_float32_draws() -> None:
+    """The squared deviations of +-1e19 overflow float32; their variance doesn't."""
+
+    f = torch.tensor([-1e19, 1e19] * 4, dtype=torch.float32).reshape(8, 1)
+    mu, var = lk.predictive._moments(iter(f.split(lk.predictive._DRAW_CHUNK)))
+    want = f.double().var(0).float()
+
+    assert mu.dtype == var.dtype == torch.float32
+    assert bool(torch.isfinite(var).all())
+    torch.testing.assert_close(var, want)

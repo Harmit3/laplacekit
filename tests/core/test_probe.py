@@ -21,8 +21,10 @@ from laplacekit.core import (
     is_transformed,
     probe,
     replace,
+    select,
 )
 from laplacekit.curvature import DenseGGN
+from laplacekit.likelihoods import Gaussian
 
 
 class Gauss:
@@ -715,3 +717,882 @@ def test_probe_surfaces_a_value_error_from_a_dict_output_likelihood() -> None:
     assert info.value.__notes__ == [
         "raised by _DictGauss.log_prob in the probe, on the model's outputs of type dict"
     ]
+
+
+def _names(m: nn.Module, *prefixes: str) -> frozenset[str]:
+    """Every parameter name of `m` under one of `prefixes`, tied names included."""
+
+    return frozenset(
+        k for k, _ in m.named_parameters(remove_duplicate=False) if k.startswith(prefixes)
+    )
+
+
+class _AuxHead(nn.Module):
+    """`aux` runs on `body`'s output, but the forward returns `head`'s alone."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.body = nn.Linear(3, 4)
+        self.head = nn.Linear(4, 2)
+        self.aux = nn.Linear(4, 1)
+        self.last_aux: Tensor | None = None
+
+    def forward(self, x: Tensor) -> Tensor:
+        h = self.body(x)
+        out = self.head(h)
+        self.last_aux = self.aux(h)
+
+        return out
+
+
+def test_probe_records_connected_parameters() -> None:
+    m = _AuxHead()
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.connected == _names(m, "body.", "head.")
+    assert caps.module_order[-1] == "aux"
+    assert "connected" not in caps.failures
+
+
+def test_connected_ignores_no_grad_branch() -> None:
+    class Side(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.head = nn.Linear(3, 2)
+            self.side = nn.Linear(3, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            with torch.no_grad():
+                s = self.side(x)
+
+            return self.head(x) + s
+
+    m = Side()
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.connected == _names(m, "head.")
+
+
+def test_connected_counts_dead_relu() -> None:
+    m = nn.Sequential(nn.Linear(3, 4), nn.ReLU(), nn.Linear(4, 2))
+
+    with torch.no_grad():
+        m[0].weight.zero_()
+        m[0].bias.fill_(-1.0)
+
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.connected == _names(m, "0.", "2.")
+
+
+class _Tied(nn.Module):
+    """A frozen body, then a head whose weight is the embedding's."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.emb = nn.Linear(2, 3, bias=False)
+        self.body = nn.Linear(3, 3)
+        self.head = nn.Linear(3, 2, bias=False)
+        self.head.weight = nn.Parameter(torch.randn(2, 3))
+        self.emb.weight = self.head.weight
+        self.body.requires_grad_(False)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return self.head(self.body(x))
+
+
+def test_connected_frozen_and_tied() -> None:
+    m = _Tied()
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.connected == {"body.weight", "body.bias", "head.weight", "emb.weight"}
+
+
+def test_connected_leaves_parameters_untouched() -> None:
+    m = _Tied()
+    before = {
+        k: (v.detach().clone(), v.requires_grad)
+        for k, v in m.named_parameters(remove_duplicate=False)
+    }
+
+    probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    for k, v in m.named_parameters(remove_duplicate=False):
+        assert torch.equal(v, before[k][0])
+        assert v.requires_grad == before[k][1]
+        assert v.grad is None
+
+
+def test_connected_sees_a_forward_that_reads_the_module() -> None:
+    """A forward that ignores `params` and calls the module still shows its graph."""
+
+    m = _AuxHead()
+    caps = probe(ModelFn(lambda _p, x: m(x), m), Gauss(), _batch(), params={})
+
+    assert caps.connected == _names(m, "body.", "head.")
+    assert all(p.grad is None for p in m.parameters())
+
+
+def test_connected_none_when_grad_mode_fails() -> None:
+    class NoGradOnly(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = nn.Linear(3, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            if torch.is_grad_enabled():
+                raise RuntimeError("this model runs under no_grad only")
+
+            return self.lin(x)
+
+    caps = probe(ModelFn.from_module(NoGradOnly()), Gauss(), _batch())
+
+    assert caps.connected is None
+    assert caps.failures["connected"] == "RuntimeError: this model runs under no_grad only"
+    assert caps.module_order == ("lin",)
+
+
+def test_connected_none_without_a_module() -> None:
+    lin = nn.Linear(3, 2)
+    fn = ModelFn(lambda p, x: torch.func.functional_call(lin, p, (x,)))
+    caps = probe(fn, Gauss(), _batch(), params=dict(lin.named_parameters()))
+
+    assert caps.connected is None
+    assert "connected" not in caps.failures
+
+
+class _MeanNoise(nn.Module):
+    """Two heads on one body: the mean and the log noise scale, as separate outputs."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.body = nn.Linear(3, 4)
+        self.mean = nn.Linear(4, 1)
+        self.noise = nn.Linear(4, 1)
+
+    def forward(self, x: Tensor) -> dict[str, Tensor]:
+        h = torch.tanh(self.body(x))
+
+        return {"mean": self.mean(h), "noise": self.noise(h)}
+
+
+class _MeanOnly:
+    """A Gaussian over the mean output whose scale, from the noise output, is detached."""
+
+    def log_prob(self, f: dict[str, Tensor], y: Tensor, /) -> Tensor:
+        return self.distribution(f).log_prob(y).sum(-1)
+
+    def distribution(self, f: dict[str, Tensor], /) -> Distribution:
+        return Normal(f["mean"], f["noise"].detach().exp())
+
+
+class _MeanOnlyNoSample:
+    def log_prob(self, f: dict[str, Tensor], y: Tensor, /) -> Tensor:
+        return Normal(f["mean"], f["noise"].detach().exp()).log_prob(y).sum(-1)
+
+
+@pytest.mark.parametrize("targets", [True, False], ids=["targets", "no-targets"])
+def test_connected_follows_the_likelihood(targets: bool) -> None:
+    m = _MeanNoise()
+    x = torch.randn(4, 3)
+    batch = Batch(x, torch.randn(4, 1)) if targets else Batch(x)
+    caps = probe(ModelFn.from_module(m), _MeanOnly(), batch)
+
+    assert caps.connected == _names(m, "body.", "mean.")
+
+
+def test_connected_without_targets_or_sampling_uses_the_outputs() -> None:
+    m = _MeanNoise()
+    caps = probe(ModelFn.from_module(m), _MeanOnlyNoSample(), Batch(torch.randn(4, 3)))
+
+    assert caps.connected == _names(m, "body.", "mean.", "noise.")
+
+
+def test_connected_is_graph_reachability_through_a_concatenation() -> None:
+    """Heads concatenated into one output all reach a slice of it, as autograd sees them.
+
+    The detached half gets a zero gradient, not none, like a dead ReLU's.
+    """
+
+    class Cat(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.mean = nn.Linear(3, 1)
+            self.noise = nn.Linear(3, 1)
+
+        def forward(self, x: Tensor) -> Tensor:
+            return torch.cat([self.mean(x), self.noise(x)], dim=-1)
+
+    class SliceMean:
+        def log_prob(self, f: Tensor, y: Tensor, /) -> Tensor:
+            return Normal(f[..., :1], f[..., 1:].detach().exp()).log_prob(y).sum(-1)
+
+    m = Cat()
+    caps = probe(ModelFn.from_module(m), SliceMean(), Batch(torch.randn(4, 3), torch.randn(4, 1)))
+
+    assert caps.connected == _names(m, "mean.", "noise.")
+
+
+def test_connected_draws_targets_with_a_fixed_generator() -> None:
+    """The draw doesn't touch torch's global RNG."""
+
+    fn = ModelFn.from_module(_MeanNoise())
+    batch = Batch(torch.randn(4, 3))
+    state = torch.random.get_rng_state()
+
+    probe(fn, _MeanOnly(), batch)
+
+    assert torch.equal(torch.random.get_rng_state(), state)
+
+
+@pytest.mark.parametrize("targets", [True, False], ids=["targets", "no-targets"])
+def test_connected_through_a_likelihood_tree(targets: bool) -> None:
+    """Each key's likelihood sees its own outputs; `b`'s detaches its noise column."""
+
+    class TwoOut(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.a = nn.Linear(3, 2)
+            self.b = _MeanNoise()
+
+        def forward(self, x: Tensor) -> dict[str, Tensor]:
+            return {"a": self.a(x), "b": self.b(x)}
+
+    m = TwoOut()
+    x = torch.randn(4, 3)
+    batch = Batch(x, {"a": torch.randn(4, 2), "b": torch.randn(4, 1)}) if targets else Batch(x)
+    caps = probe(ModelFn.from_module(m), {"a": Gauss(), "b": _MeanOnly()}, batch)
+
+    assert caps.connected == _names(m, "a.", "b.body.", "b.mean.")
+
+
+def test_root_parameters_checked() -> None:
+    class RootUnused(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.no_memory_embedding = nn.Parameter(torch.zeros(3))
+            self.head = nn.Linear(3, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            return self.head(x)
+
+    m = RootUnused()
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.module_order == ("<root>", "head")
+    assert caps.connected == _names(m, "head.")
+
+    used = probe(ModelFn.from_module(_RootParam()), Gauss(), _batch())
+
+    assert used.connected == {"pos", "head.weight", "head.bias"}
+
+
+def test_capabilities_connected_defaults_to_none() -> None:
+    assert Capabilities().connected is None
+
+
+class _CatMeanVar(nn.Module):
+    """Mean and variance heads concatenated into one `[m, v]` output."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.body = nn.Linear(3, 4)
+        self.mean = nn.Linear(4, 1)
+        self.var = nn.Linear(4, 1)
+
+    def forward(self, x: Tensor) -> Tensor:
+        h = torch.tanh(self.body(x))
+
+        return torch.cat([self.mean(h), self.var(h)], dim=-1)
+
+
+class _SliceMean:
+    """A Gaussian on the first half of `[m, v]`, with the variance half detached."""
+
+    def log_prob(self, f: Tensor, y: Tensor, /) -> Tensor:
+        return self.distribution(f).log_prob(y).sum(-1)
+
+    def distribution(self, f: Tensor, /) -> Distribution:
+        return Normal(f[..., :1], F.softplus(f[..., 1:].detach()) + 0.1)
+
+
+@pytest.mark.parametrize("targets", [True, False], ids=["targets", "no-targets"])
+def test_informed_skips_a_detached_slice_of_concatenated_heads(targets: bool) -> None:
+    m = _CatMeanVar()
+    x = torch.randn(4, 3)
+    batch = Batch(x, torch.randn(4, 1)) if targets else Batch(x)
+    caps = probe(ModelFn.from_module(m), _SliceMean(), batch)
+
+    assert caps.connected == _names(m, "body.", "mean.", "var.")
+    assert caps.informed == _names(m, "body.", "mean.")
+    assert "informed" not in caps.failures
+
+
+def test_informed_skips_a_whole_dead_relu_layer() -> None:
+    """The dead layer's gradient is all zero, and so is the next weight's (its input is 0)."""
+
+    m = nn.Sequential(nn.Linear(3, 4), nn.ReLU(), nn.Linear(4, 2))
+
+    with torch.no_grad():
+        m[0].weight.zero_()
+        m[0].bias.fill_(-1.0)
+
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.connected == _names(m, "0.", "2.")
+    assert caps.informed == {"2.bias"}
+
+
+def test_informed_keeps_a_layer_with_a_few_dead_units() -> None:
+    m = nn.Sequential(nn.Linear(3, 4), nn.ReLU(), nn.Linear(4, 2))
+
+    with torch.no_grad():
+        m[0].weight[:2].zero_()
+        m[0].bias[:2].fill_(-1.0)
+        m[0].bias[2:].fill_(10.0)
+
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.informed == _names(m, "0.", "2.")
+
+
+def test_informed_frozen_and_tied() -> None:
+    m = _Tied()
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.informed == {"body.weight", "body.bias", "head.weight", "emb.weight"}
+
+
+def test_informed_keeps_existing_gradients_and_sets_none() -> None:
+    m = nn.Sequential(nn.Linear(3, 4), nn.Tanh(), nn.Linear(4, 2))
+    m[0].weight.grad = torch.full_like(m[0].weight, 7.0)
+
+    probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert torch.equal(m[0].weight.grad, torch.full_like(m[0].weight, 7.0))
+    assert all(p.grad is None for k, p in m.named_parameters() if k != "0.weight")
+
+    direct = probe(ModelFn(lambda _p, x: m(x), m), Gauss(), _batch(), params={})
+
+    assert direct.informed == _names(m, "0.", "2.")
+    assert torch.equal(m[0].weight.grad, torch.full_like(m[0].weight, 7.0))
+    assert all(p.grad is None for k, p in m.named_parameters() if k != "0.weight")
+
+
+def test_informed_none_when_the_backward_fails() -> None:
+    def fail(g: Tensor) -> Tensor:
+        raise RuntimeError("no backward here")
+
+    class M(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = nn.Linear(3, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            out = self.lin(x)
+
+            if out.requires_grad:
+                out.register_hook(fail)
+
+            return out
+
+    m = M()
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.connected == _names(m, "lin.")
+    assert caps.informed is None
+    assert caps.failures["informed"] == "RuntimeError: no backward here"
+    assert all(p.grad is None for p in m.parameters())
+
+
+def test_connectivity_unknown_behind_a_custom_function() -> None:
+    class Identity(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx: Any, x: Tensor) -> Tensor:
+            return x.clone()
+
+        @staticmethod
+        def backward(ctx: Any, g: Tensor) -> Tensor:
+            return g
+
+    class M(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = nn.Linear(3, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            out = Identity.apply(self.lin(x))
+            assert isinstance(out, Tensor)
+
+            return out
+
+    caps = probe(ModelFn.from_module(M()), Gauss(), _batch())
+
+    assert caps.connected is None and caps.informed is None
+    assert "custom autograd Function" in caps.failures["connected"]
+    assert caps.failures["informed"] == caps.failures["connected"]
+
+
+class _FrozenDirect(nn.Module):
+    """A frozen head whose forward reads its weight directly."""
+
+    def __init__(self, fail: bool = False) -> None:
+        super().__init__()
+        self.body = nn.Linear(3, 4)
+        self.head = nn.Linear(4, 2)
+        self.head.requires_grad_(False)
+        self.fail = fail
+
+    def forward(self, x: Tensor) -> Tensor:
+        if self.fail and torch.is_grad_enabled():
+            raise RuntimeError("fails with gradients")
+
+        return F.linear(torch.tanh(self.body(x)), self.head.weight, self.head.bias)
+
+
+def test_frozen_parameters_read_directly_are_connected_and_informed() -> None:
+    m = _FrozenDirect()
+    flags = {k: p.requires_grad for k, p in m.named_parameters()}
+    caps = probe(ModelFn(lambda _p, x: m(x), m), Gauss(), _batch(), params={})
+
+    assert caps.connected == _names(m, "body.", "head.")
+    assert caps.informed == _names(m, "body.", "head.")
+    assert {k: p.requires_grad for k, p in m.named_parameters()} == flags
+    assert all(p.grad is None for p in m.parameters())
+
+
+def test_frozen_flags_restored_when_the_forward_raises() -> None:
+    m = _FrozenDirect(fail=True)
+    flags = {k: p.requires_grad for k, p in m.named_parameters()}
+    caps = probe(ModelFn(lambda _p, x: m(x), m), Gauss(), _batch(), params={})
+
+    assert caps.connected is None and caps.informed is None
+    assert "connected" in caps.failures and "informed" in caps.failures
+    assert {k: p.requires_grad for k, p in m.named_parameters()} == flags
+
+
+def test_capabilities_informed_defaults_to_none() -> None:
+    assert Capabilities().informed is None
+
+
+def test_connected_skips_integer_parameters() -> None:
+    class WithIndex(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.head = nn.Linear(3, 2)
+            self.index = nn.Parameter(torch.arange(2), requires_grad=False)
+
+        def forward(self, x: Tensor) -> Tensor:
+            return self.head(x)[:, self.index]
+
+    m = WithIndex()
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.connected == _names(m, "head.")
+    assert caps.informed == _names(m, "head.")
+
+
+# The order pass and the torch.func transforms run the reentrant checkpoint on inputs
+# that don't require gradients, and torch warns about it.
+@pytest.mark.filterwarnings("ignore:None of the inputs have requires_grad=True:UserWarning")
+@pytest.mark.parametrize("reentrant", [True, False], ids=["reentrant", "non-reentrant"])
+def test_connected_through_a_checkpointed_layer(reentrant: bool) -> None:
+    """A reentrant checkpoint hides its segment from the graph: connectivity is unknown."""
+
+    class Ckpt(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.a = nn.Linear(3, 4)
+            self.b = nn.Linear(4, 4)
+            self.c = nn.Linear(4, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            h = torch.utils.checkpoint.checkpoint(self.b, self.a(x), use_reentrant=reentrant)
+            assert isinstance(h, Tensor)
+
+            return self.c(h)
+
+    m = Ckpt()
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    if reentrant:
+        assert caps.connected is None and caps.informed is None
+        assert "reentrant checkpoint" in caps.failures["connected"]
+        assert "reentrant checkpoint" in caps.failures["informed"]
+        assert all(p.grad is None for p in m.parameters())
+    else:
+        assert caps.connected == _names(m, "a.", "b.", "c.")
+        assert caps.informed == _names(m, "a.", "b.", "c.")
+
+
+def test_connected_none_under_inference_mode() -> None:
+    m = nn.Sequential(nn.Linear(3, 4), nn.Tanh(), nn.Linear(4, 2))
+
+    with torch.inference_mode():
+        caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.connected is None and caps.informed is None
+    assert "inference_mode" in caps.failures["connected"]
+    assert "inference_mode" in caps.failures["informed"]
+    assert all(p.grad is None for p in m.parameters())
+
+
+def test_connected_none_when_the_outputs_need_no_gradient() -> None:
+    class Detached(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = nn.Linear(3, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            return self.lin(x).detach()
+
+    caps = probe(ModelFn.from_module(Detached()), Gauss(), _batch())
+
+    assert caps.connected is None and caps.informed is None
+    assert "don't require gradients" in caps.failures["connected"]
+
+
+def test_connected_falls_back_to_the_outputs_when_sampling_refuses() -> None:
+    """A likelihood whose `sample` raises `StructureError` doesn't fail a no-target probe."""
+
+    class NoDraw(_MeanOnly):
+        def sample(self, f: dict[str, Tensor], /, *, generator: Any = None) -> Tensor:
+            raise StructureError("NoDraw can't draw these outputs")
+
+    m = _MeanNoise()
+    caps = probe(ModelFn.from_module(m), NoDraw(), Batch(torch.randn(4, 3)))
+
+    assert caps.connected == _names(m, "body.", "mean.", "noise.")
+    assert caps.informed == _names(m, "body.", "mean.", "noise.")
+
+
+def test_probe_reuses_given_connectivity() -> None:
+    m = _Counted()
+    fn = ModelFn.from_module(m)
+    batch = _batch()
+    first = probe(fn, Gauss(), batch, params={})
+    calls = m.calls
+    again = probe(fn, Gauss(), batch, params={}, connectivity=first)
+
+    # One forward (the order pass) instead of two: the connectivity pass is skipped.
+    assert calls == 2
+    assert m.calls - calls == 1
+    assert again.connected == first.connected == _names(m, "net.")
+    assert again.informed == first.informed
+
+
+def test_probe_reuses_connectivity_failures() -> None:
+    m = _Counted()
+    fn = ModelFn.from_module(m)
+    given = Capabilities(failures={"connected": "boom", "informed": "boom", "vjp": "other"})
+    caps = probe(fn, Gauss(), _batch(), connectivity=given)
+
+    assert caps.connected is None
+    assert caps.informed is None
+    assert caps.failures["connected"] == caps.failures["informed"] == "boom"
+    assert caps.vjp
+
+
+class _LearnedSigma(Gauss):
+    """A Gaussian with a learnable noise scale: a leaf outside the module."""
+
+    def __init__(self, sigma: Tensor) -> None:
+        self.sigma = sigma
+
+    def distribution(self, f: Tensor, /) -> Distribution:
+        return Normal(f, self.sigma)
+
+
+def test_probe_leaves_no_gradient_on_leaves_outside_the_module() -> None:
+    m = nn.Sequential(nn.Linear(3, 4), nn.Tanh(), nn.Linear(4, 2))
+    sigma = torch.tensor(0.5, requires_grad=True)
+    caps = probe(ModelFn.from_module(m), _LearnedSigma(sigma), _batch())
+
+    assert sigma.grad is None
+    assert caps.informed == _names(m, "0.", "2.")
+    assert all(p.grad is None for p in m.parameters())
+
+    sigma.grad = torch.tensor(3.0)
+    probe(ModelFn.from_module(m), _LearnedSigma(sigma), _batch())
+
+    assert torch.equal(sigma.grad, torch.tensor(3.0))
+
+    learned = torch.tensor(0.5, dtype=torch.float64, requires_grad=True)
+    probe(ModelFn.from_module(m), Gaussian(sigma=learned), _batch())
+
+    assert learned.grad is None
+
+
+class _CkptHead(nn.Module):
+    """A body, then a head inside a reentrant checkpoint."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.a = nn.Linear(3, 4)
+        self.b = nn.Linear(4, 2)
+
+    def forward(self, x: Tensor) -> Tensor:
+        h = torch.utils.checkpoint.checkpoint(self.b, self.a(x), use_reentrant=True)
+        assert isinstance(h, Tensor)
+
+        return h
+
+
+# The order pass and the torch.func transforms run the reentrant checkpoint on inputs
+# that don't require gradients, and torch warns about it.
+@pytest.mark.filterwarnings("ignore:None of the inputs have requires_grad=True:UserWarning")
+def test_reentrant_checkpoint_leaves_connectivity_unknown_for_its_consumers() -> None:
+    from laplacekit.curvlinops import KFAC
+    from laplacekit.subsets import last_layer
+
+    m = _CkptHead()
+    fn = ModelFn.from_module(m)
+    caps = probe(fn, Gauss(), _batch())
+
+    assert caps.connected is None and caps.informed is None
+
+    # `last_layer` takes the last module the probe found, and KFAC refuses nothing unreached.
+    assert set(last_layer(fn, caps)) == {"b.weight", "b.bias"}
+    assert KFAC.supports(Gaussian(), caps, ["a.weight", "b.weight"])
+
+
+@pytest.mark.filterwarnings("ignore:None of the inputs have requires_grad=True:UserWarning")
+@pytest.mark.parametrize("model", ["plain", "reentrant"])
+@pytest.mark.parametrize("scoped", [False, True], ids=["all", "scoped"])
+def test_probe_leaves_likelihood_gradients_alone(model: str, scoped: bool) -> None:
+    """A likelihood's tensor keeps its `.grad`, the same object with the same value."""
+
+    m = _CkptHead() if model == "reentrant" else nn.Sequential(nn.Linear(3, 4), nn.Linear(4, 2))
+    head = "b.weight" if model == "reentrant" else "1.weight"
+    params = {head: m.get_parameter(head)}
+    sigma = torch.tensor(0.5, requires_grad=True)
+    grad = torch.tensor(3.0)
+    sigma.grad = grad
+    caps = probe(
+        ModelFn.from_module(m),
+        Gaussian(sigma=sigma),
+        _batch(),
+        params=params if scoped else None,
+        connectivity="params" if scoped else None,
+    )
+
+    assert sigma.grad is grad
+    assert torch.equal(grad, torch.tensor(3.0))
+    assert (caps.informed is None) == (model == "reentrant")
+
+    sigma.grad = None
+    probe(ModelFn.from_module(m), Gaussian(sigma=sigma), _batch())
+
+    assert sigma.grad is None
+
+
+def test_probe_skips_the_connectivity_pass_with_an_empty_record() -> None:
+    m = _Counted()
+    fn = ModelFn.from_module(m)
+    caps = probe(fn, Gauss(), _batch(), params={}, connectivity=Capabilities())
+
+    # The order pass alone.
+    assert m.calls == 1
+    assert caps.connected is None and caps.informed is None
+    assert "connected" not in caps.failures and "informed" not in caps.failures
+
+
+# vmap(grad) in the transforms has no batching rule for sparse gradients, and warns.
+@pytest.mark.filterwarnings("ignore:There is a performance drop:UserWarning")
+def test_informed_reads_sparse_gradients() -> None:
+    class Bag(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.emb = nn.Embedding(10, 4, sparse=True)
+            self.unused = nn.Embedding(10, 4, sparse=True)
+            self.head = nn.Linear(4, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            return self.head(self.emb(x).mean(1) + 0.0 * self.unused(x).mean(1))
+
+    m = Bag()
+    batch = Batch(inputs=torch.randint(0, 10, (4, 3)), targets=torch.randn(4, 2))
+    caps = probe(ModelFn.from_module(m), Gauss(), batch)
+
+    assert caps.connected == _names(m, "emb.", "unused.", "head.")
+    assert caps.informed == _names(m, "emb.", "head.")
+
+
+class _TwoPositions(nn.Module):
+    """Two heads, one per position of a `[N, 2, C]` output; `late` runs last."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.early = nn.Linear(3, 4)
+        self.late = nn.Linear(3, 4)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return torch.stack([self.early(x), self.late(x)], dim=1)
+
+
+def _first_position(f: Tensor, x: Tensor) -> Tensor:
+    """Only the first position counts."""
+
+    return torch.tensor([True, False]).expand(x.shape[0], 2)
+
+
+def _all_positions(f: Tensor, x: Tensor) -> Tensor:
+    return torch.ones(x.shape[0], 2, dtype=torch.bool)
+
+
+@pytest.mark.parametrize("targets", [True, False], ids=["targets", "no-targets"])
+def test_informed_applies_the_input_mask(targets: bool) -> None:
+    """A head that feeds only masked positions gets no gradient, so `last_layer` skips it."""
+
+    from laplacekit.likelihoods import Categorical
+    from laplacekit.subsets import last_layer
+
+    m = _TwoPositions()
+    fn = ModelFn.from_module(m)
+    x = torch.randn(4, 3)
+    batch = Batch(x, torch.randint(0, 4, (4, 2))) if targets else Batch(x)
+
+    caps = probe(fn, Categorical(mask_fn=_first_position), batch)
+
+    assert caps.informed == _names(m, "early.")
+    assert set(last_layer(fn, caps)) == {"early.weight", "early.bias"}
+
+    # With every position valid, the last head is informed and picked.
+    caps = probe(fn, Categorical(mask_fn=_all_positions), batch)
+
+    assert caps.informed == _names(m, "early.", "late.")
+    assert set(last_layer(fn, caps)) == {"late.weight", "late.bias"}
+
+
+def test_informed_applies_the_input_mask_in_a_likelihood_tree() -> None:
+    from laplacekit.likelihoods import Categorical
+
+    class Keyed(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.inner = _TwoPositions()
+
+        def forward(self, x: Tensor) -> dict[str, Tensor]:
+            return {"tokens": self.inner(x)}
+
+    m = Keyed()
+    batch = Batch(torch.randn(4, 3), {"tokens": torch.randint(0, 4, (4, 2))})
+    caps = probe(ModelFn.from_module(m), {"tokens": Categorical(mask_fn=_first_position)}, batch)
+
+    assert caps.informed == _names(m, "inner.early.")
+
+
+def test_connectivity_pass_scoped_to_the_probed_params() -> None:
+    m = _AuxHead()
+    params = {"head.weight": m.head.weight, "aux.weight": m.aux.weight}
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch(), params=params, connectivity="params")
+
+    assert caps.connected == {"head.weight"}
+    assert caps.informed == {"head.weight"}
+    assert all(p.grad is None for p in m.parameters())
+
+
+def test_scoped_connectivity_pass_names_a_selection_by_its_source() -> None:
+    m = _AuxHead()
+    picked = Selection.from_masks(
+        dict(m.named_parameters()), {"body.bias": torch.ones(4, dtype=torch.bool)}
+    )
+    fn, chosen = select(ModelFn.from_module(m), picked)
+    caps = probe(fn, Gauss(), _batch(), params=chosen, connectivity="params")
+
+    assert caps.connected == caps.informed == {"body.bias"}
+
+
+def test_scoped_connectivity_pass_with_frozen_rest_and_an_unreached_subset() -> None:
+    """Nothing in scope reaches the outputs: empty sets, not a failure."""
+
+    m = _AuxHead()
+    m.requires_grad_(False)
+    caps = probe(
+        ModelFn.from_module(m),
+        Gauss(),
+        _batch(),
+        params={"aux.weight": m.aux.weight},
+        connectivity="params",
+    )
+
+    assert caps.connected == caps.informed == frozenset()
+    assert "connected" not in caps.failures
+    assert not any(p.requires_grad for p in m.parameters())
+
+
+@pytest.mark.filterwarnings("ignore:None of the inputs have requires_grad=True:UserWarning")
+def test_scoped_connectivity_pass_behind_a_reentrant_checkpoint_is_unknown() -> None:
+    """Frozen parameters outside the scope still let the graph show the checkpoint."""
+
+    m = _CkptHead()
+    m.a.requires_grad_(False)
+    grad = torch.full_like(m.b.bias, 3.0)
+    m.b.bias.grad = grad
+    params = {"b.weight": m.b.weight}
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch(), params=params, connectivity="params")
+
+    assert caps.connected is None and caps.informed is None
+    assert "reentrant checkpoint" in caps.failures["connected"]
+    assert m.b.bias.grad is grad and torch.equal(grad, torch.full_like(m.b.bias, 3.0))
+    assert m.b.weight.grad is None and m.a.weight.grad is None
+    assert not m.a.weight.requires_grad
+
+
+def test_scoped_connectivity_pass_without_a_graph_is_unknown() -> None:
+    """A forward under `no_grad` gives no evidence: `None`, not empty sets."""
+
+    from laplacekit.curvlinops import KFAC
+
+    class NoGrad(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = nn.Linear(3, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            with torch.no_grad():
+                return self.lin(x)
+
+    m = NoGrad()
+    params = {"lin.weight": m.lin.weight}
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch(), params=params, connectivity="params")
+
+    assert caps.connected is None and caps.informed is None
+    assert "don't require gradients" in caps.failures["connected"]
+    assert "don't require gradients" in caps.failures["informed"]
+    assert KFAC.supports(Gaussian(), caps, ["lin.weight"])
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["all", "scoped"])
+def test_connectivity_unknown_when_only_the_likelihood_has_a_graph(scoped: bool) -> None:
+    """A learnable sigma gives the log-likelihood a graph; the outputs still have none."""
+
+    from laplacekit.curvlinops import KFAC
+
+    class NoGrad(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = nn.Linear(3, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            with torch.no_grad():
+                return self.lin(x)
+
+    m = NoGrad()
+    sigma = torch.tensor(0.5, requires_grad=True)
+    grad = torch.tensor(3.0)
+    sigma.grad = grad
+    params = {"lin.weight": m.lin.weight}
+    caps = probe(
+        ModelFn.from_module(m),
+        Gaussian(sigma=sigma),
+        _batch(),
+        params=params if scoped else None,
+        connectivity="params" if scoped else None,
+    )
+
+    assert caps.connected is None and caps.informed is None
+    assert "don't require gradients" in caps.failures["connected"]
+    assert "don't require gradients" in caps.failures["informed"]
+    assert KFAC.supports(Gaussian(), caps, ["lin.weight"])
+    assert sigma.grad is grad and torch.equal(grad, torch.tensor(3.0))

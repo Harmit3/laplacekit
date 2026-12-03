@@ -3,17 +3,26 @@
 import warnings
 from collections.abc import Callable, Mapping
 from functools import partial
-from typing import cast
+from typing import Literal, cast
 
 import torch
 from torch import Tensor, nn
+from torch.autograd.function import BackwardCFunction
+from torch.autograd.graph import Node, get_gradient_edge
 from torch.func import grad, jvp, vjp, vmap
 from torch.utils.hooks import RemovableHandle
 
 from laplacekit.core._pytree import tree_leaves, tree_map
 from laplacekit.core.layout import ROOT_BLOCK
-from laplacekit.core.likelihoods import HasOutputCheck, LikelihoodTree, log_prob
+from laplacekit.core.likelihoods import (
+    HasOutputCheck,
+    LikelihoodTree,
+    can_sample,
+    log_prob,
+    sample,
+)
 from laplacekit.core.model import ModelFn, tied_names
+from laplacekit.core.random import spawn_generator
 from laplacekit.core.subsets import _SELECTED_SUFFIX
 from laplacekit.core.types import (
     NOT_PROBED,
@@ -28,12 +37,18 @@ from laplacekit.core.types import (
 _N_EXAMPLES = 2
 
 
-def _total_log_prob(lik: LikelihoodTree, f: PyTree, y: PyTree) -> Tensor:
+def _total_log_prob(
+    lik: LikelihoodTree, f: PyTree, y: PyTree, inputs: PyTree | None = None
+) -> Tensor:
+    """The summed `log_prob` of every leaf; with `inputs`, `HasMask` masks apply too."""
+
     if isinstance(lik, Mapping):
         fm, ym = cast(Mapping[str, PyTree], f), cast(Mapping[str, PyTree], y)
-        return sum((_total_log_prob(lik[k], fm[k], ym[k]) for k in lik), torch.zeros(()))
+        terms = (_total_log_prob(lik[k], fm[k], ym[k], inputs) for k in lik)
 
-    return log_prob(lik, f, y).sum()
+        return sum(terms, torch.zeros(()))
+
+    return log_prob(lik, f, y, inputs).sum()
 
 
 def _check_outputs(lik: LikelihoodTree, f: PyTree) -> None:
@@ -221,7 +236,13 @@ def _module_order(
 
 
 def probe(
-    model: ModelFn, lik: LikelihoodTree, batch: Batch, /, params: Params | None = None
+    model: ModelFn,
+    lik: LikelihoodTree,
+    batch: Batch,
+    /,
+    params: Params | None = None,
+    *,
+    connectivity: Capabilities | Literal["params"] | None = None,
 ) -> Capabilities:
     """Run the model on the first two examples and record what works.
 
@@ -231,6 +252,23 @@ def probe(
     of the outputs. The double VJP must also agree with the plain one, which catches a
     backward that silently returns zeros when differentiated. The order pass runs once
     under `no_grad`.
+
+    With a module, a connectivity pass records which parameters the outputs depend on
+    (`connected`). It runs one forward with gradients on detached views of every module
+    parameter, frozen ones included; the views share the parameters' storage. It follows
+    the likelihood's `log_prob` at the targets, masked as in the fit, or at targets drawn
+    with a fixed generator when the batch has none and the likelihood can sample, else the
+    sum of the floating outputs. A walk of the autograd graph gives `connected`, and one
+    backward from the same scalar gives `informed`, the parameters whose gradient is not
+    all zero. That backward runs through every parameter, so on a large frozen base it
+    costs about one training step on two examples; each gradient exists only until it is
+    checked. No `.grad` is left changed. The pass is not safe to run while the same module
+    trains in another thread: it clears and restores `.grad`, and sets `requires_grad` on
+    frozen parameters. Probes of one module must not overlap either. A custom autograd
+    `Function` in the graph (a reentrant checkpoint, say) hides which parameters its
+    backward reaches, so both are then unknown (`None`). Failures are recorded under
+    `"connected"` and `"informed"`. Passing `connectivity=lk.core.Capabilities()`, which
+    records nothing, skips the pass, and `connectivity="params"` bounds it by `params`.
 
     A `HasOutputCheck` likelihood (each such leaf of a tree) checks the order pass's
     outputs, with or without targets, before any transform is tried; what it raises
@@ -244,17 +282,26 @@ def probe(
         lik: The likelihood, or a mapping of them. A likelihood mapping needs outputs and
             targets that are mappings with its keys.
         batch: The batch whose first two examples are probed.
-        params: The params the transforms are taken with respect to; every other
-            parameter stays fixed and is never cloned or differentiated. `None` means every
-            module parameter. An empty mapping skips the transforms (all False, "not
-            probed"). The probed names are literal: a tied tensor probed under one name
-            and fitted under another is refused. Names that are not the module's own
-            parameters (a `Selection`'s `"fc.weight[idx]"`) are recorded as `selected`.
+        params: The params the transforms are taken with respect to. The transforms
+            never clone or differentiate any other parameter; the connectivity pass
+            differentiates every one, once, unless `connectivity="params"`. `None` means
+            every module parameter. An empty
+            mapping skips the transforms (all False, "not probed"). The probed names are
+            literal: a tied tensor probed under one name and fitted under another is
+            refused. Names that are not the module's own parameters (a `Selection`'s
+            `"fc.weight[idx]"`) are recorded as `selected`.
+        connectivity: An earlier probe of the same model, likelihood and batch. Its
+            `connected` and `informed`, with their failures, are copied, and the
+            connectivity pass is skipped. `params` doesn't change that pass, so a probe
+            with `params={}` can give them to a later probe of the fitted parameters.
+            `"params"` runs the pass on the module parameters in `params` alone (a
+            `Selection`'s entries by their source tensor): the backward goes into those
+            only, and `connected` and `informed` name only those.
 
     Returns:
         The `Capabilities`: which transforms work, with the failure messages of those that
         don't, the module order, the hooked Linear and Conv2d types, the event size, the
-        tied names, and the probed and selected names.
+        tied names, the probed and selected names, and the connected and informed names.
 
     Raises:
         StructureError: The likelihood is a mapping and the outputs or targets are not
@@ -282,6 +329,15 @@ def probe(
 
     order, fired, event_size = _order_pass(model, lik, chosen, inputs, targets, n, failures, batch)
 
+    if connectivity is None or connectivity == "params":
+        scope = None if connectivity is None or params is None else _sources(params)
+        connected, informed = _connected(model, lik, inputs, targets, failures, scope)
+    else:
+        connected, informed = connectivity.connected, connectivity.informed
+        failures.update(
+            {k: v for k, v in connectivity.failures.items() if k in ("connected", "informed")}
+        )
+
     if params is not None and not params:
         for name in TRANSFORMS:
             caps[name] = False
@@ -301,6 +357,8 @@ def probe(
         failures=failures,
         probed=frozenset(params) if params is not None else None,
         selected=_selected(params),
+        connected=connected,
+        informed=informed,
     )
 
 
@@ -311,6 +369,12 @@ def _selected(params: Params | None) -> frozenset[str]:
         return frozenset()
 
     return frozenset(n for n in params if n.endswith(_SELECTED_SUFFIX))
+
+
+def _sources(params: Params) -> frozenset[str]:
+    """The probed names, a `Selection`'s by the name of their source tensor."""
+
+    return frozenset(n.removesuffix(_SELECTED_SUFFIX) for n in params)
 
 
 def _order_pass(
@@ -377,6 +441,247 @@ def _order_pass(
         return order, fired, None
 
     return order, fired, event_size
+
+
+def _connected(
+    model: ModelFn,
+    lik: LikelihoodTree,
+    inputs: PyTree,
+    targets: PyTree | None,
+    failures: dict[str, str],
+    scope: frozenset[str] | None,
+) -> tuple[frozenset[str] | None, frozenset[str] | None]:
+    """Names of the module parameters the outputs depend on, and those with a gradient.
+
+    With a `scope`, only the parameters with a name in it are checked. Each is `None`
+    without a module, or when its part of the pass fails; the failure goes to
+    `failures["connected"]` or `failures["informed"]` (both when the forward fails). A
+    `StructureError` propagates.
+    """
+
+    module = model.module
+
+    if module is None:
+        return None, None
+
+    try:
+        return _reachable_names(model, module, lik, inputs, targets, failures, scope)
+    except StructureError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        failures["connected"] = failures["informed"] = _failure(e)
+
+        return None, None
+
+
+def _reachable_names(
+    model: ModelFn,
+    module: nn.Module,
+    lik: LikelihoodTree,
+    inputs: PyTree,
+    targets: PyTree | None,
+    failures: dict[str, str],
+    scope: frozenset[str] | None,
+) -> tuple[frozenset[str], frozenset[str] | None]:
+    """One forward with gradients on leaf copies of the parameters, a graph walk, a backward.
+
+    The copies share storage with the parameters, so nothing is cloned or changed. A
+    forward that reads the module's own parameters instead is seen too: frozen ones
+    require gradients during the pass, and every flag and `.grad` is restored after. With
+    a `scope`, only the parameters with a name in it get copies and the backward; frozen
+    ones outside it still require gradients, so the graph shows what it would without a
+    scope.
+
+    A custom autograd `Function` in the graph (a reentrant checkpoint, say) hides which
+    parameters its backward reaches, so the pass fails rather than guess.
+    """
+
+    names: dict[int, list[str]] = {}
+
+    for name, p in module.named_parameters(remove_duplicate=False):
+        names.setdefault(id(p), []).append(name)
+
+    if torch.is_inference_mode_enabled():
+        raise RuntimeError("torch.inference_mode is on, so the forward records no graph")
+
+    # Integer parameters can't require gradients: passed as they are, never connected.
+    params = dict(module.named_parameters())
+    floating = {k: p for k, p in params.items() if p.is_floating_point() or p.is_complex()}
+    originals = {
+        k: p for k, p in floating.items() if scope is None or any(n in scope for n in names[id(p)])
+    }
+    frozen = [p for p in floating.values() if not p.requires_grad]
+    saved = [(p, p.grad) for p in originals.values()]
+
+    try:
+        for p in frozen:
+            p.requires_grad_(True)
+
+        for p in originals.values():
+            p.grad = None
+
+        leaves = {k: v.detach().requires_grad_() for k, v in originals.items()}
+        passed = {**params, **leaves}
+        tensors = [(leaf, names[id(originals[k])]) for k, leaf in leaves.items()]
+        tensors += [(p, names[id(p)]) for p in originals.values()]
+        nodes = {get_gradient_edge(t).node: found for t, found in tensors}
+
+        with torch.enable_grad():
+            f = model(passed, inputs)
+
+        # Judged on the outputs: a likelihood's own learnable tensor (a sigma) can give
+        # the log-likelihood a graph that no parameter is in.
+        outs = [t for t in tree_leaves(f) if isinstance(t, Tensor) and t.is_floating_point()]
+
+        if originals and not any(t.requires_grad for t in outs):
+            raise RuntimeError(
+                "the outputs don't require gradients with respect to any parameter (a "
+                "forward under no_grad, or detached outputs)"
+            )
+
+        with torch.enable_grad():
+            root = _connectivity_root(lik, f, inputs, targets)
+
+        reached = _graph_nodes(root)
+
+        if any(isinstance(node, BackwardCFunction) for node in reached):
+            raise RuntimeError(_HIDDEN)
+
+        connected = frozenset(n for node, found in nodes.items() if node in reached for n in found)
+
+        try:
+            informed: frozenset[str] | None = _informed(root, tensors)
+        except Exception as e:  # noqa: BLE001
+            if _REENTRANT_REFUSAL in str(e):
+                raise RuntimeError(_HIDDEN) from e
+
+            failures["informed"] = _failure(e)
+            informed = None
+
+        return connected, informed
+    finally:
+        for p in frozen:
+            p.requires_grad_(False)
+
+        for p, g in saved:
+            p.grad = g
+
+
+def _informed(root: Tensor, tensors: list[tuple[Tensor, list[str]]]) -> frozenset[str]:
+    """Names of the `tensors` whose gradient of `root` is not all zero.
+
+    One backward, into the `tensors` only: no other leaf (a likelihood's learnable scale, a
+    parameter outside the scope) gets a `.grad`. Each leaf's hook records whether its
+    gradient has a nonzero entry and then drops the gradient, so at most about one
+    parameter's gradient is held at a time, never the full set. A sparse gradient
+    (`nn.Embedding(sparse=True)`) is read through its coalesced values.
+    """
+
+    found: set[str] = set()
+    handles: list[RemovableHandle] = []
+
+    def hook(t: Tensor, names: list[str]) -> None:
+        g = t.grad
+
+        if g is not None and g.is_sparse:
+            g = g.coalesce().values()
+
+        if g is not None and bool(g.ne(0).any()):
+            found.update(names)
+
+        t.grad = None
+
+    try:
+        for t, names in tensors:
+            handles.append(t.register_post_accumulate_grad_hook(partial(hook, names=names)))
+
+        if root.requires_grad:
+            _backward_into(root, [t for t, _ in tensors])
+    finally:
+        for h in handles:
+            h.remove()
+
+    return frozenset(found)
+
+
+_HIDDEN = (
+    "a custom autograd Function (e.g. a reentrant checkpoint) hides which parameters the "
+    "log-likelihood reaches"
+)
+
+_REENTRANT_REFUSAL = "torch.utils.checkpoint is incompatible"
+"""Part of the error a reentrant checkpoint raises on `backward(inputs=...)`."""
+
+
+def _backward_into(root: Tensor, inputs: list[Tensor]) -> None:
+    """`root.backward(inputs=inputs)`: the gradients reach those tensors only."""
+
+    root.backward(inputs=inputs)
+
+
+def _connectivity_root(
+    lik: LikelihoodTree, f: PyTree, inputs: PyTree, targets: PyTree | None
+) -> Tensor:
+    """The scalar whose graph shows what the outputs depend on.
+
+    The summed `log_prob` at the targets, with the `HasMask` masks of the `inputs`; without
+    targets, at targets drawn from a fixed generator when every likelihood can sample; else
+    the sum of the floating outputs. A likelihood that raises `StructureError` drawing or
+    scoring the drawn targets gets the sum of the outputs too: the probe succeeded on such a
+    batch before this check existed.
+    """
+
+    if targets is not None:
+        return _total_log_prob(lik, f, targets, inputs)
+
+    if _can_sample_tree(lik):
+        floating = [t for t in tree_leaves(f) if t.is_floating_point()]
+        device = floating[0].device if floating else None
+        g = spawn_generator(torch.Generator().manual_seed(0), device=device)
+
+        try:
+            with torch.no_grad():
+                drawn = _sample_tree(lik, f, g)
+
+            return _total_log_prob(lik, f, drawn, inputs)
+        except StructureError:
+            pass
+
+    return sum((t.sum() for t in tree_leaves(f) if t.is_floating_point()), torch.zeros(()))
+
+
+def _can_sample_tree(lik: LikelihoodTree) -> bool:
+    if isinstance(lik, Mapping):
+        return all(_can_sample_tree(sub) for sub in lik.values())
+
+    return can_sample(lik)
+
+
+def _sample_tree(lik: LikelihoodTree, f: PyTree, g: torch.Generator) -> PyTree:
+    if isinstance(lik, Mapping):
+        fm = cast(Mapping[str, PyTree], f)
+
+        return {k: _sample_tree(sub, fm[k], g) for k, sub in lik.items()}
+
+    return sample(lik, f, generator=g)
+
+
+def _graph_nodes(root: Tensor) -> set[Node]:
+    """Every autograd node reachable from `root`, its leaves' `AccumulateGrad` included."""
+
+    seen: set[Node] = set()
+    stack = [] if root.grad_fn is None else [root.grad_fn]
+
+    while stack:
+        node = stack.pop()
+
+        if node in seen:
+            continue
+
+        seen.add(node)
+        stack.extend(nxt for nxt, _ in node.next_functions if nxt is not None)
+
+    return seen
 
 
 def _check_targets_on(model: ModelFn, lik: LikelihoodTree, params: Params, batch: Batch) -> None:

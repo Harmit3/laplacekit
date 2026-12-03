@@ -1000,7 +1000,7 @@ def laplace(
     fn, picked_params = core.select(fn, picked)
     chosen = {k: v.detach() for k, v in picked_params.items()}
 
-    caps = core.probe(fn, likelihood, first, params=chosen)
+    caps = core.probe(fn, likelihood, first, params=chosen, connectivity=order)
     caps.check(approx.requires, repr(approx))
     approx.requires.check_batch(first, repr(approx))
 

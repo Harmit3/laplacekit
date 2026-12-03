@@ -267,15 +267,19 @@ def laplace(
     if first is None:
         raise ValueError("laplace: the data yielded no batches")
 
-    # The order pass alone picks the subset; the transforms are then probed on the subset
-    # only, so the rest of the model is never cloned or differentiated.
-    order: Capabilities = core.probe(fn, likelihood, first, params={})
+    # The order pass and the connectivity pass pick the subset; the transforms are then
+    # probed on the subset only, so they never clone or differentiate the rest of the model.
+    # An explicit subset needs no connectivity pass to be picked: it runs later, on the
+    # subset alone.
+    given = isinstance(subset, Selection | Mapping)
+    skip = Capabilities() if given else None
+    order: Capabilities = core.probe(fn, likelihood, first, params={}, connectivity=skip)
     picked: Params | Selection
 
-    if isinstance(subset, Selection | Mapping):
+    if given:
         picked, subset_name = cast(Params | Selection, subset), "given"
     else:
-        picked, subset_name = subset(fn, order), _name(subset)
+        picked, subset_name = cast(Subset, subset)(fn, order), _name(cast(Subset, subset))
 
     # A `Selection` fits its entries as parameters of their own, through a model that
     # scatters them back.
@@ -287,7 +291,10 @@ def laplace(
     chosen = {k: v.detach() for k, v in chosen.items()}
 
     _check_deterministic("laplace", lambda x: fn(chosen, x), first.inputs)
-    caps: Capabilities = core.probe(fn, likelihood, first, params=chosen)
+    # A subset function's pick reuses the order pass's connectivity; an explicit subset's
+    # pass runs here, its backward into the chosen parameters only.
+    scope = "params" if given else order
+    caps: Capabilities = core.probe(fn, likelihood, first, params=chosen, connectivity=scope)
 
     chosen_approx: HessianApprox[Any] = (
         curvature.default(chosen, caps, likelihood=likelihood, weighted=first.weights is not None)
