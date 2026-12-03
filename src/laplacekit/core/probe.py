@@ -449,6 +449,9 @@ def _reachable_names(
     for name, p in module.named_parameters(remove_duplicate=False):
         names.setdefault(id(p), []).append(name)
 
+    if torch.is_inference_mode_enabled():
+        raise RuntimeError("torch.inference_mode is on, so the forward records no graph")
+
     # Integer parameters can't require gradients: passed as they are, never connected.
     params = dict(module.named_parameters())
     originals = {k: p for k, p in params.items() if p.is_floating_point() or p.is_complex()}
@@ -472,6 +475,12 @@ def _reachable_names(
             f = model(passed, inputs)
             root = _connectivity_root(lik, f, targets)
 
+        if originals and not root.requires_grad:
+            raise RuntimeError(
+                "the outputs don't require gradients with respect to any parameter (a "
+                "forward under no_grad, or detached outputs)"
+            )
+
         reached = _graph_nodes(root)
         connected = frozenset(n for node, found in nodes.items() if node in reached for n in found)
 
@@ -480,6 +489,11 @@ def _reachable_names(
         except Exception as e:  # noqa: BLE001
             failures["informed"] = _failure(e)
             informed = None
+
+        # A reentrant checkpoint hides its segment from the graph, but its backward
+        # recomputes the segment and reaches the parameters: those count as connected too.
+        if informed is not None:
+            connected |= informed
 
         return connected, informed
     finally:
@@ -524,7 +538,9 @@ def _connectivity_root(lik: LikelihoodTree, f: PyTree, targets: PyTree | None) -
     """The scalar whose graph shows what the outputs depend on.
 
     The summed `log_prob` at the targets; without targets, at targets drawn from a fixed
-    generator when every likelihood can sample; else the sum of the floating outputs.
+    generator when every likelihood can sample; else the sum of the floating outputs. A
+    likelihood that raises `StructureError` drawing or scoring the drawn targets gets the
+    sum of the outputs too: the probe succeeded on such a batch before this check existed.
     """
 
     if targets is not None:
@@ -535,10 +551,13 @@ def _connectivity_root(lik: LikelihoodTree, f: PyTree, targets: PyTree | None) -
         device = floating[0].device if floating else None
         g = spawn_generator(torch.Generator().manual_seed(0), device=device)
 
-        with torch.no_grad():
-            drawn = _sample_tree(lik, f, g)
+        try:
+            with torch.no_grad():
+                drawn = _sample_tree(lik, f, g)
 
-        return _total_log_prob(lik, f, drawn)
+            return _total_log_prob(lik, f, drawn)
+        except StructureError:
+            pass
 
     return sum((t.sum() for t in tree_leaves(f) if t.is_floating_point()), torch.zeros(()))
 

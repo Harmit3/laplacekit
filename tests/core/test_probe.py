@@ -1165,3 +1165,71 @@ def test_connected_skips_integer_parameters() -> None:
 
     assert caps.connected == _names(m, "head.")
     assert caps.informed == _names(m, "head.")
+
+
+# The order pass and the torch.func transforms run the reentrant checkpoint on inputs
+# that don't require gradients, and torch warns about it.
+@pytest.mark.filterwarnings("ignore:None of the inputs have requires_grad=True:UserWarning")
+@pytest.mark.parametrize("reentrant", [True, False], ids=["reentrant", "non-reentrant"])
+def test_connected_through_a_checkpointed_layer(reentrant: bool) -> None:
+    """A reentrant checkpoint hides its segment from the graph; the backward still sees it."""
+
+    class Ckpt(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.a = nn.Linear(3, 4)
+            self.b = nn.Linear(4, 4)
+            self.c = nn.Linear(4, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            h = torch.utils.checkpoint.checkpoint(self.b, self.a(x), use_reentrant=reentrant)
+            assert isinstance(h, Tensor)
+
+            return self.c(h)
+
+    m = Ckpt()
+    caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.connected == _names(m, "a.", "b.", "c.")
+    assert caps.informed == _names(m, "a.", "b.", "c.")
+
+
+def test_connected_none_under_inference_mode() -> None:
+    m = nn.Sequential(nn.Linear(3, 4), nn.Tanh(), nn.Linear(4, 2))
+
+    with torch.inference_mode():
+        caps = probe(ModelFn.from_module(m), Gauss(), _batch())
+
+    assert caps.connected is None and caps.informed is None
+    assert "inference_mode" in caps.failures["connected"]
+    assert "inference_mode" in caps.failures["informed"]
+    assert all(p.grad is None for p in m.parameters())
+
+
+def test_connected_none_when_the_outputs_need_no_gradient() -> None:
+    class Detached(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = nn.Linear(3, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            return self.lin(x).detach()
+
+    caps = probe(ModelFn.from_module(Detached()), Gauss(), _batch())
+
+    assert caps.connected is None and caps.informed is None
+    assert "don't require gradients" in caps.failures["connected"]
+
+
+def test_connected_falls_back_to_the_outputs_when_sampling_refuses() -> None:
+    """A likelihood whose `sample` raises `StructureError` doesn't fail a no-target probe."""
+
+    class NoDraw(_MeanOnly):
+        def sample(self, f: dict[str, Tensor], /, *, generator: Any = None) -> Tensor:
+            raise StructureError("NoDraw can't draw these outputs")
+
+    m = _MeanNoise()
+    caps = probe(ModelFn.from_module(m), NoDraw(), Batch(torch.randn(4, 3)))
+
+    assert caps.connected == _names(m, "body.", "mean.", "noise.")
+    assert caps.informed == _names(m, "body.", "mean.", "noise.")
