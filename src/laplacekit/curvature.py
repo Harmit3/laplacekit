@@ -74,6 +74,10 @@ __all__ = [
 
 DENSE_MAX_PARAMS = 4096
 
+# Draws for the sampled diagonal `default` picks above `MAX_DENSE_EVENT`. Each draw squares
+# one batch-summed gradient, so a single draw is very noisy.
+_LARGE_EVENT_MC_SAMPLES = 32
+
 _OutputHessianKind = TypeAliasType("_OutputHessianKind", Literal["exact", "mc", "observed"])
 r"""`"exact"`: the likelihood's closed form. `"mc"`: the MC Fisher with `mc_samples` draws
 from the batch's generator. `"observed"`: the Hessian of $-\log p(y \mid f)$ at the batch's targets,
@@ -1800,7 +1804,7 @@ def _choose(
         if layout.size(block) <= DENSE_MAX_PARAMS:
             return DenseGGN(fisher="mc")
 
-        return DiagGGN(fisher="mc")
+        return DiagGGN(fisher="mc", mc_samples=_LARGE_EVENT_MC_SAMPLES)
 
     # Without a closed-form output Hessian, the GGN methods take the Monte Carlo Fisher.
     closed = likelihood is None or isinstance(likelihood, HasOutputHessian)
@@ -1835,8 +1839,9 @@ def default(
     Outputs of more than `MAX_DENSE_EVENT` entries per example (`caps.event_size`, e.g.
     tokens times vocabulary, or pixels times classes) get only sampled methods:
     `KFAC(fisher="mc")` where KFAC fits, else `DenseGGN(fisher="mc")` for blocks of at
-    most `DENSE_MAX_PARAMS` parameters, else `DiagGGN(fisher="mc")`. None of them needs
-    vjp or vmap.
+    most `DENSE_MAX_PARAMS` parameters, else `DiagGGN(fisher="mc", mc_samples=32)`. None of
+    them needs vjp or vmap. The sampled diagonal squares one batch-summed gradient per
+    draw, so a single draw is very noisy; it takes 32.
 
     KFAC is skipped when `KFAC.supports` refuses the block (the likelihood, or a tied
     tensor) or the batches carry per-example weights. It is skipped on every block once

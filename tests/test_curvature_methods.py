@@ -812,9 +812,35 @@ def test_default_uses_sampled_methods_above_max_dense_event():
 
     assert _chosen(large, _big_event(big)) == {
         "fc": KFAC(fisher="mc"),
-        "emb": DiagGGN(fisher="mc"),
+        "emb": DiagGGN(fisher="mc", mc_samples=32),
     }
-    assert _chosen(large, no_vmap) == {"fc": DenseGGN(fisher="mc"), "emb": DiagGGN(fisher="mc")}
+    assert _chosen(large, no_vmap) == {
+        "fc": DenseGGN(fisher="mc"),
+        "emb": DiagGGN(fisher="mc", mc_samples=32),
+    }
+
+
+def test_default_large_event_diag_uses_32_draws():
+    """Above MAX_DENSE_EVENT, a block KFAC refuses and too big for DenseGGN gets 32 draws."""
+
+    big = core.MAX_DENSE_EVENT + 1
+    no_kfac = Capabilities(vjp=True, vmap=True, event_size=big)
+    params = {
+        "a.weight": torch.zeros(DENSE_MAX_PARAMS + 1, 1),
+        "b.weight": torch.zeros(DENSE_MAX_PARAMS + 2, 1),
+    }
+
+    # Both blocks share the method, so `default` makes one rule for them.
+    assert default(params, no_kfac) == lk.per_block({"*": DiagGGN(fisher="mc", mc_samples=32)})
+
+    # One draw squares one batch-summed gradient: the default takes 32.
+    assert DiagGGN(fisher="mc", mc_samples=32) != DiagGGN(fisher="mc")
+
+    # At or below MAX_DENSE_EVENT the sampled diagonal keeps one draw.
+    assert _chosen(params, Capabilities(vjp=True, event_size=4)) == {
+        "a": DiagGGN(fisher="mc"),
+        "b": DiagGGN(fisher="mc"),
+    }
 
 
 class _Repeat(nn.Module):
