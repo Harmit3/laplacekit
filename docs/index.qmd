@@ -30,22 +30,6 @@ Extending `laplace-torch` means subclassing `BaseLaplace` (a few thousand lines)
 pip install laplacekit
 ```
 
-::: {.callout-note}
-## Torch from the PyTorch index
-
-**laplacekit** pulls in `torchvision` through `curvlinops` and `backpack`.
-If torch comes from the PyTorch index (a `+cpu` build, say), install torchvision from the same index.
-A torchvision built for another torch breaks `import transformers` with `operator torchvision::nms does not exist`.
-
-```bash
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-pip install laplacekit
-```
-
-With `uv`, `uv pip install --torch-backend cpu laplacekit` does both.
-`print(lk.health())` warns when torchvision doesn't load.
-:::
-
 The first-party plugins cover Hugging Face `transformers` and `diffusers` models, reward models (Bradley–Terry likelihood), subnetwork Laplace, heteroscedastic Laplace, function-space (GP) Laplace, and marginal-likelihood training.
 The [Quickstart](quickstart/basics.py) has a page for each.
 
