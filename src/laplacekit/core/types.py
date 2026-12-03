@@ -276,8 +276,11 @@ class Capabilities:
             name of a tied tensor. With targets the probe follows the likelihood's
             `log_prob` at them; without, at targets drawn from the likelihood when it can
             sample, else the outputs themselves. A parameter used only under `no_grad`, or
-            in a branch the outputs don't use, is missing. `None` when there is no module
-            or the check failed (see `failures["connected"]`).
+            in a branch the outputs don't use, is missing. A parameter inside a reentrant
+            checkpoint (`use_reentrant=True`) is listed only when it is also `informed`,
+            since the checkpoint hides its segment from the graph. `None` when there is no
+            module, when the whole forward runs under `no_grad`, or when the check failed
+            (see `failures["connected"]`).
         informed: Parameter names whose gradient of the same quantity, on the probed
             examples, is not all zero, with every name of a tied tensor. A subset of
             `connected` that also drops a layer behind a ReLU that is all zero, or a head

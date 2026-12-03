@@ -267,8 +267,8 @@ def laplace(
     if first is None:
         raise ValueError("laplace: the data yielded no batches")
 
-    # The order pass alone picks the subset; the transforms are then probed on the subset
-    # only, so the rest of the model is never cloned or differentiated.
+    # The order pass and the connectivity pass pick the subset; the transforms are then
+    # probed on the subset only, so they never clone or differentiate the rest of the model.
     order: Capabilities = core.probe(fn, likelihood, first, params={})
     picked: Params | Selection
 

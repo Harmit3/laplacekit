@@ -246,15 +246,19 @@ def probe(
     backward that silently returns zeros when differentiated. The order pass runs once
     under `no_grad`.
 
-    With a module, one more forward runs with gradients on detached copies of every
-    module parameter, frozen ones included, to record which parameters the outputs
-    depend on (`connected`). It follows the likelihood's `log_prob` at the targets, or at
-    targets drawn with a fixed generator when the batch has none and the likelihood can
-    sample, else the sum of the floating outputs. A walk of the autograd graph gives
-    `connected`, and one backward from the same scalar gives `informed`, the parameters
-    whose gradient is not all zero. Frozen parameters require gradients during this pass
-    only, and no `.grad` is left changed. Failures are recorded under `"connected"` and
-    `"informed"`.
+    With a module, a connectivity pass records which parameters the outputs depend on
+    (`connected`). It runs one forward with gradients on detached views of every module
+    parameter, frozen ones included; the views share the parameters' storage. It follows
+    the likelihood's `log_prob` at the targets, or at targets drawn with a fixed generator
+    when the batch has none and the likelihood can sample, else the sum of the floating
+    outputs. A walk of the autograd graph gives `connected`, and one backward from the same
+    scalar gives `informed`, the parameters whose gradient is not all zero. That backward
+    runs through every parameter, so on a large frozen base it costs about one training
+    step on two examples; each gradient exists only until it is checked. During the pass,
+    frozen parameters have `requires_grad` set, which other threads using the module can
+    see. No `.grad` is left changed. Failures are recorded under `"connected"` and
+    `"informed"`. Passing `connectivity=lk.core.Capabilities()`, which records nothing,
+    skips the pass.
 
     A `HasOutputCheck` likelihood (each such leaf of a tree) checks the order pass's
     outputs, with or without targets, before any transform is tried; what it raises
@@ -268,9 +272,9 @@ def probe(
         lik: The likelihood, or a mapping of them. A likelihood mapping needs outputs and
             targets that are mappings with its keys.
         batch: The batch whose first two examples are probed.
-        params: The params the transforms are taken with respect to; every other
-            parameter stays fixed and is never cloned or differentiated. `None` means every
-            module parameter. An empty mapping skips the transforms (all False, "not
+        params: The params the transforms are taken with respect to; the transforms
+            never clone or differentiate any other parameter (the connectivity pass does,
+            once). `None` means every module parameter. An empty mapping skips the transforms (all False, "not
             probed"). The probed names are literal: a tied tensor probed under one name
             and fitted under another is refused. Names that are not the module's own
             parameters (a `Selection`'s `"fc.weight[idx]"`) are recorded as `selected`.
@@ -502,7 +506,7 @@ def _reachable_names(
         connected = frozenset(n for node, found in nodes.items() if node in reached for n in found)
 
         try:
-            informed: frozenset[str] | None = _informed(root, tensors)
+            informed: frozenset[str] | None = _informed(root, tensors, lik)
         except Exception as e:  # noqa: BLE001
             failures["informed"] = _failure(e)
             informed = None
@@ -521,19 +525,29 @@ def _reachable_names(
             p.grad = g
 
 
-def _informed(root: Tensor, tensors: list[tuple[Tensor, list[str]]]) -> frozenset[str]:
+def _informed(
+    root: Tensor, tensors: list[tuple[Tensor, list[str]]], lik: LikelihoodTree
+) -> frozenset[str]:
     """Names of the `tensors` whose gradient of `root` is not all zero.
 
-    One backward. Each leaf's hook records whether its gradient has a nonzero entry and
-    then drops the gradient, so at most about one parameter's gradient is held at a time,
-    never the full set.
+    One backward, into the `tensors` only: a leaf outside the module (a likelihood's
+    learnable scale) gets no `.grad`. A reentrant checkpoint refuses that, so the backward
+    then runs again into every leaf, and the likelihood's tensors get their `.grad` back. Each leaf's hook records whether its gradient has a
+    nonzero entry and then drops the gradient, so at most about one parameter's gradient
+    is held at a time, never the full set. A sparse gradient (`nn.Embedding(sparse=True)`)
+    is read through its coalesced values.
     """
 
     found: set[str] = set()
     handles: list[RemovableHandle] = []
 
     def hook(t: Tensor, names: list[str]) -> None:
-        if t.grad is not None and bool(t.grad.ne(0).any()):
+        g = t.grad
+
+        if g is not None and g.is_sparse:
+            g = g.coalesce().values()
+
+        if g is not None and bool(g.ne(0).any()):
             found.update(names)
 
         t.grad = None
@@ -543,12 +557,37 @@ def _informed(root: Tensor, tensors: list[tuple[Tensor, list[str]]]) -> frozense
             handles.append(t.register_post_accumulate_grad_hook(partial(hook, names=names)))
 
         if root.requires_grad:
-            root.backward()
+            _backward_into(root, [t for t, _ in tensors], lik)
     finally:
         for h in handles:
             h.remove()
 
     return frozenset(found)
+
+
+def _backward_into(root: Tensor, inputs: list[Tensor], lik: LikelihoodTree) -> None:
+    """`root.backward(inputs=inputs)`, or a plain backward where a checkpoint refuses it.
+
+    A reentrant checkpoint raises on `inputs`. The graph is kept for a second, plain
+    backward, which also reaches the likelihood's tensors; their `.grad` is restored. Other
+    leaves outside the module (closed over by the model) keep that pass's gradient.
+    """
+
+    try:
+        root.backward(inputs=inputs, retain_graph=True)
+
+        return
+    except RuntimeError:
+        pass
+
+    own = [t for t in tree_leaves(lik) if isinstance(t, Tensor) and t.requires_grad]
+    saved = [(t, t.grad) for t in own]
+
+    try:
+        root.backward()
+    finally:
+        for t, g in saved:
+            t.grad = g
 
 
 def _connectivity_root(lik: LikelihoodTree, f: PyTree, targets: PyTree | None) -> Tensor:

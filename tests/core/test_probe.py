@@ -23,6 +23,7 @@ from laplacekit.core import (
     replace,
 )
 from laplacekit.curvature import DenseGGN
+from laplacekit.likelihoods import Gaussian
 
 
 class Gauss:
@@ -1260,3 +1261,89 @@ def test_probe_reuses_connectivity_failures() -> None:
     assert caps.informed is None
     assert caps.failures["connected"] == caps.failures["informed"] == "boom"
     assert caps.vjp
+
+
+class _LearnedSigma(Gauss):
+    """A Gaussian with a learnable noise scale: a leaf outside the module."""
+
+    def __init__(self, sigma: Tensor) -> None:
+        self.sigma = sigma
+
+    def distribution(self, f: Tensor, /) -> Distribution:
+        return Normal(f, self.sigma)
+
+
+def test_probe_leaves_no_gradient_on_leaves_outside_the_module() -> None:
+    m = nn.Sequential(nn.Linear(3, 4), nn.Tanh(), nn.Linear(4, 2))
+    sigma = torch.tensor(0.5, requires_grad=True)
+    caps = probe(ModelFn.from_module(m), _LearnedSigma(sigma), _batch())
+
+    assert sigma.grad is None
+    assert caps.informed == _names(m, "0.", "2.")
+    assert all(p.grad is None for p in m.parameters())
+
+    sigma.grad = torch.tensor(3.0)
+    probe(ModelFn.from_module(m), _LearnedSigma(sigma), _batch())
+
+    assert torch.equal(sigma.grad, torch.tensor(3.0))
+
+    learned = torch.tensor(0.5, dtype=torch.float64, requires_grad=True)
+    probe(ModelFn.from_module(m), Gaussian(sigma=learned), _batch())
+
+    assert learned.grad is None
+
+
+@pytest.mark.filterwarnings("ignore:None of the inputs have requires_grad=True:UserWarning")
+def test_probe_restores_likelihood_gradients_under_a_reentrant_checkpoint() -> None:
+    """A reentrant checkpoint refuses `backward(inputs=...)`, so the backward reaches sigma."""
+
+    class Ckpt(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.a = nn.Linear(3, 4)
+            self.b = nn.Linear(4, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            h = torch.utils.checkpoint.checkpoint(self.b, self.a(x), use_reentrant=True)
+            assert isinstance(h, Tensor)
+
+            return h
+
+    m = Ckpt()
+    sigma = torch.tensor(0.5, requires_grad=True)
+    caps = probe(ModelFn.from_module(m), Gaussian(sigma=sigma), _batch())
+
+    assert caps.informed == _names(m, "a.", "b.")
+    assert sigma.grad is None
+
+
+def test_probe_skips_the_connectivity_pass_with_an_empty_record() -> None:
+    m = _Counted()
+    fn = ModelFn.from_module(m)
+    caps = probe(fn, Gauss(), _batch(), params={}, connectivity=Capabilities())
+
+    # The order pass alone.
+    assert m.calls == 1
+    assert caps.connected is None and caps.informed is None
+    assert "connected" not in caps.failures and "informed" not in caps.failures
+
+
+# vmap(grad) in the transforms has no batching rule for sparse gradients, and warns.
+@pytest.mark.filterwarnings("ignore:There is a performance drop:UserWarning")
+def test_informed_reads_sparse_gradients() -> None:
+    class Bag(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.emb = nn.Embedding(10, 4, sparse=True)
+            self.unused = nn.Embedding(10, 4, sparse=True)
+            self.head = nn.Linear(4, 2)
+
+        def forward(self, x: Tensor) -> Tensor:
+            return self.head(self.emb(x).mean(1) + 0.0 * self.unused(x).mean(1))
+
+    m = Bag()
+    batch = Batch(inputs=torch.randint(0, 10, (4, 3)), targets=torch.randn(4, 2))
+    caps = probe(ModelFn.from_module(m), Gauss(), batch)
+
+    assert caps.connected == _names(m, "emb.", "unused.", "head.")
+    assert caps.informed == _names(m, "emb.", "head.")
