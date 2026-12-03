@@ -1074,3 +1074,15 @@ def test_coupled_mc_fisher_takes_the_masked_gradient(kind):
     want = torch.tensor([[1.0, 0.0], [0.0, 0.0]], dtype=f.dtype).expand(N, 2, 2)
 
     torch.testing.assert_close(mc, want, atol=0.1, rtol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_observed_hessian_without_a_mask_stays_on_the_outputs_device():
+    f = torch.randn(4, 3, device="cuda", dtype=torch.float64)
+    y = torch.randint(0, 3, (4,), device="cuda")
+
+    h = core.observed_output_hessian(Categorical(), f, y).dense()
+    reference = core.observed_output_hessian(Categorical(), f.cpu(), y.cpu()).dense()
+
+    assert h.device == f.device
+    assert torch.allclose(h.cpu(), reference)

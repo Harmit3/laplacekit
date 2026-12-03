@@ -1116,7 +1116,8 @@ def observed_output_hessian(
 
     # The mask goes in before differentiating, as a position's term may couple outputs.
     found = _position_mask(lik, ft, inputs, y)
-    keep = torch.ones(ft.shape[0], dtype=torch.bool) if found is None else found[0]
+    every = torch.ones(ft.shape[0], dtype=torch.bool, device=ft.device)
+    keep = every if found is None else found[0]
 
     def nll(fi: Tensor, yi: Tensor, ki: Tensor) -> Tensor:
         lp = _positions(lik, fi.unsqueeze(0), yi.unsqueeze(0))
