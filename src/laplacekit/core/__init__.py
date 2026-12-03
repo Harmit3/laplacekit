@@ -42,6 +42,7 @@ from laplacekit.core.layout import ROOT_BLOCK, Layout
 from laplacekit.core.likelihoods import (
     MAX_DENSE_EVENT,
     HasDistribution,
+    HasEventAxes,
     HasMask,
     HasOutputCheck,
     HasOutputHessian,
@@ -142,6 +143,7 @@ __all__ = [
     "MAX_DENSE_EVENT",
     "HasDefaultLink",
     "HasDistribution",
+    "HasEventAxes",
     "HasMask",
     "HasOutputCheck",
     "HasOutputHessian",

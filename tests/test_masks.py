@@ -17,6 +17,7 @@ from laplacekit.core import (
     StructureError,
     fit_curvature,
 )
+from laplacekit.core.likelihoods import DenseOutputHessian
 from laplacekit.curvature import DenseGGN, DiagGGN, default
 from laplacekit.likelihoods import Categorical
 
@@ -277,20 +278,126 @@ def test_mask_shape_mismatch_raises():
             inputs={"mask": torch.ones(N, 3).bool()},
         )
 
-    # Classes on axis 1: the positions [N, T] are not a leading part of f's shape [N, C, T].
+    # Classes on axis 1: the mask must be f's shape [N, C, T] without the class axis.
     lik = Categorical(class_dim=1, mask_fn=_mask_fn)
     ft = torch.randn(N, C, 4)
 
-    with pytest.raises(StructureError, match="trailing"):
+    with pytest.raises(StructureError, match=r"shaped \(6, 4\)"):
         core.output_hessian(
             lik,
             ft,
             generator=torch.Generator().manual_seed(0),
-            inputs={"mask": torch.ones(N, 4).bool()},
+            inputs={"mask": torch.ones(N, C).bool()},
         )
 
     with pytest.raises(StructureError, match="bool"):
         core.log_prob(MASKED, f, y, inputs={"mask": torch.ones(N, 4)})
+
+
+class ClassFirst(nn.Module):
+    """`PerPosition` with the classes on axis 1: x [N, T, D] -> logits [N, C, T]."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(D, 8), nn.Tanh(), nn.Linear(8, C))
+
+    def forward(self, x: Tensor, mask: Tensor) -> Tensor:
+        del mask
+        return self.net(x).movedim(-1, 1)
+
+
+CLASS_FIRST = Categorical(class_dim=1, mask_fn=_mask_fn)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        DiagGGN(),
+        DenseGGN(),
+        DiagGGN(fisher="mc"),
+        DiagGGN(fisher="empirical"),
+        DenseGGN(fisher="empirical"),
+        DiagGGN(observed=True),
+        DenseGGN(observed=True),
+    ],
+    ids=repr,
+)
+def test_class_dim_1_mask_matches_class_last(method):
+    x, y, mask = _data(5)
+    batch = _batch(x, y, mask)
+    last, ll_last = _run(method, batch)
+
+    # The same weights with the classes on axis 1.
+    torch.manual_seed(0)
+    module = ClassFirst().double()
+    params = {k: v.detach() for k, v in module.named_parameters()}
+    fit = fit_curvature(
+        ModelFn.from_module(module),
+        CLASS_FIRST,
+        params,
+        method,
+        generator=torch.Generator().manual_seed(3),
+    )
+    stat = fit.update(fit.init(), batch)
+    first, ll_first = stat.curvature.sum, stat.data_fit
+
+    assert set(first) == set(last)
+
+    for b in last:
+        assert torch.allclose(first[b], last[b]), b
+
+    assert torch.allclose(ll_first, ll_last)
+
+
+def test_masked_output_hessian_event_axes():
+    torch.manual_seed(0)
+    t = 4
+    f = torch.randn(N, C, t, dtype=torch.float64)
+    mask = torch.rand(N, t) < 0.6
+    e = C * t
+
+    # A dense H over f's flattened [C, T] entries, so mask and event interleave.
+    a = torch.randn(N, e, e, dtype=torch.float64)
+    h = a @ a.mT
+    inner = DenseOutputHessian.from_dense(h, f.shape)
+
+    # M by hand: entry (c, s) of an example counts when position s does.
+    m = torch.zeros(N, e, dtype=torch.float64)
+
+    for n in range(N):
+        for c in range(C):
+            for s in range(t):
+                m[n, c * t + s] = float(mask[n, s])
+
+    mhm = m.unsqueeze(2) * h * m.unsqueeze(1)
+    hess = MaskedOutputHessian(inner, mask, event_axes=(1,))
+
+    basis = torch.eye(e, dtype=f.dtype).reshape(e, 1, C, t).expand(e, N, C, t)
+    hv = torch.stack([hess.mv(basis[i]).reshape(N, e) for i in range(e)], dim=2)
+    root = torch.stack([hess.sqrt_mv(basis[i]).reshape(N, e) for i in range(e)], dim=2)
+
+    torch.testing.assert_close(hess.dense(), mhm)
+    torch.testing.assert_close(hv, mhm)
+    torch.testing.assert_close(root @ root.mT, mhm)
+    torch.testing.assert_close(hess.diagonal().reshape(N, e), mhm.diagonal(dim1=1, dim2=2))
+
+    # Without event_axes the event axes are trailing, as before.
+    fl = f.movedim(1, -1)
+    inner_last = DenseOutputHessian.from_dense(h, fl.shape)
+    plain = MaskedOutputHessian(inner_last, mask)
+    m_last = mask.unsqueeze(-1).expand(N, t, C).reshape(N, e).to(f.dtype)
+
+    assert plain.event_axes is None
+    torch.testing.assert_close(plain.dense(), m_last.unsqueeze(2) * h * m_last.unsqueeze(1))
+
+
+def test_categorical_event_axes():
+    f = torch.randn(N, C, 4)
+
+    assert isinstance(CLASS_FIRST, core.HasEventAxes)
+    assert CLASS_FIRST.event_axes(f) == (1,)
+    assert Categorical().event_axes(f) == (2,)
+    assert Categorical(class_dim=-2).event_axes(f) == (1,)
 
 
 def _kfac_setup():

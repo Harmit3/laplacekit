@@ -1,8 +1,8 @@
 """Likelihood contract: one required method, `log_prob(f, y)`.
 
 Optional hooks are separate one-method protocols, checked with `isinstance`:
-`HasDistribution`, `HasSample`, `HasOutputHessian` and `HasMask`. The helpers in this
-module call a hook when present and derive what they can from the others.
+`HasDistribution`, `HasSample`, `HasOutputHessian`, `HasMask` and `HasEventAxes`. The
+helpers in this module call a hook when present and derive what they can from the others.
 
 `LateLikelihood` is the protocol of a likelihood whose hyperparameters are applied after
 the fit (the Gaussian's `sigma`), so tuning them never refits.
@@ -88,6 +88,26 @@ class HasMask(Protocol):
         Returns:
             A bool tensor shaped like `log_prob`'s output, `[N, *positions]`, True where a
             position counts. `None` when every position counts.
+        """
+        ...
+
+
+@runtime_checkable
+class HasEventAxes(Protocol):
+    """Which axes of f make up one position's event, e.g. a class axis that is not last.
+
+    A mask covers the other axes. Without this hook the event axes are the trailing ones.
+    """
+
+    @abstractmethod
+    def event_axes(self, f: Outputs, /) -> tuple[int, ...]:
+        """The axes of f that form one position's event.
+
+        Args:
+            f: Model outputs for a batch.
+
+        Returns:
+            Non-negative axes of `f`. The mask is shaped like `f` with these axes removed.
         """
         ...
 
@@ -417,15 +437,28 @@ class MaskedOutputHessian:
 
     Args:
         inner: The unmasked output Hessian $H$.
-        mask: Bool, shaped like $f$'s leading axes (the positions). It is broadcast over
-            the trailing event axes.
+        mask: Bool, shaped like $f$ without its event axes (the positions). It is
+            broadcast over the event axes.
+        event_axes: The event axes of $f$, non-negative and sorted. `None` (the default)
+            means the trailing axes after the mask's.
     """
 
     inner: OutputHessian
     mask: Tensor
+    event_axes: tuple[int, ...] | None = static(default=None)
 
     def _m(self, like: Tensor) -> Tensor:
-        m = self.mask.reshape(*self.mask.shape, *([1] * (like.ndim - self.mask.ndim)))
+        """The mask as a bool tensor shaped like `like` (shaped like f), without a copy."""
+
+        if self.event_axes is None:
+            m = self.mask.reshape(*self.mask.shape, *([1] * (like.ndim - self.mask.ndim)))
+            return m.expand_as(like)
+
+        m = self.mask
+
+        for axis in self.event_axes:
+            m = m.unsqueeze(axis)
+
         return m.expand_as(like)
 
     def mv(self, v: Tensor, /) -> Tensor:
@@ -474,9 +507,15 @@ class MaskedOutputHessian:
         h = self.inner.dense()
         n, event = h.shape[0], h.shape[1]
 
-        # f flattens position-major, so each position's flag repeats over its event entries.
-        m = self.mask.reshape(n, -1, 1)
-        m = m.expand(n, m.shape[1], event // m.shape[1]).reshape(n, event)
+        if self.event_axes is None:
+            # f flattens position-major, so each position's flag repeats over its event.
+            m = self.mask.reshape(n, -1, 1)
+            m = m.expand(n, m.shape[1], event // m.shape[1]).reshape(n, event)
+
+        else:
+            # The event axes sit anywhere in f; the diagonal gives f's shape to flatten by.
+            m = self._m(self.inner.diagonal()).reshape(n, event)
+
         keep = m.unsqueeze(2) & m.unsqueeze(1)
 
         return torch.where(keep, h, 0)
@@ -512,13 +551,26 @@ def _masked(
 
     shape = cast(Tensor, f).shape
 
-    if mask.ndim > len(shape) or mask.shape != shape[: mask.ndim]:
+    if not isinstance(lik, HasEventAxes):
+        if mask.ndim > len(shape) or mask.shape != shape[: mask.ndim]:
+            raise StructureError(
+                f"{type(lik).__name__}.mask is shaped {tuple(mask.shape)}, but it must be the "
+                f"leading axes of f, shaped {tuple(shape)}: without `event_axes` the event "
+                "axes are trailing"
+            )
+
+        return MaskedOutputHessian(hess, mask)
+
+    axes = tuple(sorted({a % len(shape) for a in lik.event_axes(f)}))
+    want = tuple(s for i, s in enumerate(shape) if i not in axes)
+
+    if tuple(mask.shape) != want:
         raise StructureError(
-            f"{type(lik).__name__}.mask is shaped {tuple(mask.shape)}, but it must be the "
-            f"leading axes of f, shaped {tuple(shape)}: the event axes must be trailing"
+            f"{type(lik).__name__}.mask is shaped {tuple(mask.shape)}, but it must be shaped "
+            f"{want}: f, shaped {tuple(shape)}, without its event axes {axes}"
         )
 
-    return MaskedOutputHessian(hess, mask)
+    return MaskedOutputHessian(hess, mask, event_axes=axes)
 
 
 def log_prob(lik: Likelihood, f: Outputs, y: Targets, /, inputs: Inputs | None = None) -> Tensor:

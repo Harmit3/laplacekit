@@ -86,7 +86,7 @@ class Categorical:
     where $H$ is the output Hessian.
 
     Targets are class indices, shaped like $f$ without the class axis. `log_prob` is per
-    position, shaped like the targets. With a mask the class axis must be last.
+    position, shaped like the targets.
 
     Args:
         class_dim: The class axis of $f$. The default is the last axis.
@@ -153,6 +153,18 @@ class Categorical:
         """
 
         return _TorchCategorical(logits=cast(Tensor, f).movedim(self.class_dim, -1))
+
+    def event_axes(self, f: Outputs, /) -> tuple[int, ...]:
+        """The class axis, the event of each position.
+
+        Args:
+            f: Model outputs for a batch.
+
+        Returns:
+            `(class_dim,)`, made non-negative.
+        """
+
+        return (self.class_dim % cast(Tensor, f).ndim,)
 
     def mask(self, f: Outputs, inputs: Inputs, /) -> Tensor | None:
         """`mask_fn(f, inputs)`, or None without `mask_fn`.
