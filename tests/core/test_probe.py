@@ -1079,6 +1079,8 @@ def test_informed_keeps_existing_gradients_and_sets_none() -> None:
 
 
 def test_informed_none_when_the_backward_fails() -> None:
+    calls: list[int] = []
+
     class NoBackward(torch.autograd.Function):
         @staticmethod
         def forward(ctx: Any, x: Tensor) -> Tensor:
@@ -1086,6 +1088,8 @@ def test_informed_none_when_the_backward_fails() -> None:
 
         @staticmethod
         def backward(ctx: Any, g: Tensor) -> Tensor:
+            calls.append(1)
+
             raise RuntimeError("no backward here")
 
     class M(nn.Module):
@@ -1106,6 +1110,9 @@ def test_informed_none_when_the_backward_fails() -> None:
     assert caps.informed is None
     assert caps.failures["informed"] == "RuntimeError: no backward here"
     assert all(p.grad is None for p in m.parameters())
+
+    # Only a reentrant checkpoint's refusal of `inputs` is retried with a plain backward.
+    assert len(calls) == 1
 
 
 class _FrozenDirect(nn.Module):
@@ -1315,6 +1322,12 @@ def test_probe_restores_likelihood_gradients_under_a_reentrant_checkpoint() -> N
     assert caps.informed == _names(m, "a.", "b.")
     assert sigma.grad is None
 
+    # An existing gradient keeps its value: the plain backward adds into `.grad` in place.
+    sigma.grad = torch.tensor(3.0)
+    probe(ModelFn.from_module(m), Gaussian(sigma=sigma), _batch())
+
+    assert torch.equal(sigma.grad, torch.tensor(3.0))
+
 
 def test_probe_skips_the_connectivity_pass_with_an_empty_record() -> None:
     m = _Counted()
@@ -1346,3 +1359,67 @@ def test_informed_reads_sparse_gradients() -> None:
 
     assert caps.connected == _names(m, "emb.", "unused.", "head.")
     assert caps.informed == _names(m, "emb.", "head.")
+
+
+class _TwoPositions(nn.Module):
+    """Two heads, one per position of a `[N, 2, C]` output; `late` runs last."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.early = nn.Linear(3, 4)
+        self.late = nn.Linear(3, 4)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return torch.stack([self.early(x), self.late(x)], dim=1)
+
+
+def _first_position(f: Tensor, x: Tensor) -> Tensor:
+    """Only the first position counts."""
+
+    return torch.tensor([True, False]).expand(x.shape[0], 2)
+
+
+def _all_positions(f: Tensor, x: Tensor) -> Tensor:
+    return torch.ones(x.shape[0], 2, dtype=torch.bool)
+
+
+@pytest.mark.parametrize("targets", [True, False], ids=["targets", "no-targets"])
+def test_informed_applies_the_input_mask(targets: bool) -> None:
+    """A head that feeds only masked positions gets no gradient, so `last_layer` skips it."""
+
+    from laplacekit.likelihoods import Categorical
+    from laplacekit.subsets import last_layer
+
+    m = _TwoPositions()
+    fn = ModelFn.from_module(m)
+    x = torch.randn(4, 3)
+    batch = Batch(x, torch.randint(0, 4, (4, 2))) if targets else Batch(x)
+
+    caps = probe(fn, Categorical(mask_fn=_first_position), batch)
+
+    assert caps.informed == _names(m, "early.")
+    assert set(last_layer(fn, caps)) == {"early.weight", "early.bias"}
+
+    # With every position valid, the last head is informed and picked.
+    caps = probe(fn, Categorical(mask_fn=_all_positions), batch)
+
+    assert caps.informed == _names(m, "early.", "late.")
+    assert set(last_layer(fn, caps)) == {"late.weight", "late.bias"}
+
+
+def test_informed_applies_the_input_mask_in_a_likelihood_tree() -> None:
+    from laplacekit.likelihoods import Categorical
+
+    class Keyed(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.inner = _TwoPositions()
+
+        def forward(self, x: Tensor) -> dict[str, Tensor]:
+            return {"tokens": self.inner(x)}
+
+    m = Keyed()
+    batch = Batch(torch.randn(4, 3), {"tokens": torch.randint(0, 4, (4, 2))})
+    caps = probe(ModelFn.from_module(m), {"tokens": Categorical(mask_fn=_first_position)}, batch)
+
+    assert caps.informed == _names(m, "inner.early.")

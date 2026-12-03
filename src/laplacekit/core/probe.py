@@ -36,12 +36,18 @@ from laplacekit.core.types import (
 _N_EXAMPLES = 2
 
 
-def _total_log_prob(lik: LikelihoodTree, f: PyTree, y: PyTree) -> Tensor:
+def _total_log_prob(
+    lik: LikelihoodTree, f: PyTree, y: PyTree, inputs: PyTree | None = None
+) -> Tensor:
+    """The summed `log_prob` of every leaf; with `inputs`, `HasMask` masks apply too."""
+
     if isinstance(lik, Mapping):
         fm, ym = cast(Mapping[str, PyTree], f), cast(Mapping[str, PyTree], y)
-        return sum((_total_log_prob(lik[k], fm[k], ym[k]) for k in lik), torch.zeros(()))
+        terms = (_total_log_prob(lik[k], fm[k], ym[k], inputs) for k in lik)
 
-    return log_prob(lik, f, y).sum()
+        return sum(terms, torch.zeros(()))
+
+    return log_prob(lik, f, y, inputs).sum()
 
 
 def _check_outputs(lik: LikelihoodTree, f: PyTree) -> None:
@@ -249,9 +255,9 @@ def probe(
     With a module, a connectivity pass records which parameters the outputs depend on
     (`connected`). It runs one forward with gradients on detached views of every module
     parameter, frozen ones included; the views share the parameters' storage. It follows
-    the likelihood's `log_prob` at the targets, or at targets drawn with a fixed generator
-    when the batch has none and the likelihood can sample, else the sum of the floating
-    outputs. A walk of the autograd graph gives `connected`, and one backward from the same
+    the likelihood's `log_prob` at the targets, masked as in the fit, or at targets drawn
+    with a fixed generator when the batch has none and the likelihood can sample, else the
+    sum of the floating outputs. A walk of the autograd graph gives `connected`, and one backward from the same
     scalar gives `informed`, the parameters whose gradient is not all zero. That backward
     runs through every parameter, so on a large frozen base it costs about one training
     step on two examples; each gradient exists only until it is checked. During the pass,
@@ -495,7 +501,7 @@ def _reachable_names(
 
         with torch.enable_grad():
             f = model(passed, inputs)
-            root = _connectivity_root(lik, f, targets)
+            root = _connectivity_root(lik, f, inputs, targets)
 
         if originals and not root.requires_grad:
             raise RuntimeError(
@@ -566,23 +572,29 @@ def _informed(
     return frozenset(found)
 
 
+_REENTRANT_REFUSAL = "torch.utils.checkpoint is incompatible"
+"""Part of the error a reentrant checkpoint raises on `backward(inputs=...)`."""
+
+
 def _backward_into(root: Tensor, inputs: list[Tensor], lik: LikelihoodTree) -> None:
     """`root.backward(inputs=inputs)`, or a plain backward where a checkpoint refuses it.
 
-    A reentrant checkpoint raises on `inputs`. The graph is kept for a second, plain
-    backward, which also reaches the likelihood's tensors; their `.grad` is restored. Other
-    leaves outside the module (closed over by the model) keep that pass's gradient.
+    A reentrant checkpoint raises on `inputs`; any other error propagates. The graph is
+    kept for a second, plain backward, which also reaches the likelihood's tensors; their
+    `.grad` is restored from a copy, since the backward adds into it in place. Other leaves
+    outside the module (closed over by the model) keep that pass's gradient.
     """
 
     try:
         root.backward(inputs=inputs, retain_graph=True)
 
         return
-    except RuntimeError:
-        pass
+    except RuntimeError as e:
+        if _REENTRANT_REFUSAL not in str(e):
+            raise
 
     own = [t for t in tree_leaves(lik) if isinstance(t, Tensor) and t.requires_grad]
-    saved = [(t, t.grad) for t in own]
+    saved = [(t, None if t.grad is None else t.grad.clone()) for t in own]
 
     try:
         root.backward()
@@ -591,17 +603,20 @@ def _backward_into(root: Tensor, inputs: list[Tensor], lik: LikelihoodTree) -> N
             t.grad = g
 
 
-def _connectivity_root(lik: LikelihoodTree, f: PyTree, targets: PyTree | None) -> Tensor:
+def _connectivity_root(
+    lik: LikelihoodTree, f: PyTree, inputs: PyTree, targets: PyTree | None
+) -> Tensor:
     """The scalar whose graph shows what the outputs depend on.
 
-    The summed `log_prob` at the targets; without targets, at targets drawn from a fixed
-    generator when every likelihood can sample; else the sum of the floating outputs. A
-    likelihood that raises `StructureError` drawing or scoring the drawn targets gets the
-    sum of the outputs too: the probe succeeded on such a batch before this check existed.
+    The summed `log_prob` at the targets, with the `HasMask` masks of the `inputs`; without
+    targets, at targets drawn from a fixed generator when every likelihood can sample; else
+    the sum of the floating outputs. A likelihood that raises `StructureError` drawing or
+    scoring the drawn targets gets the sum of the outputs too: the probe succeeded on such a
+    batch before this check existed.
     """
 
     if targets is not None:
-        return _total_log_prob(lik, f, targets)
+        return _total_log_prob(lik, f, targets, inputs)
 
     if _can_sample_tree(lik):
         floating = [t for t in tree_leaves(f) if t.is_floating_point()]
@@ -612,7 +627,7 @@ def _connectivity_root(lik: LikelihoodTree, f: PyTree, targets: PyTree | None) -
             with torch.no_grad():
                 drawn = _sample_tree(lik, f, g)
 
-            return _total_log_prob(lik, f, drawn)
+            return _total_log_prob(lik, f, drawn, inputs)
         except StructureError:
             pass
 
