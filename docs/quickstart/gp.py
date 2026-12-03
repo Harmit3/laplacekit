@@ -223,8 +223,8 @@ print("std at x = -2, 0, 2:", [round(float(std[i]), 3) for i in (0, 100, 200)])
 
 # %% [markdown]
 # Away from the data, the posterior goes back to the prior.
-# The mean returns to zero at both ends, and the standard deviation returns to the prior's 1: 0.97 at $x = -2$ and 0.943 at $x = 2$.
-# In the gap, at $x = 0$, it is 0.815.
+# The mean returns to zero at both ends, and the standard deviation returns to the prior's 1: 0.981 at $x = -2$ and 0.941 at $x = 2$.
+# In the gap, at $x = 0$, it is 0.818.
 #
 # ::: {.callout-note collapse="true" title="The math"}
 # **The GP view.** Let $J(x)$ be the Jacobian of the outputs with respect to the parameters at $\theta_*$ and $\Sigma_0 = \lambda^{-1} I$ the prior covariance.
