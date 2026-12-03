@@ -101,7 +101,8 @@ class HasTargetMask(Protocol):
     A position counts when both this mask and the `HasMask` mask say so. The mask always
     comes from the batch's targets, also where `log_prob` is evaluated at drawn targets
     (the MC Fisher). `check_targets` (`HasTargetCheck`) sees the raw targets, so it must
-    accept the ignored value.
+    accept the ignored value. `target_mask` may run under `torch.func.vmap` (the empirical
+    and sampled paths), so it should avoid Python control flow that depends on the data.
     """
 
     @abstractmethod
@@ -1101,7 +1102,7 @@ def observed_output_hessian(
 
     Raises:
         StructureError: The event size exceeds `MAX_DENSE_EVENT`, the mask is not bool or
-            not shaped like the leading axes of $f$, or `lik.log_prob` returns a scalar.
+            not shaped like $f$ without its event axes, or `lik.log_prob` returns a scalar.
     """
 
     ft = cast(Tensor, f)

@@ -407,11 +407,12 @@ class _DiagJacobian:
 
         Raises:
             ValueError: `batch.weights` has a negative entry.
-            CapabilityError: `"observed"` and the batch has no targets.
+            CapabilityError: `"observed"` and the batch has no targets, or the likelihood
+                needs targets to mask and the batch has none.
             StructureError: The likelihood refuses the outputs or targets, or its mask is
-                not bool or not shaped like the leading axes of $f$, or $H_n$ is dense (the
-                MC Fisher, or `"observed"`) and the event size exceeds `MAX_DENSE_EVENT`
-                (checked here when the probe did not record it).
+                not bool or not shaped like $f$ without its event axes, or $H_n$ is dense
+                (the MC Fisher, or `"observed"`) and the event size exceeds
+                `MAX_DENSE_EVENT` (checked here when the probe did not record it).
         """
 
         p = dict(params)
@@ -554,10 +555,11 @@ class _DenseJacobian:
 
         Raises:
             ValueError: `batch.weights` has a negative entry.
-            CapabilityError: `"observed"` and the batch has no targets.
+            CapabilityError: `"observed"` and the batch has no targets, or the likelihood
+                needs targets to mask and the batch has none.
             StructureError: The event size exceeds `MAX_DENSE_EVENT` (a closed-form $H_n$
                 made dense), the likelihood refuses the outputs or targets, or its mask is
-                not bool or not shaped like the leading axes of $f$.
+                not bool or not shaped like $f$ without its event axes.
         """
 
         p = dict(params)
@@ -1567,8 +1569,9 @@ class LowRankGGN:
 
         Raises:
             ValueError: `batch.weights` has a negative entry.
+            CapabilityError: The likelihood needs targets to mask, and the batch has none.
             StructureError: The likelihood refuses the outputs, or its mask is not bool or
-                not shaped like the leading axes of $f$, or $H_n$ is the dense MC Fisher and
+                not shaped like $f$ without its event axes, or $H_n$ is the dense MC Fisher and
                 the event size exceeds `MAX_DENSE_EVENT` (checked here when the probe did
                 not record it).
         """
