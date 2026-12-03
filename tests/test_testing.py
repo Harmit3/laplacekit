@@ -1355,25 +1355,36 @@ def test_broken_likelihoods_fail(lik: Any, law: str) -> None:
 def _void_data(
     n: int = 4, classes: int = 3, positions: tuple[int, ...] = (5,)
 ) -> tuple[Tensor, Tensor]:
-    """Outputs `[N, *positions, C]` and targets with about a third of the labels set to 9."""
+    """Outputs `[N, *positions, C]` and targets with about a third of the labels set to 9.
+
+    The last example has no 9.
+    """
 
     g = torch.Generator().manual_seed(5)
     f = torch.randn(n, *positions, classes, generator=g, dtype=F64)
     y = torch.randint(0, classes, (n, *positions), generator=g)
     void = torch.rand(y.shape, generator=g) < 0.35
     void.view(-1)[0] = True
+    void[-1] = False
 
     return f, torch.where(void, 9, y)
 
 
 @pytree
 class _IgnoreNine:
-    """Per-position classes on the last axis; the label 9 does not count."""
+    """Per-position classes on the last axis; the label 9 does not count.
+
+    `log_prob` takes only labels in the support, as the `valid_targets` contract allows.
+    It samples without a distribution, so `_CouplesPositions` reaches the masked-targets law.
+    """
 
     def log_prob(self, f: Tensor, y: Tensor, /) -> Tensor:
-        y = torch.where(y == 9, 0, y)
-
         return torch.log_softmax(f, -1).gather(-1, y.unsqueeze(-1)).squeeze(-1)
+
+    def sample(self, f: Tensor, /, *, generator: torch.Generator | None = None) -> Tensor:
+        p = torch.softmax(f, -1).reshape(-1, f.shape[-1])
+
+        return torch.multinomial(p, 1, generator=generator).reshape(f.shape[:-1])
 
     def target_mask(self, y: Any, /) -> Tensor | None:
         return cast(Tensor, y) != 9
@@ -1417,7 +1428,7 @@ class _OutsideSupport(_IgnoreNine):
     """`valid_targets` keeps the 9s, where `log_prob` is -inf."""
 
     def log_prob(self, f: Tensor, y: Tensor, /) -> Tensor:
-        lp = super().log_prob(f, y)
+        lp = super().log_prob(f, torch.where(y == 9, 0, y))
 
         return torch.where(y == 9, -torch.inf, lp)
 
@@ -1426,31 +1437,124 @@ class _OutsideSupport(_IgnoreNine):
 
 
 @pytree
-class _ReadsOwnMask(_IgnoreNine):
-    """`log_prob` averages over the positions it reads as counted from the `y` it gets,
-    so drawn targets (never 9) or `valid_targets(y)` change the counted values."""
+class _CouplesPositions(_IgnoreNine):
+    """Each position's value reads the labels at every position of its example, the
+    ignored ones too."""
 
     def log_prob(self, f: Tensor, y: Tensor, /) -> Tensor:
-        counted = (y != 9).sum(1, keepdim=True).clamp(min=1)
-
-        return super().log_prob(f, y) / counted
+        return super().log_prob(f, y) + 0.1 * y.sum(1, keepdim=True).to(f.dtype)
 
 
 @pytree
 class _CurvesAtVoid(_IgnoreNine):
-    """Same values on `y` and `valid_targets(y)`, but on `y` the counted positions of an
-    example with a 9 gain curvature."""
+    """Values that ignore the masked labels, but a curvature at the counted positions that
+    grows with them."""
 
     def log_prob(self, f: Tensor, y: Tensor, /) -> Tensor:
-        void = (y == 9).any(1, keepdim=True).to(f.dtype)
+        weight = y.sum(1, keepdim=True).to(f.dtype)
         bump = ((f - f.detach()) ** 2).sum(-1)
 
-        return super().log_prob(f, y) + void * bump
+        return super().log_prob(f, y) + weight * bump
+
+
+@pytree
+class _NoVmap(_IgnoreNine):
+    """Reads its targets with `bool()`, which `vmap` refuses."""
+
+    def log_prob(self, f: Tensor, y: Tensor, /) -> Tensor:
+        lp = super().log_prob(f, y)
+
+        return lp if bool((y >= 0).all()) else lp * 0
+
+
+@pytree
+class _NoneWhenClean(_IgnoreNine):
+    """No mask when no label is 9."""
+
+    def target_mask(self, y: Any, /) -> Tensor | None:
+        mask = super().target_mask(y)
+
+        return None if bool(cast(Tensor, mask).all()) else mask
+
+
+@pytree
+class _NoneButMoves(_NoneWhenClean, _MovesCounted):
+    """No mask, so every position counts, yet `valid_targets` moves labels."""
+
+
+@pytree
+class _SoftLabels:
+    """Class probabilities `[N, C, P]`, class axis first; a column of zeros does not count."""
+
+    def log_prob(self, f: Tensor, y: Tensor, /) -> Tensor:
+        return (torch.log_softmax(f, 1) * y).sum(1)
+
+    def target_mask(self, y: Any, /) -> Tensor | None:
+        return cast(Tensor, y).sum(1) > 0
+
+    def valid_targets(self, y: Any, /) -> Any:
+        t = cast(Tensor, y)
+        first = torch.zeros_like(t)
+        first[:, 0] = 1
+
+        return torch.where(t.sum(1, keepdim=True) > 0, t, first)
+
+
+@pytree
+class _SoftLabelsMoved(_SoftLabels):
+    """`valid_targets` sharpens every column, the counted ones too."""
+
+    def valid_targets(self, y: Any, /) -> Any:
+        return torch.softmax(4 * super().valid_targets(y), 1)
+
+
+@pytree
+class _Weighted:
+    """Targets `{"labels": [N, P], "weight": [N]}`; the weight scales each example."""
+
+    def log_prob(self, f: Tensor, y: Any, /) -> Tensor:
+        lp = _IgnoreNine().log_prob(f, y["labels"])
+
+        return lp * y["weight"].unsqueeze(1)
+
+    def target_mask(self, y: Any, /) -> Tensor | None:
+        return y["labels"] != 9
+
+    def valid_targets(self, y: Any, /) -> Any:
+        return {"labels": _IgnoreNine().valid_targets(y["labels"]), "weight": y["weight"]}
+
+
+@pytree
+class _WeightedMoved(_Weighted):
+    """`valid_targets` doubles the weight, the weight of a fully counted example too."""
+
+    def valid_targets(self, y: Any, /) -> Any:
+        return {**super().valid_targets(y), "weight": 2 * y["weight"]}
+
+
+def _soft_data() -> tuple[Tensor, Tensor]:
+    """Outputs and class probabilities `[N, C, P]`, a few columns zeroed; the last example
+    has none zeroed."""
+
+    g = torch.Generator().manual_seed(6)
+    f = torch.randn(4, 3, 5, generator=g, dtype=F64)
+    y = torch.softmax(torch.randn(4, 3, 5, generator=g, dtype=F64), 1)
+    y[0, :, 0] = 0
+    y[1, :, 3] = 0
+
+    return f, y
+
+
+def _weighted_data() -> tuple[Tensor, dict[str, Tensor]]:
+    f, labels = _void_data()
+    weight = torch.linspace(0.5, 2.0, labels.shape[0], dtype=F64)
+
+    return f, {"labels": labels, "weight": weight}
 
 
 @pytest.mark.parametrize(
     "case",
-    ["255", "-100", "in-range", "class-dim-1", "no-ignore", "ignore-nine"],
+    ["255", "-100", "in-range", "class-dim-1", "no-ignore", "ignore-nine", "none-when-clean"],
 )
 def test_target_masked_likelihoods_pass(case: str) -> None:
     f, y = _void_data()
@@ -1467,8 +1571,40 @@ def test_target_masked_likelihoods_pass(case: str) -> None:
         check_likelihood(lik, f.movedim(-1, 1), torch.where(y == 9, 255, y).to(torch.uint8))
     elif case == "no-ignore":
         check_likelihood(lk.Categorical(), f, torch.where(y == 9, 0, y))
-    else:
+    elif case == "ignore-nine":
         check_likelihood(_IgnoreNine(), f, y)
+    else:
+        check_likelihood(_NoneWhenClean(), f, torch.where(y == 9, 0, y))
+        check_likelihood(_NoneWhenClean(), f, y)
+
+
+def test_strict_log_prob_never_sees_ignored_labels() -> None:
+    """A `log_prob` that indexes with the label would raise on 255."""
+
+    f, y = _void_data()
+
+    check_likelihood(_StrictIgnore255(), f, torch.where(y == 9, 255, y))
+
+
+@pytree
+class _StrictIgnore255(_IgnoreNine):
+    def target_mask(self, y: Any, /) -> Tensor | None:
+        return cast(Tensor, y) != 255
+
+    def valid_targets(self, y: Any, /) -> Any:
+        return torch.where(cast(Tensor, y) == 255, 0, cast(Tensor, y))
+
+
+def test_class_axis_first_soft_labels_pass() -> None:
+    f, y = _soft_data()
+
+    check_likelihood(_SoftLabels(), f, y)
+
+
+def test_pytree_targets_pass() -> None:
+    f, y = _weighted_data()
+
+    check_likelihood(_Weighted(), f, y)
 
 
 @pytest.mark.parametrize(
@@ -1479,10 +1615,20 @@ def test_target_masked_likelihoods_pass(case: str) -> None:
         (_MovesCounted(), "valid targets"),
         (_ReshapesTargets(), "valid targets"),
         (_OutsideSupport(), "valid targets"),
-        (_ReadsOwnMask(), "masked targets"),
+        (_CouplesPositions(), "masked targets"),
         (_CurvesAtVoid(), "masked targets"),
+        (_NoVmap(), "masked targets"),
     ],
-    ids=["float-mask", "short-mask", "moves-counted", "reshapes", "outside", "reads", "curves"],
+    ids=[
+        "float-mask",
+        "short-mask",
+        "moves-counted",
+        "reshapes",
+        "outside",
+        "couples",
+        "curves",
+        "no-vmap",
+    ],
 )
 def test_broken_target_masks_fail(lik: Any, law: str) -> None:
     f, y = _void_data()
@@ -1491,13 +1637,32 @@ def test_broken_target_masks_fail(lik: Any, law: str) -> None:
         check_likelihood(lik, f, y)
 
 
+def test_no_mask_still_checks_valid_targets() -> None:
+    f, y = _void_data()
+
+    with pytest.raises(AssertionError, match=r"^valid targets:.*_NoneButMoves"):
+        check_likelihood(_NoneButMoves(), f, torch.where(y == 9, 0, y))
+
+
+def test_other_layouts_check_fully_counted_examples() -> None:
+    f, y = _soft_data()
+
+    with pytest.raises(AssertionError, match=r"^valid targets:.*_SoftLabelsMoved"):
+        check_likelihood(_SoftLabelsMoved(), f, y)
+
+    f, yw = _weighted_data()
+
+    with pytest.raises(AssertionError, match=r"^valid targets:.*_WeightedMoved"):
+        check_likelihood(_WeightedMoved(), f, yw)
+
+
 def test_curves_at_void_has_equal_log_probs() -> None:
     """`_CurvesAtVoid` differs only in its Hessian, so the Hessian half of the law caught it."""
 
     f, y = _void_data()
     lik = _CurvesAtVoid()
 
-    a = core.log_prob(lik, f, y, targets=y)
-    b = core.log_prob(lik, f, lik.valid_targets(y), targets=y)
+    a = core.log_prob(lik, f, y)
+    b = core.log_prob(lik, f, torch.where(y == 9, 2, y), targets=y)
 
     torch.testing.assert_close(a, b)

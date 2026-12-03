@@ -966,54 +966,109 @@ def _check_target_mask(lik: Likelihood, f: Outputs, y: Targets) -> tuple[Targets
         if not (isinstance(got, Tensor) and isinstance(want, Tensor)):
             continue
 
-        keep = torch.ones(want.shape, dtype=torch.bool, device=want.device)
+        same = got == want
 
-        if mask is not None:
-            if want.shape[: mask.ndim] != mask.shape:
+        if mask is not None and want.shape[: mask.ndim] == mask.shape:
+            # Per position: the counted ones.
+            keep = mask.reshape(*mask.shape, *[1] * (want.ndim - mask.ndim)).expand(want.shape)
+            same = same[keep]
+        elif mask is not None:
+            # Another layout: the examples where every position counts.
+            if want.ndim == 0 or want.shape[0] != mask.shape[0]:
                 raise _fail(
                     "valid targets",
-                    f"a target is shaped {tuple(want.shape)}, which does not start with the "
-                    f"mask's shape {tuple(mask.shape)}",
+                    f"a target is shaped {tuple(want.shape)}, without the batch axis of the "
+                    f"mask, shaped {tuple(mask.shape)}",
                     lik,
                 )
 
-            keep = mask.reshape(*mask.shape, *[1] * (want.ndim - mask.ndim)).expand(want.shape)
+            same = same[mask.reshape(mask.shape[0], -1).all(1)]
 
-        if not bool((got == want)[keep].all()):
+        if not bool(same.all()):
             raise _fail("valid targets", "valid_targets(y) changes a counted position", lik)
 
     return valid, mask
 
 
-def _masked_hessian(lik: Likelihood, f: Tensor, y: Targets, targets: Targets) -> Tensor:
-    """Per-example Hessian of `-core.log_prob(lik, f, y, targets=targets)` in f, dense."""
+def _masked_hessian(lik: Likelihood, f: Tensor, y: Targets, mask: Tensor) -> Tensor:
+    """Per-example Hessian in f of `-lik.log_prob(f, y)` zeroed outside `mask`, dense.
+
+    The same as `-core.log_prob(lik, f, y, targets=...)` with that mask, computed once
+    outside `vmap`.
+    """
 
     event = f[0].numel()
 
     def one(t: Tensor) -> Tensor:
         return t.unsqueeze(0)
 
-    def nll(fi: Tensor, yi: Targets, ti: Targets) -> Tensor:
-        lp = core.log_prob(lik, one(fi), tree_map(one, yi), targets=tree_map(one, ti))
+    def nll(fi: Tensor, yi: Targets, mi: Tensor) -> Tensor:
+        lp = lik.log_prob(one(fi), tree_map(one, yi))
 
-        return -lp.sum()
+        return -torch.where(one(mi), lp, 0).sum()
 
-    def hess_i(fi: Tensor, yi: Targets, ti: Targets) -> Tensor:
-        return hessian(nll)(fi, yi, ti).reshape(event, event)
+    def hess_i(fi: Tensor, yi: Targets, mi: Tensor) -> Tensor:
+        return hessian(nll)(fi, yi, mi).reshape(event, event)
 
-    return vmap(hess_i)(f, y, targets)
+    return vmap(hess_i)(f, y, mask)
 
 
-def _check_masked_targets(lik: Likelihood, f: Outputs, y: Targets, valid: Targets) -> None:
-    """`core.log_prob` and the masked output Hessian agree on y and on valid_targets(y)."""
+def _alt_targets(lik: Likelihood, f: Outputs, valid: Targets, mask: Tensor) -> Tensor | None:
+    """`valid_targets(y)` at counted positions, a draw at masked ones.
 
-    raw = core.log_prob(lik, f, y, targets=y)
-    err = _rel_err(raw, core.log_prob(lik, f, valid, targets=y))
+    None when the law can't build them: no sampler, or targets that are not one tensor
+    leading with the mask's shape.
+    """
 
-    if not _finite(raw) or err > RTOL:
+    if not core.can_sample(lik) or not isinstance(valid, Tensor):
+        return None
+
+    if valid.shape[: mask.ndim] != mask.shape:
+        return None
+
+    with torch.no_grad():
+        drawn = core.sample(lik, f, generator=torch.Generator().manual_seed(0))
+
+    if not isinstance(drawn, Tensor) or drawn.shape != valid.shape:
+        return None
+
+    keep = mask.reshape(*mask.shape, *[1] * (valid.ndim - mask.ndim))
+
+    return torch.where(keep, valid, drawn.to(valid.dtype))
+
+
+def _check_masked_targets(
+    lik: Likelihood, f: Outputs, y: Targets, valid: Targets, mask: Tensor | None
+) -> None:
+    """`core.log_prob` and its Hessian do not depend on the targets at masked positions.
+
+    `log_prob` is never evaluated at the original labels of masked positions, only at
+    `valid_targets(y)` and at drawn targets, which lie in the support.
+    """
+
+    if mask is None:
+        return
+
+    alt = _alt_targets(lik, f, valid, mask)
+
+    if alt is None:
+        return
+
+    law = "masked targets"
+
+    try:
+        want = core.log_prob(lik, f, y)
+        got = core.log_prob(lik, f, alt, targets=y)
+    except Exception as e:
+        raise _fail(law, f"core.log_prob raised {type(e).__name__}: {e}", lik) from e
+
+    err = _rel_err(got, want)
+
+    if not _finite(got) or err > RTOL:
         raise _fail(
-            "masked targets",
-            "core.log_prob differs on y and on valid_targets(y), both masked by y",
+            law,
+            "core.log_prob changes with the targets at masked positions (drawn there "
+            "instead of valid_targets(y))",
             lik,
             err,
         )
@@ -1021,14 +1076,21 @@ def _check_masked_targets(lik: Likelihood, f: Outputs, y: Targets, valid: Target
     if not isinstance(f, Tensor) or f[0].numel() > MAX_DENSE_EVENT:
         return
 
-    raw = _masked_hessian(lik, f, y, y)
-    err = _rel_err(raw, _masked_hessian(lik, f, valid, y))
-
-    if not _finite(raw) or err > RTOL:
+    try:
+        want = _masked_hessian(lik, f, valid, mask)
+        got = _masked_hessian(lik, f, alt, mask)
+    except Exception as e:
         raise _fail(
-            "masked targets",
-            "the Hessian of core.log_prob in f differs on y and on valid_targets(y), both "
-            "masked by y",
+            law, f"the Hessian of core.log_prob in f raised {type(e).__name__}: {e}", lik
+        ) from e
+
+    err = _rel_err(got, want)
+
+    if not _finite(got) or err > RTOL:
+        raise _fail(
+            law,
+            "the Hessian of core.log_prob in f changes with the targets at masked "
+            "positions (drawn there instead of valid_targets(y))",
             lik,
             err,
         )
@@ -1047,9 +1109,13 @@ def check_likelihood(likelihood: Likelihood, f: Outputs, y: Targets, /) -> None:
       `valid_targets(y)` and masked by `target_mask(y)`.
     - `HasTargetMask`: `target_mask(y)` is bool and shaped like `log_prob`'s output.
       `valid_targets(y)` is shaped like `y`, equal to `y` where a position counts, and
-      `log_prob` (and `distribution(f).log_prob`, when present) is finite at it. With the
-      mask of `y`, `core.log_prob` and its Hessian in $f$ (per example, events up to
-      `MAX_DENSE_EVENT` entries) are the same at `y` and at `valid_targets(y)`.
+      `log_prob` (and `distribution(f).log_prob`, when present) is finite at it. Where a
+      target does not lead with the mask's shape, it must equal `y` on the examples
+      whose positions all count. When the likelihood samples and `y` is one tensor
+      leading with the mask's shape, `core.log_prob` and its Hessian in $f$ (per example,
+      events up to `MAX_DENSE_EVENT` entries) stay the same when the masked positions
+      hold drawn targets instead of `valid_targets(y)`, with the mask of `y`.
+      `log_prob` is never evaluated at the labels of masked positions.
     - `LateLikelihood`: `unit()` returns self unless it drops a hyperparameter, that is,
       unless some leaf of the likelihood (by identity) is not a leaf of `unit()`; and,
       when `unit()` is itself a `LateLikelihood`, `unit().unit()` is `unit()`.
@@ -1060,7 +1126,8 @@ def check_likelihood(likelihood: Likelihood, f: Outputs, y: Targets, /) -> None:
 
     The `HasMask` mask is not applied, as the check has no inputs. Equalities hold
     up to `RTOL`. Errors that the likelihood raises propagate, except a `StructureError`
-    from `core.log_prob`, which fails the shape law.
+    from `core.log_prob`, which fails the shape law, and any error inside the
+    masked-targets law, which fails that law.
 
     Args:
         likelihood: The likelihood.
@@ -1090,13 +1157,14 @@ def check_likelihood(likelihood: Likelihood, f: Outputs, y: Targets, /) -> None:
         )
 
     if isinstance(likelihood, HasDistribution):
+        at = "valid_targets(y)" if isinstance(likelihood, HasTargetMask) else "y"
         dist_lp = likelihood.distribution(f).log_prob(cast(Tensor, valid))
 
         if mask is not None:
             if dist_lp.shape != mask.shape:
                 raise _fail(
                     "distribution",
-                    f"distribution(f).log_prob(y) is shaped {tuple(dist_lp.shape)}, the "
+                    f"distribution(f).log_prob({at}) is shaped {tuple(dist_lp.shape)}, the "
                     f"target mask {tuple(mask.shape)}",
                     likelihood,
                 )
@@ -1109,13 +1177,13 @@ def check_likelihood(likelihood: Likelihood, f: Outputs, y: Targets, /) -> None:
         if err > RTOL:
             raise _fail(
                 "distribution",
-                "distribution(f).log_prob(y), summed over positions, != log_prob",
+                f"distribution(f).log_prob({at}), summed over positions, != log_prob",
                 likelihood,
                 err,
             )
 
     if isinstance(likelihood, HasTargetMask):
-        _check_masked_targets(likelihood, f, y, valid)
+        _check_masked_targets(likelihood, f, y, valid, mask)
 
     if isinstance(likelihood, LateLikelihood):
         _check_unit(likelihood)
