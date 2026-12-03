@@ -388,3 +388,12 @@ def test_non_tensor_outputs_refused_on_the_first_forward(kind) -> None:
         lk.sample_outputs(p, x, 50, kind=kind)
 
     assert len(calls) == 1
+
+
+def test_sample_outputs_sdpa_hint() -> None:
+    """Without vjp_twice, the reverse-mode error names eager attention."""
+
+    p, _, x = post(caps=Capabilities(vjp=True, jvp=True, vmap=True))
+
+    with pytest.raises(lk.CapabilityError, match=r'(?s)vjp_twice.*attn_implementation="eager"'):
+        lk.sample_outputs(p, x, 2, strategy="reverse-mode")

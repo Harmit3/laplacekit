@@ -14,6 +14,7 @@ import dataclasses
 import math
 import sys
 import warnings
+from collections.abc import Iterator
 from typing import Any, Literal, cast
 
 import torch
@@ -34,6 +35,7 @@ from laplacekit.core import (
     LaplacePosterior,
     Likelihood,
     LinkApprox,
+    OutputCov,
     OutputGaussian,
     Posterior,
     Requirements,
@@ -66,6 +68,9 @@ __all__ = [
     "entropies",
 ]
 
+# Sampling predictives average this many draws of the outputs at a time.
+_DRAW_CHUNK = 8
+
 
 def _noise(lik: Gaussian, like: Tensor) -> Tensor:
     """Sigma broadcast to `like`'s shape on its device (sigma may sit on the CPU).
@@ -82,31 +87,103 @@ def _noise(lik: Gaussian, like: Tensor) -> Tensor:
 
 
 def _average(lik: Likelihood, f: Tensor) -> Distribution:
-    """Predictive from output n_samples `f` shaped [S, N, ...].
+    """Predictive from output draws `f` shaped [S, N, ...]; see `_average_chunks`."""
 
-    Categorical: mean of the softmax over samples. Gaussian: moment-matched Normal
-    with variance Var_s(f) + sigma^2. Other likelihoods (`Bernoulli` among them): their
-    `HasSampleAverage`.
+    return _average_chunks(lik, iter(f.split(_DRAW_CHUNK)))
+
+
+def _average_chunks(lik: Likelihood, chunks: Iterator[Tensor]) -> Distribution:
+    """Predictive from output draws that come in chunks, each [k, N, ...].
+
+    Categorical: mean of the softmax over draws. Gaussian: moment-matched Normal with
+    variance Var_s(f) + sigma^2. Both keep one chunk at a time. Other likelihoods
+    (`Bernoulli` among them): their `HasSampleAverage`, on all draws at once.
     """
 
     if isinstance(lik, Categorical):
-        _check_classes(lik, f[0])
+        first = next(chunks)
+        _check_classes(lik, first[0])
         dim = lik.class_dim + 1 if lik.class_dim >= 0 else lik.class_dim  # skip sample axis
-        return lik.distribution(torch.softmax(f, dim=dim).mean(0).log())
+
+        total = torch.softmax(first, dim=dim).sum(0)
+        n = first.shape[0]
+
+        for c in chunks:
+            total = total + torch.softmax(c, dim=dim).sum(0)
+            n += c.shape[0]
+
+        return lik.distribution((total / n).log())
 
     if isinstance(lik, Gaussian):
-        mu = f.mean(0)
-        d = Normal(mu, torch.sqrt(f.var(0) + _noise(lik, mu) ** 2))
+        mu, m2, n = _moments(chunks)
+        d = Normal(mu, torch.sqrt(m2 / (n - 1) + _noise(lik, mu) ** 2))
 
         return Independent(d, lik.event_dims) if lik.event_dims > 0 else d
 
     if isinstance(lik, HasSampleAverage):
-        return lik.average(f)
+        return lik.average(torch.cat(list(chunks)))
 
     raise CapabilityError(
         f"sampling predictives do not support {type(lik).__name__}: it needs an average "
         "method (HasSampleAverage)"
     )
+
+
+def _moments(chunks: Iterator[Tensor]) -> tuple[Tensor, Tensor, int]:
+    """Mean, summed squared deviations and count of the draws, chunk by chunk.
+
+    Chunks combine by Chan et al.'s pairwise update, which stays stable where the sum of
+    squares would cancel.
+    """
+
+    first = next(chunks)
+    mu = first.mean(0)
+    m2 = ((first - mu) ** 2).sum(0)
+    n = first.shape[0]
+
+    for c in chunks:
+        k = c.shape[0]
+        mc = c.mean(0)
+        delta = mc - mu
+
+        mu = mu + delta * (k / (n + k))
+        m2 = m2 + ((c - mc) ** 2).sum(0) + delta**2 * (n * k / (n + k))
+        n += k
+
+    return mu, m2, n
+
+
+def _noise_chunks(
+    cov: OutputCov, n_samples: int, shape: torch.Size, gen: torch.Generator
+) -> Iterator[Tensor]:
+    """The draws of `cov.sample(n_samples, generator=gen)`, `_DRAW_CHUNK` at a time.
+
+    A `SampleCov` gathers its stored draws chunk by chunk and a `FactorCov` multiplies its
+    factor into one chunk of normals at a time, with the random numbers of their `sample`.
+    Other covariances draw all at once and are split.
+    """
+
+    if isinstance(cov, SampleCov) and n_samples <= cov.draws.shape[0]:
+        # SampleCov.sample's draw: a random permutation of the stored draws.
+        idx = torch.randperm(cov.draws.shape[0], generator=gen, device=gen.device)[:n_samples]
+        idx = idx.to(cov.draws.device)
+
+        return (cov.draws[i].reshape(len(i), *shape) for i in idx.split(_DRAW_CHUNK))
+
+    if isinstance(cov, FactorCov):
+        # FactorCov.sample's draw: one standard normal per draw and factor column.
+        fac = cov.factor
+        z = torch.randn(n_samples, fac.shape[-1], generator=gen, dtype=fac.dtype, device=gen.device)
+        z = z.to(fac.device)
+
+        return (
+            torch.einsum("...r,sr->s...", fac, zi).reshape(len(zi), *shape)
+            for zi in z.split(_DRAW_CHUNK)
+        )
+
+    noise = cov.sample(n_samples, generator=gen)
+
+    return iter(noise.reshape(n_samples, *shape).split(_DRAW_CHUNK))
 
 
 def _check_distribution(lik: Likelihood, what: str) -> None:
@@ -647,10 +724,10 @@ class MC:
 
         # A fresh generator on the outputs' device, so any generator works.
         gen = spawn_generator(generator, device=mu.device)
-        noise = out.cov.sample(self.n_samples, generator=gen)
-        f = mu.unsqueeze(0) + noise.reshape(self.n_samples, *mu.shape)
+        noise = _noise_chunks(out.cov, self.n_samples, mu.shape, gen)
 
-        return _average(lik, f)
+        # At most `_DRAW_CHUNK` draws of the outputs exist at a time.
+        return _average_chunks(lik, (mu.unsqueeze(0) + c for c in noise))
 
 
 @pytree
@@ -1123,9 +1200,15 @@ class WeightSamples:
         first = forward(0)
         _check_classes(lik, first)
 
-        f = torch.stack([first, *(forward(i) for i in range(1, self.n_samples))])  # [S, N, ...]
+        def chunks() -> Iterator[Tensor]:
+            """The outputs at the draws, [k, N, ...], `_DRAW_CHUNK` forward passes at a time."""
 
-        return _average(lik, f)
+            for a in range(0, self.n_samples, _DRAW_CHUNK):
+                b = min(a + _DRAW_CHUNK, self.n_samples)
+
+                yield torch.stack([first if i == 0 else forward(i) for i in range(a, b)])
+
+        return _average_chunks(lik, chunks())
 
 
 @pytree
