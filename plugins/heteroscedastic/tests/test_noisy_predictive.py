@@ -197,6 +197,8 @@ def test_noisy_mc_matches_brute_force(kind):
     method = lk.Linearized(link=NoisyMC(20_000))
     got = lk.predict(post, x, method, generator=_gen()).probs
 
+    # The reference is off by about 0.001 and NoisyMC(20000) has an SD of about 0.0035,
+    # so 0.02 is about 5 SD over every entry.
     torch.testing.assert_close(got, want, atol=0.02, rtol=0)
 
 
@@ -228,6 +230,9 @@ def test_noisy_mc_zero_noise_matches_core_mc():
     ).probs
 
     assert got.shape == want.shape == (N, HW, HW, C)
+
+    # Both sides are 20000-draw estimates with an SD of about 0.0035 each, so 0.02 is
+    # about 4 SD of their difference over every entry.
     torch.testing.assert_close(got, want, atol=0.02, rtol=0)
 
 
@@ -259,9 +264,11 @@ def test_noisy_mc_reads_noise_from_output_mean():
     torch.testing.assert_close(got, want, atol=1e-6, rtol=0)
 
 
+@pytest.mark.parametrize("kind", ["conv", "flat"])
 @pytest.mark.parametrize("n_samples", [None, 20])
-def test_noisy_mc_raises_when_mean_head_is_not_fitted(n_samples):
-    post, x = _post(subset=lk.subsets.named("head.noise.*"))
+def test_noisy_mc_raises_when_mean_head_is_not_fitted(kind, n_samples):
+    # conv's exact outputs are a FactorCov, flat's a PerInputCov.
+    post, x = _post(kind, subset=lk.subsets.named("head.noise.*"))
     method = lk.Linearized() if n_samples is None else lk.Linearized(n_samples=n_samples)
 
     with pytest.raises(StructureError, match="mean") as e:
@@ -348,6 +355,46 @@ def test_noisy_mc_extreme_log_variance():
 
     assert probs.dtype == torch.float32
     assert torch.isfinite(probs).all()
+    torch.testing.assert_close(probs.sum(-1), torch.ones(N), atol=1e-5, rtol=0)
+
+
+def test_noisy_mc_draws_fresh_noise_per_draw():
+    """Each draw has its own ε, so the variance over rows falls as 1/S."""
+
+    rows, s = 4000, 16
+    mu = torch.zeros(rows, 2 * C, dtype=DT)
+    mu[:, C:] = torch.log(torch.tensor(4.0))
+
+    # 16 identical draws that barely move the mean logits: all the spread is the noise.
+    draws = torch.zeros(s, rows, 2 * C, dtype=DT)
+    draws[:, :, :C] = 1e-3
+
+    out = OutputGaussian(mu, SampleCov(draws))
+    probs = NoisyMC(s)(NoisyCategorical(), out, generator=_gen()).probs
+    eps = torch.randn(200_000, C, generator=_gen(12), dtype=DT)
+    single = torch.softmax(1e-3 + 2.0 * eps, -1)[:, 0].var()
+
+    # The ratio's relative SD is about 0.02. ε shared within a chunk of 8 gives about 8,
+    # and ε shared between rows gives about 0.
+    ratio = probs[:, 0].var() / (single / s)
+
+    assert 0.8 <= ratio <= 1.25
+
+
+def test_noisy_mc_needs_a_draw():
+    with pytest.raises(ValueError, match="n_samples >= 1"):
+        NoisyMC(0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_noisy_mc_half_precision_computes_in_float32(dtype):
+    g = _gen(13)
+    mu = torch.randn(N, 2 * C, generator=g).to(dtype)
+    cov = FactorCov(torch.randn(N, 2 * C, 3, generator=g).to(dtype))
+
+    probs = NoisyMC(20)(NoisyCategorical(), OutputGaussian(mu, cov), generator=_gen()).probs
+
+    assert probs.dtype == torch.float32
     torch.testing.assert_close(probs.sum(-1), torch.ones(N), atol=1e-5, rtol=0)
 
 

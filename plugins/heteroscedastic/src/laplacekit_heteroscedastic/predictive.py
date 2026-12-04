@@ -231,8 +231,10 @@ class NoisyMC:
     subset does not reach it. $\log \sigma^2$ is clamped from above as in
     `NoisyCategorical.distribution`.
 
-    At most 8 output draws exist at a time, so memory does not grow with `n_samples`. The
-    computation runs in the outputs' dtype, float32 for half precision.
+    Sampled outputs (`lk.core.SampleCov`) and factored ones (`lk.core.FactorCov`) are
+    drawn at most 8 at a time, so memory does not grow with `n_samples`. Any other output
+    covariance is drawn all at once, as in core's `MC` link. The computation runs in the
+    outputs' dtype, float32 for half precision.
 
     Args:
         n_samples: The number of draws $S$. When the outputs are sampled, they must hold
