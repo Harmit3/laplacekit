@@ -173,7 +173,7 @@ for name, p in [
 # The marginal-likelihood $\lambda \approx 1.05$ brings it down to 0.023.
 # The grid on the ECE picks $\lambda = 10$, with 0.020.
 # The Brier score barely moves, from 0.038 to 0.037 with either.
-# `lk.Minimize` on the Brier score keeps raising $\lambda$, to about $3 \times 10^5$, where the posterior has almost no variance left, and gets 0.036.
+# `lk.Minimize` on the Brier score keeps raising $\lambda$, past $10^5$, where the posterior has almost no variance left, and gets 0.036.
 # On validation data like the training data, the Brier score prefers the MAP network.
 #
 # ## Laplace bridge

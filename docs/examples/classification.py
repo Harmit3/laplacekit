@@ -283,9 +283,10 @@ for name, p in {"weight decay": post, **picked}.items():
 
 # %% [markdown]
 # On the grid, the marginal likelihood picks $\lambda = 1$, next to the 1.05 that the default tuner found above.
-# All three held-out objectives go for more: the NLL picks $\lambda \approx 178$, the ECE $\lambda = 10$, and the Brier score $\lambda = 10^6$.
-# At $\lambda = 10^6$, the posterior has almost no variance left, and the predictive is the MAP network's.
-# With `lk.Minimize` instead of the grid, the Brier score keeps raising $\lambda$ to about $3 \times 10^5$.
+# All three held-out objectives go for more: the NLL picks $\lambda \approx 178$, the ECE $\lambda = 10$, and the Brier score a $\lambda$ of $10^6$ or more.
+# There, the posterior has almost no variance left, and the predictive is the MAP network's.
+# The Brier score is nearly flat in $\lambda$ up there, so the exact pick changes from run to run.
+# With `lk.Minimize` instead of the grid, the Brier score keeps raising $\lambda$, past $10^5$.
 # The scores of the three choices barely differ: the NLL is 0.082 or 0.083, and the Brier score 0.036 or 0.037.
 # Against $N \delta$, which gives an NLL of 0.095 and an ECE of 0.034, every tuned $\lambda$ does better on the validation points.
 #
