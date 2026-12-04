@@ -564,7 +564,8 @@ print(
 # There, the MAP entropy ranks the errors below chance, at 0.347, so the model is surest where it is wrong.
 # The epistemic entropy still ranks them at 0.834, while the total entropy ranks them at 0.275, below chance like the MAP entropy.
 #
-# At $\lambda = 30$, the Laplace predictive improves the NLL by at most 0.002, and is worse than MAP under the heaviest blur: 0.644 against 0.634 on image 1, and 4.351 against 4.082 on image 2.
+# At $\lambda = 30$, the Laplace predictive improves the NLL by at most 0.002, on the clean images, and is worse than MAP once we blur.
+# The gap is small at radius 3 and largest under the heaviest blur: 0.644 against 0.634 on image 1, and 4.351 against 4.082 on image 2.
 # At the marginal-likelihood $\lambda$, it is worse than MAP in every row, from 0.775 against 0.762 on clean image 1 to 5.385 against 4.082 on the collapsed image.
 #
 # So on this model and these two images, the epistemic map stays near zero on clean inputs, grows with the blur, and is higher on wrong pixels throughout.
