@@ -34,7 +34,8 @@ from laplacekit_heteroscedastic.natural import NaturalGaussian, _moments
 
 __all__ = ["Moments", "NoisyMC", "NoisyMean", "moments"]
 
-# `NoisyMC` holds at most this many draws of the outputs at a time, as core's `MC` does.
+# `NoisyMC` holds at most this many draws of the outputs at a time, as core's `MC` does,
+# and draws a `FactorCov`'s normals in chunks of this many rows, as its `sample` does.
 _DRAW_CHUNK = 8
 
 
@@ -187,7 +188,10 @@ def _output_draws(cov: OutputCov, n_samples: int, gen: torch.Generator) -> Itera
 
     A `SampleCov` gathers a random choice of its stored draws chunk by chunk, and a
     `FactorCov` multiplies its factor into one chunk of normals at a time. Any other
-    covariance draws all at once through its `sample`, and the draws are split.
+    covariance draws all at once through its `sample`, and the draws are split. `gen`
+    feeds nothing else between chunks, so the draws are those of
+    `cov.sample(n_samples, generator=gen)` when core's `sample` draws its normals in the
+    same chunks of `_DRAW_CHUNK` rows (after laplacekit 1.3.0).
     """
 
     # Exact types: a subclass may override `sample`, so it draws through its own.
@@ -198,13 +202,19 @@ def _output_draws(cov: OutputCov, n_samples: int, gen: torch.Generator) -> Itera
         return (draws[i] for i in idx.to(draws.device).split(_DRAW_CHUNK))
 
     if type(cov) is FactorCov:
-        fac = cov.factor
-        z = torch.randn(n_samples, fac.shape[-1], generator=gen, dtype=fac.dtype, device=gen.device)
-        z = z.to(fac.device)
-
-        return (torch.einsum("...r,sr->s...", fac, zi) for zi in z.split(_DRAW_CHUNK))
+        return _factor_draws(cov.factor, n_samples, gen)
 
     return iter(cov.sample(n_samples, generator=gen).split(_DRAW_CHUNK))
+
+
+def _factor_draws(fac: Tensor, n_samples: int, gen: torch.Generator) -> Iterator[Tensor]:
+    """Draws $F z$, one chunk of `_DRAW_CHUNK` rows of normals at a time: the rank can be large."""
+
+    for a in range(0, n_samples, _DRAW_CHUNK):
+        k = min(_DRAW_CHUNK, n_samples - a)
+        z = torch.randn(k, fac.shape[-1], generator=gen, dtype=fac.dtype, device=gen.device)
+
+        yield torch.einsum("...r,sr->s...", fac, z.to(fac.device))
 
 
 @pytree
@@ -307,7 +317,10 @@ class NoisyMC:
 
         # The class axis of a chunk of draws [k, N, ...].
         axis = lik.class_dim % f.ndim + 1
+        # The output draws and the logit noise come from separate generators, so the
+        # output draws are those of `out.cov.sample` with the first.
         gen = spawn_generator(generator, device=f.device)
+        noise_gen = spawn_generator(generator, device=f.device)
 
         total = torch.zeros_like(mean)
         moved = torch.zeros((), dtype=torch.bool, device=f.device)
@@ -316,7 +329,9 @@ class NoisyMC:
             delta = chunk.chunk(2, axis)[0].to(mean.dtype).movedim(axis, -1)
             moved = moved | (delta != 0).any()
 
-            eps = torch.randn(delta.shape, generator=gen, dtype=mean.dtype, device=gen.device)
+            eps = torch.randn(
+                delta.shape, generator=noise_gen, dtype=mean.dtype, device=noise_gen.device
+            )
             logits = mean + delta + sigma * eps.to(f.device)
             total = total + torch.softmax(logits, -1).sum(0)
 

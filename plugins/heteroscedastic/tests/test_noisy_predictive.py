@@ -6,7 +6,7 @@ the dense output covariance, and core's `MC` link on a plain `lk.Categorical` fi
 
 import pytest
 import torch
-from heteroscedastic_gates import NEEDS_ENTROPIES
+from heteroscedastic_gates import NEEDS_ENTROPIES, NEEDS_FACTOR_CHUNKS
 from laplacekit_heteroscedastic import NoisyCategorical, NoisyHead, NoisyMC
 from torch import nn
 from torch.distributions import Categorical as TorchCategorical
@@ -318,6 +318,59 @@ def test_noisy_mc_memory_flat_in_draws(kind):
         NoisyMC(40)(NoisyCategorical(class_dim=1), OutputGaussian(mu, cov), generator=_gen(9))
 
     assert largest.numel <= 8 * mu.numel()
+
+
+def _quiet_factor(
+    mu_shape: tuple[int, ...], rank: int, g: torch.Generator
+) -> tuple[torch.Tensor, FactorCov]:
+    """A mean with no logit noise to speak of, and a `FactorCov` of the given rank."""
+
+    mu = torch.randn(mu_shape, generator=g, dtype=DT)
+    mu[:, C:] = -40.0  # sigma = exp(-20)
+    fac = torch.randn(*mu_shape, rank, generator=g, dtype=DT) / rank**0.5
+
+    return mu, FactorCov(fac)
+
+
+def test_noisy_mc_factor_normals_flat_in_draws():
+    """A wide factor: at most 8 rows of normals exist at once."""
+
+    rank = 4096
+    mu, cov = _quiet_factor((1, 2 * C), rank, _gen(30))
+
+    with _Largest() as largest:
+        NoisyMC(37)(NoisyCategorical(), OutputGaussian(mu, cov), generator=_gen(31))
+
+    assert largest.numel <= 8 * rank
+
+
+def test_noisy_mc_factor_draws_normals_in_chunks_of_eight():
+    """The normals come from the first spawned generator, 8 rows per call of `randn`."""
+
+    mu, cov = _quiet_factor((N, 2 * C), 3, _gen(32))
+
+    got = NoisyMC(13)(NoisyCategorical(), OutputGaussian(mu, cov), generator=_gen(33)).probs
+
+    gen = lk.core.spawn_generator(_gen(33))
+    z = [torch.randn(k, 3, generator=gen, dtype=DT) for k in (8, 5)]
+    f = mu + torch.einsum("...r,sr->s...", cov.factor, torch.cat(z))
+    want = torch.softmax(f[..., :C], -1).mean(0)
+
+    torch.testing.assert_close(got, want)
+
+
+@NEEDS_FACTOR_CHUNKS
+def test_noisy_mc_factor_draws_match_cov_sample():
+    """The output draws are `cov.sample`'s under the same generator."""
+
+    mu, cov = _quiet_factor((N, 2 * C), 3, _gen(34))
+
+    got = NoisyMC(13)(NoisyCategorical(), OutputGaussian(mu, cov), generator=_gen(35)).probs
+
+    f = mu + cov.sample(13, generator=lk.core.spawn_generator(_gen(35)))
+    want = torch.softmax(f[..., :C], -1).mean(0)
+
+    torch.testing.assert_close(got, want)
 
 
 def test_noisy_mc_extreme_log_variance():
