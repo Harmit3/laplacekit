@@ -62,9 +62,9 @@ class NoisyHead(nn.Module):
     ```
 
     The noise head reads detached features, so its gradients never reach the body or the
-    mean head. It runs first and the mean head last, which lets `lk.subsets.last_layer` pick
-    the mean head on laplacekit 1.3.0 too, where it takes the module that runs last. The
-    noise head is not initialised here.
+    mean head. It runs first and the mean head last. `lk.subsets.last_layer` picks the mean
+    head either way, since the log-likelihood doesn't depend on the noise head. The noise
+    head is not initialised here.
 
     Args:
         mean: The head that outputs the mean logits $\mu$, `C` entries on `dim`.
@@ -184,11 +184,10 @@ class NoisyCategorical:
     noise. Its gradient is then small: Adam copes, plain SGD moves it slowly.
 
     `lk.predictive.entropies(lik, f)` splits the predictive entropy of output draws `f`
-    into an aleatoric part, which holds the logit noise, and an epistemic part. It needs a
-    laplacekit core newer than 1.3.0, whose `entropies` refuses this likelihood:
+    into an aleatoric part, which holds the logit noise, and an epistemic part:
 
     ```python
-    h = lk.predictive.entropies(lik, lk.sample_outputs(post, x_test, 32))  # after 1.3.0
+    h = lk.predictive.entropies(lik, lk.sample_outputs(post, x_test, 32))
     ```
 
     `entropies` splits a plain `lk.Categorical` fit too. The noise head adds only the noise

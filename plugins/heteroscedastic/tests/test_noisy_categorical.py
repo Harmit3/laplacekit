@@ -14,7 +14,6 @@ import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
-from heteroscedastic_gates import NEEDS_CONNECTIVITY, NEEDS_ENTROPIES
 from laplacekit_heteroscedastic import NoisyCategorical, NoisyHead
 from torch import Tensor, nn
 from torch.func import functional_call, hessian, jacrev
@@ -490,7 +489,6 @@ def test_default_subset_with_noisy_head(kind):
     assert any(leaf.abs().max() > 0 for leaf in _leaves(post))
 
 
-@NEEDS_CONNECTIVITY
 def test_default_subset_is_mean_head():
     torch.manual_seed(0)
     model = NoiseLast().to(DT)
@@ -849,7 +847,6 @@ def test_distribution_checks_outputs():
         lik.noisy_log_prob(odd, torch.zeros(4, dtype=torch.long))
 
 
-@NEEDS_ENTROPIES
 def test_entropies_checks_outputs():
     # Draws [S, N] with no class axis: the batch must not be read as the classes.
     with pytest.raises(StructureError, match="NoisyCategorical"):
@@ -1203,7 +1200,6 @@ def _draws(log_var: float | None = None, s: int = 6) -> torch.Tensor:
     return torch.cat([mean, noise], 2)
 
 
-@NEEDS_ENTROPIES
 def test_entropies_identities():
     lik = NoisyCategorical(class_dim=1)
     h = lk.predictive.entropies(lik, _draws())
@@ -1229,7 +1225,6 @@ def test_entropies_identities():
         torch.testing.assert_close(h.aleatoric, want, atol=1e-6, rtol=0)
 
 
-@NEEDS_ENTROPIES
 def test_entropies_zero_noise_matches_plain():
     f = _draws(log_var=-40.0)
 
@@ -1240,7 +1235,6 @@ def test_entropies_zero_noise_matches_plain():
         torch.testing.assert_close(getattr(got, field), getattr(want, field), atol=1e-5, rtol=0)
 
 
-@NEEDS_ENTROPIES
 def test_entropies_noise_goes_to_aleatoric():
     lik = NoisyCategorical(class_dim=1)
 

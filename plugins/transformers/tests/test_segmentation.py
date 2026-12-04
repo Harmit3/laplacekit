@@ -1,7 +1,5 @@
 """Semantic segmentation on tiny random SegFormer and BEiT models (no downloads)."""
 
-import dataclasses
-
 import numpy as np
 import pytest
 import torch
@@ -22,10 +20,6 @@ import laplacekit as lk
 
 CLASSES = 3
 VOID = 255
-
-# `last_layer` skips heads the log-likelihood doesn't depend on from the core release whose
-# probe records `Capabilities.informed` on (after 1.3.0); older cores pick the auxiliary head.
-CONNECTIVITY = "informed" in {f.name for f in dataclasses.fields(lk.core.Capabilities)}
 
 
 def tiny_segformer() -> nn.Module:
@@ -437,9 +431,6 @@ def test_void_pixels_change_nothing():
     assert not torch.allclose(with_void.log_marglik(), counted.log_marglik())
 
 
-@pytest.mark.skipif(
-    not CONNECTIVITY, reason="needs a core whose last_layer skips unused heads (after 1.3.0)"
-)
 def test_beit_end_to_end_skips_auxiliary_head():
     model = tiny_beit()
     raw = [raw_batch(2, 32, seed=7)]

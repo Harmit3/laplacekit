@@ -190,8 +190,8 @@ def _output_draws(cov: OutputCov, n_samples: int, gen: torch.Generator) -> Itera
     `FactorCov` multiplies its factor into one chunk of normals at a time. Any other
     covariance draws all at once through its `sample`, and the draws are split. `gen`
     feeds nothing else between chunks, so the draws are those of
-    `cov.sample(n_samples, generator=gen)` when core's `sample` draws its normals in the
-    same chunks of `_DRAW_CHUNK` rows (after laplacekit 1.3.0).
+    `cov.sample(n_samples, generator=gen)`, since core's `sample` draws its normals in the
+    same chunks of `_DRAW_CHUNK` rows.
     """
 
     # Exact types: a subclass may override `sample`, so it draws through its own.
@@ -268,9 +268,8 @@ class NoisyMC:
     `lk.Linearized`, as in `lk.Linearized(link=NoisyMC(100), n_samples=100)`, or lower
     `n_samples` on the link. Draws that move the log-variances but never the mean logits
     give a `UserWarning`, and the prediction has no epistemic part. A fit whose subset
-    holds the noise head but misses the mean head does this: a subset that names the noise
-    head, or `lk.subsets.last_layer` on laplacekit 1.3.0 when the noise head runs last.
-    Name the mean head instead, as in `subset=lk.subsets.named("head.mean.*")`. The link
+    holds the noise head but misses the mean head does this, such as a subset that names the
+    noise head. Name the mean head instead, as in `subset=lk.subsets.named("head.mean.*")`. The link
     can't see the subset, so a fit of both heads whose mean logits don't move (a bias-free
     mean head on all-zero features, say) warns too.
 
@@ -372,9 +371,8 @@ class NoisyMC:
             warnings.warn(
                 "NoisyMC: the posterior moves the log-variances but never the mean logits, "
                 "so the prediction has no epistemic part. Most likely the fitted subset holds "
-                "the noise head and misses the mean head; lk.subsets.last_layer on laplacekit "
-                "1.3.0 takes the module that runs last, which may be the noise head. Fit with "
-                'the mean head named, subset=lk.subsets.named("<head>.mean.*")',
+                "the noise head and misses the mean head. Fit with the mean head named, "
+                'subset=lk.subsets.named("<head>.mean.*")',
                 UserWarning,
                 stacklevel=2,
             )

@@ -6,7 +6,6 @@ the dense output covariance, and core's `MC` link on a plain `lk.Categorical` fi
 
 import pytest
 import torch
-from heteroscedastic_gates import NEEDS_ENTROPIES, NEEDS_FACTOR_CHUNKS
 from laplacekit_heteroscedastic import NoisyCategorical, NoisyHead, NoisyMC
 from laplacekit_heteroscedastic.predictive import _factor_draws
 from torch import nn
@@ -450,7 +449,6 @@ def test_noisy_mc_factor_draws_normals_in_chunks_of_eight():
     torch.testing.assert_close(got, want)
 
 
-@NEEDS_FACTOR_CHUNKS
 def test_noisy_mc_factor_draws_match_cov_sample():
     """The output draws are `cov.sample`'s under the same generator."""
 
@@ -588,7 +586,6 @@ def test_weight_samples_and_core_mc_work():
         torch.testing.assert_close(probs.sum(-1), torch.ones(N, HW, HW, dtype=DT))
 
 
-@NEEDS_ENTROPIES
 def test_entropies_from_a_posterior():
     post, x = _post()
     f = lk.sample_outputs(post, x, 8, generator=_gen())
