@@ -1896,6 +1896,28 @@ def test_entropies_need_sample_batch_and_class_axes(shape: tuple[int, ...]) -> N
         lk.predictive.entropies(Categorical(), torch.randn(shape))
 
 
+@pytree
+class _ScalarCategorical(Categorical):
+    """A Categorical subclass with its own layout: one scalar per input, two classes."""
+
+    def distribution(self, f: Tensor, /) -> Distribution:
+        return torch.distributions.Categorical(logits=torch.stack([f, -f], -1))
+
+
+def test_entropies_categorical_subclass_uses_its_own_layout() -> None:
+    g = torch.Generator().manual_seed(20)
+    f = 3 * torch.randn(4, N, generator=g, dtype=F64)  # [S, N], no class axis
+
+    got = lk.predictive.entropies(_ScalarCategorical(), f)
+
+    assert got.total.shape == (N,)
+    _assert_split(got, torch.stack([f, -f], -1).log_softmax(-1))
+
+    # The built-in layout still needs its class axis.
+    with pytest.raises(ValueError, match=r"class axis class_dim=-1"):
+        lk.predictive.entropies(Categorical(), f)
+
+
 # Entropies read the likelihood's distribution: built-ins pinned to hand references, then
 # likelihoods outside the built-ins.
 
