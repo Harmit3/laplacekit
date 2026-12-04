@@ -89,6 +89,7 @@ warnings.filterwarnings(
     "ignore", category=FutureWarning
 )  # deprecation notices from transformers
 _ = torch.manual_seed(0)
+plt.rcParams["figure.dpi"] = 64  # photos make large PNGs at the default
 
 # %% [markdown]
 # ## Model and data
@@ -209,7 +210,7 @@ ids = {int(c) for y in ys for c in np.unique(y) if c != 255}
 for c in sorted(ids):
     color(c)
 
-fig, axes = plt.subplots(2, 2, figsize=(9, 7), layout="constrained")
+fig, axes = plt.subplots(2, 2, figsize=(8, 6.2), layout="constrained")
 
 for row, image, y in zip(axes, images, ys, strict=True):
     row[0].imshow(image)
@@ -414,7 +415,14 @@ def show(i):
     ids |= {int(c) for c in np.unique(y) if c != 255}
     tops = [max(float(hs[k].max()) for _, _, hs in rows) for k in range(3)]
 
-    fig, axes = plt.subplots(3, 6, figsize=(13, 6.5), layout="constrained")
+    fig, grid = plt.subplots(
+        4,
+        6,
+        figsize=(12, 6),
+        height_ratios=[1, 1, 1, 0.06],
+        layout="constrained",
+    )
+    axes, bars = grid[:3], grid[3]
 
     for row, r, (shown, pred, hs) in zip(axes, radii, rows, strict=True):
         wrong = np.ones((*y.shape, 3))
@@ -430,9 +438,10 @@ def show(i):
             im = row[3 + k].imshow(hs[k], cmap="viridis", vmin=0, vmax=tops[k])
 
             if r == radii[-1]:
-                fig.colorbar(
-                    im, ax=axes[:, 3 + k], location="bottom", shrink=0.8
-                )
+                fig.colorbar(im, cax=bars[3 + k], orientation="horizontal")
+
+    for ax in bars[:3]:
+        ax.set_axis_off()
 
     titles = [
         "input",
@@ -542,7 +551,7 @@ print(
 # Blur of radius 3 lowers the accuracy a little, to 0.596.
 # At radius 6, the model calls the building a building, and its accuracy rises to 0.906.
 # On image 2, the accuracy falls in steps, from 0.895 to 0.839 and 0.203.
-# At radius 6, the model labels most of the image "person" or "wall".
+# At radius 6, the model labels most of the image "person", and much of the rest "sky" or "wall".
 #
 # At $\lambda = 30$, the Laplace predictive is the MAP model on the clean images: its NLL is 0.760 against 0.762 on image 1, and 0.284 for both on image 2.
 # The mean epistemic entropy there is 0.0034 and 0.0002 nats, and the epistemic maps in the figures are dark.
@@ -553,10 +562,9 @@ print(
 # In those rows, the total entropy is within 0.005 of the MAP entropy, since the aleatoric part makes up almost all of it, as the figures show.
 # The exception is image 2 at radius 6.
 # There, the MAP entropy ranks the errors below chance, at 0.347, so the model is surest where it is wrong.
-# The epistemic entropy still ranks them at 0.834, while the total entropy, at 0.275, inherits the aleatoric part's ordering.
+# The epistemic entropy still ranks them at 0.834, while the total entropy ranks them at 0.275, below chance like the MAP entropy.
 #
-# Laplace does not improve the NLL anywhere.
-# At $\lambda = 30$, the Laplace predictive is at most 0.002 better than MAP, and worse under the heaviest blur: 0.644 against 0.634 on image 1, and 4.351 against 4.082 on image 2.
+# At $\lambda = 30$, the Laplace predictive improves the NLL by at most 0.002, and is worse than MAP under the heaviest blur: 0.644 against 0.634 on image 1, and 4.351 against 4.082 on image 2.
 # At the marginal-likelihood $\lambda$, it is worse than MAP in every row, from 0.775 against 0.762 on clean image 1 to 5.385 against 4.082 on the collapsed image.
 #
 # So on this model and these two images, the epistemic map stays near zero on clean inputs, grows with the blur, and is higher on wrong pixels throughout.
@@ -578,7 +586,7 @@ print(
 #
 # `forward` calls the model with `multimask_output=False`, so that it returns one mask per box, and keeps `pred_masks`.
 # `prepare_mask` runs SAM's image encoder once per batch, without gradients, and passes its embeddings to the model together with the box.
-# So the encoder stays outside the fit, and its forward pass, the expensive part of SAM, runs once per image.
+# So the encoder stays outside the fit, and the gradients run through the prompt encoder and the mask decoder only.
 # The targets are the processor's labels, with two axes added to match `pred_masks`.
 
 # %%
@@ -653,36 +661,68 @@ print(post_sam)
 # `n_data` stays at its default, the one mask we fit on.
 # SAM's training set, SA-1B, has over a billion masks, and an $N$ that large would only push the posterior onto the MAP model.
 #
-# To see what tuning would do, we compute the validation NLL per pixel on image 1's building box over a grid, and the marginal likelihood's $\lambda$.
+# To see what tuning would do, we compute the validation NLL on image 1's building box over a grid, and at the marginal likelihood's $\lambda$.
+# `region` keeps the part of the $256 \times 256$ frame that holds the image, and leaves out SAM's padding below it, which is background in both the target and the prediction.
+# All SAM numbers below are per pixel of that region.
+
 
 # %%
-val_sam = prepare_mask(sam_batch(images[0], 0), None)
-grid = lk.GridSearch(per_pixel(val_sam), values=[1.0, 10.0, 100.0, 1e3, 1e4])
+def region(raw):
+    """True on the part of the 256x256 frame that holds the image."""
+
+    h, w = (int(s) // 4 for s in raw["reshaped_input_sizes"][0])
+    inside = torch.zeros(256, 256, dtype=torch.bool)
+    inside[:h, :w] = True
+
+    return inside
+
+
+def image_nll(batch, inside):
+    """The validation NLL per pixel of the image region, printed per call."""
+
+    y = batch.targets[0, 0, 0][inside]
+
+    def val_nll(p):
+        probs = lk.predict(p, batch.inputs).probs[0, 0, 0][inside]
+        value = F.binary_cross_entropy(probs.clamp(1e-7, 1 - 1e-7), y)
+        print(
+            f"lambda = {float(p.prior.prior_precision):8.2f}   "
+            f"validation NLL = {float(value):.3f}"
+        )
+
+        return value
+
+    return val_nll
+
+
+raw_sam = sam_batch(images[0], 0)
+val_sam, inside = prepare_mask(raw_sam, None), region(raw_sam)
+val_nll = image_nll(val_sam, inside)
+grid = lk.GridSearch(val_nll, values=[1.0, 10.0, 100.0, 1e3, 1e4])
 _ = lk.tune(post_sam, grid)
 
 with torch.no_grad():
     logits = sam(**val_sam.inputs, multimask_output=False).pred_masks
 
-map_sam = F.binary_cross_entropy_with_logits(logits, val_sam.targets)
-print(f"MAP                 validation NLL = {float(map_sam):.3f}")
+map_sam = F.binary_cross_entropy_with_logits(
+    logits[0, 0, 0][inside], val_sam.targets[0, 0, 0][inside]
+)
+print(f"MAP                  validation NLL = {float(map_sam):.3f}")
 
 post_sam_ml = lk.tune(post_sam)
-print(
-    "marginal likelihood: lambda = "
-    f"{float(post_sam_ml.prior.prior_precision):.2f}"
-)
-_ = per_pixel(val_sam)(post_sam_ml)
+print("marginal likelihood:")
+_ = val_nll(post_sam_ml)
 
 # %% [markdown]
-# The validation NLL falls at every step of the grid, from 0.577 at $\lambda = 1$ to 0.057 at $\lambda = 10^4$, toward the MAP value 0.056.
-# The marginal likelihood picks $\lambda \approx 0.11$, where the NLL is 0.648, close to the $\log 2 \approx 0.693$ of a coin flip on every pixel.
+# The validation NLL falls at every step of the grid, from 0.601 at $\lambda = 1$ to 0.075 at $\lambda = 10^4$, toward the MAP value 0.074.
+# The marginal likelihood picks $\lambda \approx 0.11$, where the NLL is 0.684, close to the $\log 2 \approx 0.693$ of a coin flip on every pixel.
 # So one tuner gives the MAP model and the other a mask close to uniform.
-# We set $\lambda = 1000$ by hand instead, at a cost in NLL of 0.062 against 0.056, and look at where this posterior puts its doubt.
+# We set $\lambda = 1000$ by hand instead, at a cost in NLL of 0.083 against 0.074, and look at where this posterior puts its doubt.
+# Like the SegFormer $\lambda$, it was chosen with image 1 in view, and image 1 is also the image the figure below evaluates.
 #
 # The figure shows image 1 clean and blurred at radius 6, with the box.
 # The columns are the MAP mask with its wrong pixels in red, the Laplace predictive's $p(\text{mask})$, and the epistemic entropy, with one colour scale for both rows.
 # For the plot, we crop the $256 \times 256$ maps to the part that holds the image and resize them to its size.
-# The printed numbers are over the whole frame, which includes SAM's padding below the image.
 
 
 # %%
@@ -701,15 +741,22 @@ def crop(t, raw, image):
     return F.interpolate(t, size=image.size[::-1], mode="bilinear")[0, 0]
 
 
+def flat(t, inside):
+    """The image region of a `[1, 1, 1, 256, 256]` map, as a vector."""
+
+    return t[0, 0, 0][inside]
+
+
 box = building(0)[0]
 shown_y = np.array(label_maps[0]) == 2
 rows = []
 
 for r in [0, 6]:
     image = shifted[0, r]
-    raw = sam_batch(image, 0)
-    batch = prepare_mask(raw, None)
-    y = batch.targets.flatten() > 0.5
+    raw = raw_sam if r == 0 else sam_batch(image, 0)
+    batch = val_sam if r == 0 else prepare_mask(raw, None)
+    inside = region(raw)
+    y = flat(batch.targets, inside) > 0.5
 
     with torch.no_grad():
         logits = sam(**batch.inputs, multimask_output=False).pred_masks
@@ -721,17 +768,17 @@ for r in [0, 6]:
     )
     epi = lk.predictive.entropies(lk.Bernoulli(), f).epistemic
 
-    pred = p_map.flatten() > 0.5
+    pred = flat(p_map, inside) > 0.5
     wrong = pred != y
     iou = float((pred & y).sum() / (pred | y).sum())
-    e = epi.flatten()
+    e = flat(epi, inside)
     print(
         f"{'clean' if r == 0 else f'blur r={r}':<9} IoU {iou:.3f}, "
         f"epistemic {float(e.mean()):.4f}, "
         f"on wrong {float(e[wrong].mean()):.4f}, "
         f"on right {float(e[~wrong].mean()):.4f}\n"
         f"{'':<9} AUROC MAP entropy "
-        f"{auroc(binary_entropy(p_map.flatten()), wrong):.3f}, epistemic "
+        f"{auroc(binary_entropy(flat(p_map, inside)), wrong):.3f}, epistemic "
         f"{auroc(e, wrong):.3f}"
     )
 
@@ -744,7 +791,10 @@ for r in [0, 6]:
     rows.append((r, image, iou, errors, *shown))
 
 top = max(float(row[-1].max()) for row in rows)
-fig, axes = plt.subplots(2, 4, figsize=(13, 5.5), layout="constrained")
+fig, grid = plt.subplots(
+    3, 4, figsize=(11, 5), height_ratios=[1, 1, 0.06], layout="constrained"
+)
+axes, bars = grid[:2], grid[2]
 
 for ax, (r, image, iou, errors, p_lap, epi) in zip(axes, rows, strict=True):
     ax[0].imshow(image)
@@ -764,8 +814,11 @@ for ax, (r, image, iou, errors, p_lap, epi) in zip(axes, rows, strict=True):
     im_p = ax[2].imshow(p_lap, cmap="Blues", vmin=0, vmax=1)
     im_e = ax[3].imshow(epi, cmap="viridis", vmin=0, vmax=top)
 
-fig.colorbar(im_p, ax=axes[:, 2], location="bottom", shrink=0.8)
-fig.colorbar(im_e, ax=axes[:, 3], location="bottom", shrink=0.8)
+fig.colorbar(im_p, cax=bars[2], orientation="horizontal")
+fig.colorbar(im_e, cax=bars[3], orientation="horizontal")
+
+for ax in bars[:2]:
+    ax.set_axis_off()
 
 for ax, title in zip(
     axes[0, [0, 2, 3]], ["input and box", "p(mask)", "epistemic"], strict=True
@@ -783,10 +836,10 @@ plt.show()
 
 # %% [markdown]
 # The MAP mask has an IoU of 0.942 with the building on the clean image, and 0.891 on the blurred one, where it takes in the plant at the right of the box.
-# The mean epistemic entropy is small, 0.0101 and 0.0077, and does not grow with the blur.
-# It is higher on the wrong pixels than on the right ones, 0.0272 against 0.0098 on the clean image, and 0.0190 against 0.0074 on the blurred one.
+# The mean epistemic entropy is small, 0.0131 and 0.0099, and does not grow with the blur.
+# It is higher on the wrong pixels than on the right ones, 0.0272 against 0.0128 on the clean image, and 0.0190 against 0.0095 on the blurred one.
 # In the figure, it is highest on the windows, on edges inside the building and on the lower right of the house, which the mask gets right; the plant that the blurred mask takes in gets little of it.
-# As a ranking of the errors, it again trails the MAP model's entropy: an AUROC of 0.854 against 0.954, and 0.865 against 0.899.
+# As a ranking of the errors, it again trails the MAP model's entropy: an AUROC of 0.805 against 0.939, and 0.818 against 0.863.
 #
 # The recipe needed nothing from the plugin: from a `ModelFn` of a few lines and a `prepare`, `lk.laplace` found the layer and the curvature by itself.
 #
