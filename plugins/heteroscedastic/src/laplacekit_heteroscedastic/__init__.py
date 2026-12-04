@@ -31,6 +31,7 @@ Code reaches this package as `lk.heteroscedastic`, which imports it on first use
 """
 
 import laplacekit as lk
+from laplacekit_heteroscedastic.categorical import NoisyCategorical, NoisyHead
 from laplacekit_heteroscedastic.mean_variance import MeanVarianceGaussian
 from laplacekit_heteroscedastic.natural import NaturalGaussian, NaturalHead
 from laplacekit_heteroscedastic.predictive import Moments, NoisyMean, moments
@@ -40,9 +41,11 @@ __all__ = [
     "Moments",
     "NaturalGaussian",
     "NaturalHead",
+    "NoisyCategorical",
+    "NoisyHead",
     "NoisyMean",
     "moments",
 ]
 
 
-plugin = lk.Plugin(supports=">=1.0,<2")
+plugin = lk.Plugin(supports=">=1.3,<2")
