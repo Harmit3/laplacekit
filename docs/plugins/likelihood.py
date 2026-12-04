@@ -235,7 +235,7 @@ plt.show()
 # %% [markdown]
 # Inside the data range, the two curves mostly agree.
 # Outside, the MAP model extrapolates its scores and goes to $0$ or $1$, while the Laplace predictive is less sure.
-# On the left, for instance, it levels off near $0.9$.
+# On the left, for instance, it levels off below $1$.
 #
 # ## Adding a distribution
 #
@@ -425,7 +425,7 @@ for s in [1, 100]:
     print(f"S = {s:3d}: relative error {rel_err(mc):.3f}")
 
 # %% [markdown]
-# The error is about 7% with one sample.
+# With one sample, the error is clearly visible.
 # It shrinks with more samples, at $S$ times the sampling cost.
 # The closed form has no error and needs no samples.
 #

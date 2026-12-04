@@ -110,8 +110,7 @@ print(
 )  # four draws for the first input
 
 # %% [markdown]
-# Three of the four draws put the first input in class 3, each with a probability of at least 0.997.
-# The first puts it in class 0.
+# Each draw is almost sure of one class, but the draws don't all pick the same one.
 #
 # ## Save and load
 #

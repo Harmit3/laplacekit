@@ -239,27 +239,26 @@ print(
 # %% [markdown]
 # ## Reading the numbers
 #
-# On the whole grid, the random draw has the lowest NLL (-0.392), and the last layer comes next (-0.321).
-# Both are below the full posterior (-0.290), with 51 weights instead of 2701.
-# The largest magnitudes (-0.259) follow.
-# All three beat the diagonal over all weights (0.073).
-# The choice by variance does worst (0.322).
+# On the whole grid, the random draw has the lowest NLL, and the last layer comes next.
+# Both are below the full posterior, with 51 weights instead of 2701.
+# The largest magnitudes follow.
+# All three beat the diagonal over all weights.
+# The choice by variance does worst.
 #
 # The plot shows why the diagonal loses.
 # Its band is wide at the data too, where the full posterior is sure.
 # This is the cost of dropping the correlations: each weight moves alone, even in directions that the data rule out.
 #
-# In the gap, two of the subnetworks follow the full posterior closely.
-# Its mean standard deviation there is 0.526, against 0.557 for the largest magnitudes and 0.467 for the last layer.
-# The random draw is narrower, at 0.261.
+# In the gap, two of the subnetworks follow the full posterior closely: the mean standard deviations of the largest magnitudes and of the last layer are close to its own.
+# The random draw is narrower.
 # The scaled prior matters here.
-# With $\lambda = 1$, the last layer reaches only 0.142 in the gap.
-# That fit looks better on the NLL (-0.469 in the gap, against 0.076 with $\lambda_S$).
+# With $\lambda = 1$, the last layer is much narrower in the gap.
+# That fit looks better on the NLL in the gap than the one with $\lambda_S$.
 # But this is only because the MAP network happens to follow the sine there, so being sure pays off on this test set.
 # If the true function did something else in the gap, the wide bands would be the safer bet.
 #
-# The choice by variance gives exactly the noise in the gap, 0.100, even with the scaled prior.
-# All 51 entries it picks are in the middle layer, `2.weight`.
+# The choice by variance gives only the noise in the gap, even with the scaled prior.
+# All the entries it picks are in the middle layer, `2.weight`.
 # Below, we check their diagonal variances against the prior's, $1 / \lambda = 1$, and the standard deviation of $f$ under this subnetwork.
 
 # %%
@@ -273,7 +272,7 @@ print(
 print("largest std of f under the variance choice:   ", f"{f_std.max():.4f}")
 
 # %% [markdown]
-# The picked variances are all at the prior's, to four digits, and $f$ barely moves (at most 0.0008).
+# The picked variances are all at the prior's, and $f$ barely moves.
 # These are weights that the data don't touch: units that the weight decay switched off.
 # Their entries of $G$ are close to zero, and so are the Jacobians of the output with respect to them, at the data and away from it.
 # Their posterior is wide, but moving them doesn't move $f$.
@@ -281,7 +280,7 @@ print("largest std of f under the variance choice:   ", f"{f_std.max():.4f}")
 # But the predictive only sees them through $J(x)$, so they add nothing.
 #
 # The log marginal likelihood points the wrong way too.
-# The choice by variance has the highest $\log Z$ (139.5), and the full posterior (95.1) and the diagonal (-2698.4) are the lowest.
+# The choice by variance has the highest $\log Z$, and the full posterior and the diagonal have the lowest.
 # With $\theta_R$ fixed, only the $n$ chosen weights pay the Occam factor, and weights that the data don't touch pay almost nothing.
 # So $\log Z$ is close to the data fit at the MAP.
 # As on [Choosing a curvature](curvature.py), the log marginal likelihood is only comparable between fits on the same parameters and the same prior.
@@ -338,12 +337,12 @@ print(
 )
 
 # %% [markdown]
-# SWAG picks 49 entries of the last layer's weight, `4.weight`, and 2 of the middle layer's.
-# This is the fix Daxberger et al. describe for the choice by diagonal variances, which took 51 dead entries of `2.weight`.
-# The NLL on the whole grid drops from 0.322 to -0.335, and the mean standard deviation in the gap grows from 0.100, the noise alone, to 0.443.
-# That NLL is below those of the last layer (-0.321) and the full posterior (-0.290), and only the random draw (-0.392) does better.
-# The gap's standard deviation is close to the last layer's 0.467 and below the full posterior's 0.526.
-# In the gap itself, the NLL is worse than with the variance pick, 0.040 against -0.112.
+# SWAG picks mostly entries of the last layer's weight, `4.weight`, and a few of the middle layer's.
+# This is the fix Daxberger et al. describe for the choice by diagonal variances, which took only dead entries of `2.weight`.
+# The NLL on the whole grid is much lower than with the variance pick, and the mean standard deviation in the gap grows well above the noise alone.
+# That NLL is about as low as the last layer's and below the full posterior's, and only the random draw does better.
+# The gap's standard deviation is close to the last layer's and below the full posterior's.
+# In the gap itself, the NLL is worse than with the variance pick.
 
 # %% [markdown]
 # [^daxberger2021]: Daxberger, E., Nalisnick, E., Allingham, J. U., Antorán, J., & Hernández-Lobato, J. M. (2021). Bayesian deep learning via subnetwork inference. *ICML*. <https://arxiv.org/abs/2010.14689>

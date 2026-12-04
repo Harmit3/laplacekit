@@ -184,7 +184,6 @@ print(post)
 
 # %% [markdown]
 # The posterior has 129 blocks: 128 LoRA matrices and the head.
-# The marginal likelihood chose $\lambda \approx 15.1$.
 #
 # ## When is the model wrong?
 #
@@ -288,16 +287,16 @@ for rate, (p_map, p_lap) in probs.items():
         print(f"{rate:<5.1f} {name:<8}{row}")
 
 # %% [markdown]
-# The MAP accuracy falls from 0.875 to 0.750 and 0.562 as the rate grows.
-# The Laplace predictive has the same accuracy, except at $\rho = 0.2$, where it gets one more sentence right (0.781).
-# The MAP confidence follows the accuracy on clean and mildly corrupted sentences (0.857 and 0.744), and runs ahead of it at $\rho = 0.4$ (0.649).
-# The Laplace predictive is less confident than its accuracy at every rate, from 0.483 down to 0.342.
-# Its NLL is worse than the MAP one at $\rho = 0$ and $0.2$ (0.827 against 0.343, and 1.135 against 0.894), and better only at $\rho = 0.4$ (1.422 against 1.521).
+# The MAP accuracy falls as the rate grows.
+# The Laplace predictive has about the same accuracy at every rate.
+# The MAP confidence follows the accuracy on clean and mildly corrupted sentences, and runs ahead of it at $\rho = 0.4$.
+# The Laplace predictive is less confident than its accuracy at every rate.
+# Its NLL is worse than the MAP one at $\rho = 0$ and $0.2$, and better only at $\rho = 0.4$.
 #
 # The ranking is a different story at each rate.
-# On clean sentences, the Laplace AUROC is lower, 0.750 against 0.830, and at $\rho = 0.2$, it is 0.760 against 0.792.
-# At $\rho = 0.4$, the MAP AUROC is 0.504, i.e., chance, while the Laplace one is 0.635.
-# The selective accuracy is the same at the first two rates, and 0.625 against 0.542 at $\rho = 0.4$.
+# On clean and mildly corrupted sentences, the Laplace AUROC is lower than the MAP one.
+# At $\rho = 0.4$, the MAP AUROC is at chance, while the Laplace one is above it.
+# The selective accuracy is the same at the first two rates, and higher for Laplace at $\rho = 0.4$.
 #
 # With 32 sentences, how much of that is noise?
 # We resample the sentences with replacement 1,000 times, recompute both AUROCs on each resample, and take the 5% and 95% quantiles of the difference.
@@ -331,7 +330,7 @@ for rate, (p_map, p_lap) in probs.items():
 # There, the Laplace uncertainty ranks the errors no better than the MAP confidence, and perhaps worse.
 # At $\rho = 0.4$, the interval lies above zero.
 # Under the heaviest corruption, the MAP confidence no longer tells wrong predictions from right ones, while the Laplace uncertainty still does, to some degree.
-# With 32 sentences, the size of that gap is not pinned down: the interval runs from +0.029 to +0.251.
+# With 32 sentences, the size of that gap is not pinned down: the interval is wide.
 #
 # ## Choosing the prior precision
 #
@@ -369,8 +368,8 @@ print(
 )
 
 # %% [markdown]
-# The validation NLL falls at every step up the grid, and the largest value, $\lambda = 10{,}000$, wins.
-# The MAP model is lower still, at 0.242.
+# The validation NLL falls at every step up the grid, and the largest value wins.
+# The MAP model is lower still.
 # It is the limit $\lambda \to \infty$, where $\Sigma \to 0$, so a longer grid would only move closer to it.
 #
 # The table below puts the three predictives side by side on the clean test sentences: the MAP model, and the Laplace predictive at the marginal-likelihood and at the validation $\lambda$.
@@ -465,24 +464,24 @@ for i, text in enumerate(ood):
     print(f"{text:<52} {cells[0]:>13} {cells[1]:>13} {cells[2]:>13}")
 
 # %% [markdown]
-# At the validation $\lambda$, the Laplace predictive is the MAP one to within about 0.02, on the test sentences and on the six without emotion.
+# At the validation $\lambda$, the Laplace predictive is close to the MAP one, on the test sentences and on the six without emotion.
 # At the marginal-likelihood $\lambda$, it is much less sure of those six.
-# Their largest probability drops from 0.584 to 0.261 on average, and their entropy rises from 1.233 to 1.751, close to the maximum.
-# Sentence by sentence, the MAP model calls five of them joy, with probabilities up to 0.74.
-# The marginal-likelihood predictive keeps the classes, but lowers every probability to between 0.21 and 0.30.
+# Their largest probability drops on average, and their entropy rises close to the maximum.
+# Sentence by sentence, the MAP model calls most of them joy, some with high probability.
+# The marginal-likelihood predictive keeps the classes, but lowers every probability.
 #
-# It is also less sure of the test sentences, though: their mean largest probability drops from 0.857 to 0.483, and their entropy rises from 0.447 to 1.426.
-# So the gap in mean confidence between the two sets shrinks, from 0.273 to 0.222.
+# It is also less sure of the test sentences, though: their mean largest probability drops, and their entropy rises.
+# So the gap in mean confidence between the two sets shrinks.
 # What improves is the ordering.
-# Telling the six apart from the test sentences by the largest probability gives an AUROC of 0.938 against 0.896 for MAP, and by the entropy, 0.979 against 0.943.
+# Telling the six apart from the test sentences gives a higher AUROC than for MAP, by the largest probability and by the entropy.
 # Six far-OOD sentences are a small sample, so we take the gain as a hint only.
-# On the clean test sentences, the same predictive has more than twice the MAP NLL.
+# On the clean test sentences, the same predictive has a much higher NLL than MAP.
 #
 # So on this adapter, the marginal-likelihood $\lambda$ separates the sentences without emotion a little better, but gives up NLL on the test sentences.
 # The validation $\lambda$ stays with the MAP model on both.
 # The validation sentences come from the same distribution as the training data, so their NLL rewards a sharp predictive, and the MAP model is already sharp.
 #
-# `laplace_lora` tunes $\lambda$ on the marginal likelihood by default, which here costs NLL on the clean test sentences: 0.827, against 0.343 for MAP.
+# `laplace_lora` tunes $\lambda$ on the marginal likelihood by default, which here costs NLL on the clean test sentences.
 # When that matters more than the far-OOD sentences, we can fix $\lambda$ in the call, here to 1000, or minimize the validation NLL `nll` from above with `lk.Minimize` instead of `lk.GridSearch`:
 #
 # ```python
@@ -660,12 +659,12 @@ for name, p in [("MAP", p_map), ("Laplace", p_lap)]:
     )
 
 # %% [markdown]
-# The MAP model gets 13 of the 16 new statements right, and is sometimes very sure when it is wrong: it gives "The Earth orbits the moon." a P(True) of 0.92.
-# On the four statements it can't check, it is just as sure, e.g., 0.04 for rain in Oslo tomorrow.
+# The MAP model gets most of the new statements right, and is sometimes very sure when it is wrong, as on "The Earth orbits the moon."
+# On the four statements it can't check, it is just as sure, e.g., that it won't rain in Oslo tomorrow.
 #
-# The Laplace predictive pulls every P(True) toward one half, and the most confident ones the furthest: 0.92 becomes 0.60, and 0.04 becomes 0.38.
+# The Laplace predictive pulls every P(True) toward one half, and the most confident ones the furthest.
 # It doesn't treat the unknown statements differently from the others, though.
-# And at the marginal-likelihood $\lambda \approx 0.97$, it raises the NLL on the 16 statements from 0.506 to 0.634, with the same accuracy.
+# And at the marginal-likelihood $\lambda$, it raises the NLL on the 16 statements, with the same accuracy.
 # As on the clean emotion sentences, the marginal-likelihood $\lambda$ costs NLL, and the validation recipe above applies when held-out NLL is what matters.
 #
 # ## Wrap-up

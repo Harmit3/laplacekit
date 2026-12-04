@@ -105,10 +105,10 @@ ax.legend()
 plt.show()
 
 # %% [markdown]
-# On the data, the network gets the noise roughly right: a standard deviation of 0.238 at $x = 1$, where the truth is 0.200, and 0.380 at $x = 3$, where it is 0.500.
-# Past the data, the predicted noise drops, to 0.209 at $x = 4$ against a true 0.650.
-# The epistemic part grows there, from 0.240 at $x = 3$ to 0.334 at $x = 4$, but makes up only some of the difference.
-# Between the two clusters, the network has seen nothing, and the epistemic standard deviation at $x = 0$ is 42.7, far off the plot.
+# On the data, the network gets the noise roughly right.
+# Past the data, the predicted noise drops, while the true noise keeps growing.
+# The epistemic part grows there, but makes up only some of the difference.
+# Between the two clusters, the network has seen nothing, and the epistemic standard deviation at $x = 0$ is far off the plot.
 #
 # ::: {.callout-note collapse="true" title="The math"}
 # A Gaussian $\mathcal{N}(y \mid \mu, \sigma^2)$ in its natural parameters $\eta = (\eta_1, \eta_2) = (\mu / \sigma^2, -1 / (2 \sigma^2))$ is

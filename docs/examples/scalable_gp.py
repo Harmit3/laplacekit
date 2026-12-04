@@ -195,9 +195,9 @@ except ValueError as err:
 
 # %% [markdown]
 # This network has one input and smooth tanh units, so its Jacobians on $[0, 8]$ span few directions.
-# The eigenvalues of $R R^\top$ decay fast, and only 20 of them are above the tolerance (machine precision, scaled by the size of $R$ and the largest eigenvalue).
+# The eigenvalues of $R R^\top$ decay fast, and only a few of them are above the tolerance (machine precision, scaled by the size of $R$ and the largest eigenvalue).
 # Directions below it would only add rounding noise, so ELLA stops at the usable rank instead of returning them.
-# The last few of the 20 sit close to the tolerance, so a rank near 20 could be refused on another machine.
+# The last few usable ones sit close to the tolerance, so a rank near the usable rank could be refused on another machine.
 # We use at most 15.
 #
 # ## Error bars
@@ -258,17 +258,17 @@ print(
 )
 
 # %% [markdown]
-# On the data, all five agree: the standard deviation is about $\sigma$, and the NLL is between 0.209 and 0.213.
+# On the data, all five agree: the standard deviation is about $\sigma$, and the NLL is about the same.
 # They differ past the ends.
 # ELLA at rank 15 is the closest of the three ranks to the exact posterior: it matches it on the right and is narrower on the left.
 # The subset of 50 points is wider than the exact posterior everywhere, since it conditions on a third of the data.
 #
 # Past the ends, the two sides behave differently.
-# On the left, the network stays close to the sine (a mean error of 0.29), so the wide exact band costs more than it saves.
-# Narrower bands score better there: rank 5 has 0.780, rank 10 has 1.088 and rank 15 has 1.577, against the exact 1.692.
-# On the right, the network is off by 0.97 on average, and the wide band pays off.
-# Rank 5, whose band hardly grows, scores 5.261 there against the exact 1.447.
-# Rank 10 is worse than the exact posterior too, at 1.574, and rank 15 is close to it, at 1.452.
+# On the left, the network stays close to the sine, so the wide exact band costs more than it saves.
+# Narrower bands score better there: the lower the rank, the narrower the band and the lower the NLL.
+# On the right, the network is much further off, and the wide band pays off.
+# Rank 5, whose band hardly grows, scores far worse there than the exact posterior.
+# Rank 10 is worse than the exact posterior too, and rank 15 is close to it.
 #
 # So a low held-out NLL doesn't make an approximation good.
 # ELLA approximates the exact posterior, so its quality is how close it gets to it.
@@ -391,7 +391,7 @@ def learn():
 posteriors["VaLLA, learned λ"] = timed(learn)
 
 # %% [markdown]
-# $\sigma$ stays near 0.3, but $\lambda$ keeps growing, to $7.43 \times 10^3$ after 1500 steps.
+# $\sigma$ barely moves, but $\lambda$ keeps growing, round after round.
 # Why?
 # The mean is fixed at the network's output, so at $\alpha = 0$, the variance $v_i$ only enters the data term as the penalty $v_i / 2 \sigma^2$.
 # The KL is smallest when $q$ equals the prior, and $A$ goes to zero as the prior's variance does.
@@ -461,17 +461,17 @@ nll_table(posteriors)
 # %% [markdown]
 # With $\lambda$ and $\sigma$ fixed, both VaLLA fits follow the exact posterior.
 # On the data, their bands are close to it, with the $\alpha = 1$ one a bit above.
-# Past the ends, both are a bit wider than the exact band: at $x = -2$, 4.733 ($\alpha = 1$) and 4.565 ($\alpha = 0$) against 4.265, and at $x = 10$, 1.578 and 1.327 against 1.100.
-# ELLA at rank 15 is narrower than the exact band on the left (3.277).
-# The inducing inputs moved a little and stayed close to the data, between 0 and 8.07.
-# With the ELBO-learned $\lambda$, the band is flat at about $\sigma$ everywhere (0.295 at $x = -2$, 0.296 at $x = 10$).
+# Past the ends, both are a bit wider than the exact band, at $x = -2$ and at $x = 10$.
+# ELLA at rank 15 is narrower than the exact band on the left.
+# The inducing inputs moved a little and stayed close to the data.
+# With the ELBO-learned $\lambda$, the band is flat at about $\sigma$ everywhere.
 # That is, the posterior has collapsed to the network's prediction plus noise.
 #
-# In the table, $\alpha = 0$ scores 0.210 on the data, like the exact posterior, and $\alpha = 1$ is a bit worse, at 0.224.
-# On the right, where the network is off by 0.97, the wider bands pay off: 1.230 and 1.288, against the exact 1.447.
-# On the left, where the network is close to the sine, they cost a little: 1.814 and 1.763 against 1.692.
-# The collapsed fit is the opposite: it scores 0.884 on the left, like the narrow bands of rank 5, and 6.597 on the right.
-# The VaLLA fits take a few seconds each, against a fraction of a second for ELLA, since every step computes the Jacobians of the 20 inducing inputs and of the 150 data points.
+# In the table, $\alpha = 0$ scores about the same as the exact posterior on the data, and $\alpha = 1$ is a bit worse.
+# On the right, where the network is far off, the wider bands pay off: both score better than the exact posterior.
+# On the left, where the network is close to the sine, they cost a little.
+# The collapsed fit is the opposite: it scores well on the left, like the narrow band of rank 5, and worst of all on the right.
+# The VaLLA fits are much slower than ELLA, since every step computes the Jacobians of the 20 inducing inputs and of the 150 data points.
 #
 # To sum up, ELLA approximates the exact linearized Laplace posterior and gets closer with the rank.
 # It has no training loop, and $\lambda$ is a knob we set after the fit, with the marginal likelihood or a validation set, as for the exact posterior.

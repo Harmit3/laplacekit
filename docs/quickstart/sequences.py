@@ -156,7 +156,7 @@ for name, values in [("digits 1 to 6", SEEN), ("digits 7 to 9", range(7, 10))]:
 
 # %% [markdown]
 # On the digits it was trained on, the predictive standard deviation is a little above $\sigma$.
-# On 7 to 9, the predictions are far off, and the predictive standard deviation triples.
+# On 7 to 9, the predictions are far off, and the predictive standard deviation is several times larger.
 # It still falls short of the error: the posterior is on the adapters and the head, and the embeddings of 7, 8 and 9 were never trained.
 #
 # The `attention` option doesn't change the model's outputs.
@@ -282,7 +282,7 @@ for name, lens in [
 
 # %% [markdown]
 # Both predict the same classes.
-# The MAP is about 99% confident on average, while it gets 7% of the sequences wrong.
+# The MAP's average confidence is well above its accuracy.
 # The Laplace predictive is less confident, more so on the long sequences, and its NLL is lower on both sets.
 #
 # The default, `attention="causal"`, is for decoders such as GPT-2 or Llama.

@@ -272,7 +272,7 @@ for name, layer in [("0", "hidden"), ("2", "last")]:
 
 # %% [markdown]
 # On the last layer, the sum is exact to rounding.
-# On the hidden layer, its relative error is 0.4.
+# On the hidden layer, it is far from exact.
 # A classifier is like the hidden layer even on its last layer, since its output Hessian $\mathrm{diag}(p) - p p^\top$ depends on the predictions $p$.
 #
 # ::: {.callout-note}

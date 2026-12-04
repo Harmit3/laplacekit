@@ -189,7 +189,7 @@ post = lk.laplace(
 print(post)
 
 # %% [markdown]
-# The marginal likelihood chose $\lambda \approx 85$.
+# The printout shows the $\lambda$ that the marginal likelihood chose.
 #
 # ::: {.callout-note}
 # For Laplace-LoRA on a reward model, the model is a `peft` model with LoRA adapters and a trainable score head, and the call is the same with `subset=lk.subsets.trainable`.
@@ -257,11 +257,10 @@ for name, (_, s) in rewards.items():
     print(f"mean std, {name}: {float(s.mean()):.3f}")
 
 # %% [markdown]
-# The four chosen responses get rewards from 6.67 to 11.91, and the OOD texts from -8.21 to -1.45.
-# The OOD texts also get a larger standard deviation on average, 0.517 against 0.321.
-# But the ranges overlap: 0.409 to 0.570 for the OOD texts, and 0.127 to 0.445 for the others.
-# The SQL query, at 0.409, is less uncertain than the question about pronouncing "architecture", at 0.445.
-# The largest standard deviation of all, 0.570, goes to the Japanese translation, which is also the OOD text with the highest reward.
+# The four chosen responses all get higher rewards than the OOD texts.
+# The OOD texts also get a larger standard deviation on average.
+# But the ranges overlap: the SQL query is less uncertain than the question about pronouncing "architecture".
+# The largest standard deviation of all goes to the Japanese translation, which is also the OOD text with the highest reward.
 #
 # Next, we plot each text's standard deviation against its reward, for both groups together.
 
@@ -285,7 +284,7 @@ print(
 )
 
 # %% [markdown]
-# Over the eight texts, the correlation of reward and standard deviation is -0.74.
+# Over the eight texts, reward and standard deviation are negatively correlated.
 # It comes mostly from the split between the groups: the chosen responses have high rewards and smaller standard deviations, and the OOD texts low rewards and larger ones.
 # Within the OOD group, the order goes the other way, since the Japanese text has both the highest reward and the largest standard deviation.
 # With four texts per group, neither pattern is pinned down.

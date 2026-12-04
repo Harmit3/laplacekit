@@ -136,7 +136,7 @@ print(post)
 
 # %% [markdown]
 # `lk.curvature.default` picked the dense GGN, i.e., the full $289 \times 289$ matrix, since the block has at most 4096 parameters.
-# The marginal likelihood chose $\lambda \approx 700$.
+# The `prior` line shows the $\lambda$ that the marginal likelihood chose.
 #
 # ### Under the hood
 #
@@ -390,9 +390,9 @@ for name, where in groups.items():
 # So a clip does two things to a pixel.
 # It drops the variance the pixel carried, and it takes in the noise with about 20 times the weight that an unclipped pixel would.
 # A pixel clipped for the last time at an early step then grows this larger variance over almost all the remaining steps.
-# At $t = 980$, only a third of the pixels have $\hat x_0$ inside $[-1, 1]$, but by $t = 780$, three quarters do.
-# The pixels last clipped at $t \ge 900$ end with a mean variance of $0.03$, five times that of the pixels that were never clipped.
-# Those last clipped after $t = 500$ have few steps left to grow, and end with about $2 \times 10^{-5}$.
+# At $t = 980$, most pixels have $\hat x_0$ outside $[-1, 1]$, but by $t = 780$, most are inside.
+# The pixels last clipped at $t \ge 900$ end with the largest mean variance, several times that of the pixels that were never clipped.
+# Those last clipped after $t = 500$ have few steps left to grow, and end with a variance orders of magnitude smaller.
 # Which pixels are clipped at the first steps depends on the starting noise, hence the speckle.
 #
 # Now, let's look at the last five steps, in the bottom row.
@@ -431,15 +431,15 @@ print(
 print(f"{float(stroke[last].float().mean()):.0%} of them on strokes")
 
 # %% [markdown]
-# The last five steps add about $3 \times 10^{-7}$ per pixel, against about $0.01$ in total, so they need their own color scale.
-# On that scale, the maps follow the digits: their variance is $1.4$ times larger on the strokes than on the background.
-# The predicted noise shows the same ratio: at $t = 20$, its variance is also about $1.4$ times larger on the strokes.
+# The last five steps add a tiny fraction of the total variance, so they need their own color scale.
+# On that scale, the maps follow the digits: their variance is larger on the strokes than on the background.
+# The predicted noise shows about the same ratio at $t = 20$.
 # So the model is less sure of the noise where the digit is.
-# Within the background, a border two pixels wide gets about $1.6$ times the variance of the inside.
+# Within the background, a border two pixels wide gets more variance than the inside.
 # We have not looked into why, but the zero padding of the convolutions is one candidate.
-# The black dots are the pixels clipped at the last step, $0.5\%$ of them.
+# The black dots are the few pixels clipped at the last step.
 # There, $\bar\alpha_{t'} = 1$, so a clipped pixel gets no variance at all.
-# Most of them ($87\%$) sit on strokes, clipped at the bright end of the range.
+# Most of them sit on strokes, clipped at the bright end of the range.
 #
 # ## Ranking the samples
 #
@@ -480,9 +480,9 @@ plt.show()
 
 # %% [markdown]
 # The most uncertain samples are the boldest digits, and the least uncertain ones are thin.
-# The summed variance mostly counts ink: its correlation with the number of stroke pixels is $0.97$, which follows from the higher variance on the strokes.
-# The quality of the samples does not line up with the ranking: the least uncertain group holds two samples that are hard to read as digits (both 19.3).
-# The totals also lie close together, from about $19$ to $26$.
+# The summed variance mostly counts ink: its correlation with the number of stroke pixels is close to one, which follows from the higher variance on the strokes.
+# The quality of the samples does not line up with the ranking: the least uncertain group holds two samples that are hard to read as digits.
+# The totals also lie close together.
 # This page leaves out the Monte Carlo correction of BayesDiff and draws only 16 samples, so we can't say more about the filter from here.
 #
 # The times below are for the fit and for the 50 sampling steps, which compute the variances of the 16 images along the way.

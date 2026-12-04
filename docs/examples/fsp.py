@@ -209,7 +209,7 @@ with torch.no_grad():
 # With more points, the smallest interpolant has to match the network in more places, so its norm can only grow.
 # The 9-point grid has spacing $0.5$, and $\sin(2 \pi x)$ is zero at every multiple of $0.5$.
 # So both networks are close to zero there, and the estimate is close to zero too.
-# From 17 points on, it grows slowly: from 11.12 to 12.45 for the RBF prior, and from 4.27 to 7.01 for the Matérn-½ one.
+# From 17 points on, it grows slowly for both priors.
 # The true norm is above all of these numbers.
 #
 # ## Fitting the posteriors
@@ -261,13 +261,12 @@ for name, prior in priors.items():
     print(f"  eigenvalues of A at the rounding level: {small} of {len(d)}")
 
 # %% [markdown]
-# `rank=38 of 38` says that the RBF posterior has 38 directions, out of 2701 weights.
-# The RBF kernel matrix on 100 points of $[-2, 2]$ is close to singular, so the basis has only 38 columns above the rounding level.
-# The Matérn-½ kernel is rougher, and its basis has 81 columns.
-# Its $D_M^2$ spans more than 20 decades, though, and $A$ has 21 eigenvalues at the rounding level, i.e., directions that neither the prior nor the data pin down.
-# The pseudo-inverse drops them, and $81 - 21 = 60$ are left, the 60 of `rank=60 of 81`.
-# So the variance truncation drops nothing here.
-# It drops nothing for the RBF prior either, whose $A$ has no eigenvalue at the rounding level and keeps all 38.
+# `rank=r of k` says that the posterior has $r$ directions, out of the $k$ columns of the basis, while the network has 2701 weights.
+# The RBF kernel matrix on 100 points of $[-2, 2]$ is close to singular, so its basis keeps far fewer columns than there are points.
+# The Matérn-½ kernel is rougher, and its basis has more columns.
+# Its $D_M^2$ spans many decades, though, and $A$ has eigenvalues at the rounding level, i.e., directions that neither the prior nor the data pin down.
+# The pseudo-inverse drops directions like these, so the Matérn-½ posterior has fewer directions than its basis has columns.
+# The RBF prior's $A$ has no eigenvalue at the rounding level, and its posterior keeps every column.
 #
 # ## Mean and variance
 #
@@ -308,14 +307,14 @@ for name, pred in preds.items():
 
 # %% [markdown]
 # Away from the data, both FSP posteriors go back to the prior.
-# At $x = \pm 2$, their means are between $-0.27$ and $0.37$, close to the prior mean of zero, and their standard deviations are 0.98 to 1, the prior's.
-# The weight-space posterior follows the network, which keeps going: its mean is $-1.82$ at $x = -2$ and $1.92$ at $x = 2$, with standard deviations of 1.49 and 1.51.
+# At $x = \pm 2$, their means are close to the prior mean of zero, and their standard deviations are close to 1, the prior's.
+# The weight-space posterior follows the network, which keeps going: its mean moves far from zero at both ends, and its standard deviation there is larger than the prior's.
 # That width comes from $\lambda$ and the architecture; nothing in the weight prior said how wide it should be.
 #
 # The two kernels differ in the gap.
 # With the RBF prior, the mean keeps the sine's shape through the gap.
 # With the Matérn-½ prior, the mean drops back to zero right next to the data.
-# At $x = 0$, the standard deviations are 0.8 (weights), 0.78 (RBF) and 0.84 (Matérn-½), all below the prior's 1, since the data on both sides still inform the function there.
+# At $x = 0$, all three standard deviations are about the same, and below the prior's 1, since the data on both sides still inform the function there.
 #
 # ## Test NLL
 #
@@ -337,10 +336,10 @@ for name, pred in preds.items():
     )
 
 # %% [markdown]
-# On the data, the three are close, and the Matérn-½ posterior is a bit worse ($-0.580$, against $-0.703$ and $-0.719$).
-# In the gap, the RBF prior is the best by far, at 0.092 against 0.500 for the weight-space posterior, since its mean follows the sine.
-# The Matérn-½ prior is the worst there, at 0.899, since its mean is zero where the sine isn't.
-# Outside, both FSP posteriors beat the weight-space one, with 0.921 and 1.081 against 1.793.
+# On the data, the three are close, and the Matérn-½ posterior is a bit worse.
+# In the gap, the RBF prior is the best by far, since its mean follows the sine.
+# The Matérn-½ prior is the worst there, since its mean is zero where the sine isn't.
+# Outside, both FSP posteriors beat the weight-space one.
 # A mean of zero with a standard deviation of one is about right for a sine there, while the weight-space mean runs off.
 #
 # The paper reports this toy problem only as figures, so there are no numbers to check ours against.

@@ -108,8 +108,8 @@ print(
 print("predictive std at x = 10:", [round(v, 3) for v in std2[-1].tolist()])
 
 # %% [markdown]
-# Averaged over the data range, the predictive standard deviations are 0.103 and 0.511, close to the two noise levels.
-# At $x = 10$, they have grown to 0.15 and 0.567.
+# Averaged over the data range, the two predictive standard deviations are close to the two noise levels.
+# At $x = 10$, past the data, both have grown.
 #
 # A $\sigma$ with several entries is fixed at fit time.
 # The curvature weights each output by its own inverse noise variance, so another $\sigma$ would need a new fit.

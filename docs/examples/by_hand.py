@@ -264,7 +264,7 @@ plt.show()
 
 # %% [markdown]
 # The two lines almost coincide.
-# The grid can only return one of its values, and $\lambda = 1$ is the closest one to the tuned $1.0541$.
+# The grid can only return one of its values, and it picks the one next to the tuned $\lambda$.
 
 # %% [markdown]
 # ## Methods with several passes

@@ -241,8 +241,8 @@ print(
 print("predictive std at x = 10:", [round(v, 3) for v in std2[-1].tolist()])
 
 # %% [markdown]
-# On the data, the standard deviations are 0.103 and 0.511, close to the noise levels of 0.1 and 0.5.
-# At $x = 10$, they have grown to 0.15 and 0.567.
+# On the data, the standard deviations are close to the noise levels of 0.1 and 0.5.
+# At $x = 10$, both have grown.
 # Since the noise is part of the fit, it is not a hyperparameter of the posterior, and no tuner changes it:
 
 # %%

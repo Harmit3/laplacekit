@@ -273,7 +273,6 @@ plt.show()
 
 # %% [markdown]
 # With 10 inducing inputs, DTC is close to the full posterior.
-# Its standard deviations at $x = -2$, 4 and 10 are 1.671, 0.308 and 0.569, against 1.684, 0.308 and 0.57.
 # In the plot, its band lies on the dashed lines of the full GGN.
 #
 # ## The contract

@@ -115,7 +115,7 @@ plt.show()
 # Away from it, its confidence falls off toward the bottom left but stays high toward the top and the right.
 # How fast it falls off depends on the prior.
 # By default, `lk.laplace` tunes the prior precision on the marginal likelihood.
-# Here, that gives $\lambda \approx 1.05$, about four times $N \delta = 0.25$.
+# Here, that gives a larger $\lambda$ than $N \delta = 0.25$.
 # With it, the predictive stays confident far away in more than half of the directions.
 # The full tutorial compares the two.
 #
@@ -169,12 +169,10 @@ for name, p in [
     )
 
 # %% [markdown]
-# With $\lambda = N \delta$, the ECE is 0.034.
-# The marginal-likelihood $\lambda \approx 1.05$ brings it down to 0.023.
-# The grid on the ECE picks $\lambda = 10$, with 0.020.
-# The Brier score barely moves, from 0.038 to 0.037 with either.
-# `lk.Minimize` on the Brier score keeps raising $\lambda$, past $10^5$, where the posterior has almost no variance left, and gets 0.036.
-# On validation data like the training data, the Brier score prefers the MAP network.
+# Tuning on the ECE lowers it from what $\lambda = N \delta$ gives, a bit further than the marginal likelihood does.
+# The Brier score barely moves.
+# `lk.Minimize` on the Brier score keeps raising $\lambda$ until the posterior has almost no variance left.
+# So on validation data like the training data, the Brier score prefers the MAP network.
 #
 # ## Laplace bridge
 #
@@ -214,12 +212,12 @@ print(
 )
 
 # %% [markdown]
-# The probit gives 0.741.
-# But the plain bridge is about as confident as the MAP network: 0.933 on average over the grid, against 0.936.
+# The probit is much less confident on the grid than the MAP network.
+# But the plain bridge is about as confident as the MAP network.
 # Its mean depends on the logit variances (after removing the shift shared by all logits) only through their ratios across classes.
-# Here, they are all large, 65 on average with a median max/min ratio of 1.7, so their size mostly cancels.
+# Here, they are all large and of similar size across classes, so their size mostly cancels.
 # The normalized bridge, `lk.Bridge(normalized=True)`, folds the size back in by dividing the logit mean by a factor that grows with the average variance.
-# It gives 0.570.
+# It brings the confidence down again, here even below the probit's.
 #
 # The bridge is for three classes or more.
 # With two classes, it ignores the variances, so there we keep the probit, which is the default.
@@ -272,8 +270,8 @@ for pt, a, b in zip(
 
 # %% [markdown]
 # The point $(1, 1)$ has all three labels, and both the MAP and the Laplace predictive are sure of them.
-# The point $(20, 20)$ is right of and above the origin but far from it, and the MAP network gives 1.0, 1.0 and 0.0.
-# The Laplace probabilities there, 0.95, 0.93 and 0.01, are only a little less sure.
+# The point $(20, 20)$ is right of and above the origin but far from it, and the MAP network is sure of all three answers there.
+# The Laplace probabilities are only a little less sure.
 #
 # ::: {.callout-note collapse="true" title="The math"}
 # Write the network as $f(x) = W \phi(x)$, with the last layer $W$ on top of the features $\phi$.

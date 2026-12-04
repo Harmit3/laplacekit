@@ -115,8 +115,8 @@ print(trained.posterior)
 print("sigma:", round(float(trained.posterior.likelihood.sigma), 3))
 
 # %% [markdown]
-# `train` kept epoch 270.
-# The learned $\sigma$ is 0.304, and the first layer gets the weaker prior, with $\lambda = 0.226$ against 0.621 for the last.
+# `train` kept the epoch with the highest evidence, which the `training` line shows.
+# The learned $\sigma$ is close to the true $0.3$, and the first layer gets the weaker prior, a smaller $\lambda$ than the last.
 # `prior=lk.priors.Isotropic` would share one $\lambda$ over all weights instead, and `lk.priors.Diagonal` would give each weight its own.
 #
 # ## Against weight decay
@@ -186,17 +186,16 @@ for name, values in rows.items():
     print(f"{name:18} {cells}")
 
 # %% [markdown]
-# On the data, marglik training is slightly better than the best decay.
-# It gets an NLL of 0.273 with one $\lambda$ per layer and 0.274 with a shared one, against 0.278 for $10^{-3}$, and 0.282 and 0.308 for the other two decays.
-# With one $\lambda$ per layer, it also reaches the highest evidence, $-75.863$, against $-76.477$ for $10^{-3}$, the best decay.
-# With a shared $\lambda$, it is close behind, at $-76.722$.
+# On the data, marglik training does as well as the best decay, $10^{-3}$, with either prior.
+# With one $\lambda$ per layer, it also reaches the highest evidence.
+# With a shared $\lambda$, it is close behind the best decay.
 # This is what Immer et al. are after: the evidence ranks the networks without validation data.
 # A single marglik run lands at or near the top of that ranking, while the decays need a run per value.
 #
 # Past the data, the order turns around.
-# The decay of $10^{-2}$ has the lowest evidence ($-81.704$) and the best NLL (2.876), and the two marglik runs have the worst NLL (3.749 and 3.766).
-# The spread over the three initializations is large there, 0.295 to 0.615, so the trend is clearer than the order of neighboring rows.
-# No network predicts the sine past the data (an NLL around 3, against 0.27 on it).
+# The decay of $10^{-2}$ has the lowest evidence and the best NLL, and the two marglik runs have the worst NLL.
+# The spread over the three initializations is large there, so the trend is clearer than the order of neighboring rows.
+# No network predicts the sine past the data: their NLL there is many times their NLL on it.
 # The evidence measures how well a network explains the training data, so it has nothing to say about the regions where there are no data.
 #
 # The plot shows the log marginal likelihood at every hyperparameter step of the first initialization: 10 steps per estimation, and 60 estimations.
@@ -215,10 +214,10 @@ ax.legend()
 plt.show()
 
 # %% [markdown]
-# For both priors, the evidence climbs during about the first 20 estimations (100 epochs) and then levels off.
+# For both priors, the evidence climbs early in training and then levels off.
 # Within one estimation, it rises step by step.
 # The jumps between estimations come from the five epochs of training in between.
-# The two dips, near step 150 and between steps 360 and 390, are such jumps.
+# The dips in the curves are such jumps.
 # That is why `train` keeps the best epoch instead of the last.
 #
 # ## Heteroscedastic regression
@@ -286,10 +285,10 @@ ax.legend()
 plt.show()
 
 # %% [markdown]
-# At $x = 2$ and $x = 3$, the learned noise is close to the truth: 0.370 against 0.350, and 0.521 against 0.500.
-# At $x = 1$, it is too large, 0.287 against 0.200.
+# At $x = 2$ and $x = 3$, the learned noise is close to the truth.
+# At $x = 1$, it is too large.
 # Past the data, it falls behind the truth on both sides.
-# On the right, it stops growing, at 0.527 for $x = 4$ against a true 0.650.
+# On the right, it stops growing, and at $x = 4$ it is well below the truth.
 # On the left, it still rises, but more slowly than the truth, as the plot shows.
 # Across the gap, it stays flat.
 

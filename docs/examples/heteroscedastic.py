@@ -179,10 +179,10 @@ print("all weights:")
 at(parts, [0.0, 1.0, 3.0, 4.0])
 
 # %% [markdown]
-# On the data, the predicted noise follows the truth roughly: 0.238 at $x = 1$ against a true 0.200, and 0.380 at $x = 3$ against 0.500.
-# Past the data, it drops to 0.209 at $x = 4$, while the true noise grows to 0.650.
-# The epistemic part grows there, from 0.240 at $x = 3$ to 0.334 at $x = 4$, but makes up only some of the difference.
-# In the gap, at $x = 0$, the network has seen nothing, and the epistemic standard deviation is 42.7.
+# On the data, the predicted noise roughly follows the truth.
+# Past the data, it drops, while the true noise keeps growing.
+# The epistemic part grows there, but makes up only some of the difference.
+# In the gap, at $x = 0$, the network has seen nothing, and the epistemic standard deviation is large.
 #
 # The default fit takes the last layer only.
 # Its epistemic part at the same points shows why we didn't use it here.
@@ -209,10 +209,10 @@ print(f"feature change from x = 2 to 3: {float((phi[1] - phi[0]).norm()):.2f}")
 print(f"feature change from x = 3 to 4: {float((phi[2] - phi[1]).norm()):.2f}")
 
 # %% [markdown]
-# On the last layer, the epistemic standard deviation goes from 0.126 at $x = 3$ down to 0.113 at $x = 4$, so the band doesn't grow past the data.
-# It is 11.7 in the gap, a quarter of the 42.7 over all weights.
+# On the last layer, the epistemic standard deviation does not grow from $x = 3$ to $x = 4$, so the band doesn't grow past the data.
+# In the gap, it is much smaller than over all weights.
 # The last-layer Laplace keeps the features of the body fixed, and those flatten out past the data.
-# From $x = 3$ to $4$, they move by 1.03 in norm, against 3.97 from $x = 2$ to $3$.
+# From $x = 3$ to $4$, they move much less in norm than from $x = 2$ to $3$.
 # Over all weights, in contrast, the features are uncertain as well.
 #
 # ## The mean-only Laplace
@@ -288,10 +288,10 @@ for name, p, net in [
     )
 
 # %% [markdown]
-# Both Laplace predictives improve on their MAP networks: the natural one from 0.460 to 0.408, and the mean-only one from 0.932 to 0.493.
+# Both Laplace predictives improve on their MAP networks.
 # The natural one has the lower NLL.
 # Part of the gap is in the MAP networks themselves, which are trained differently.
-# The mean-only network predicts less noise than the truth, 0.274 at $x = 3$ against 0.500.
+# The mean-only network predicts less noise than the truth.
 # The plots show both predictives as the mean plus and minus two standard deviations, for the total and for the epistemic part alone.
 
 # %%
@@ -323,9 +323,9 @@ axes[0].legend()
 plt.show()
 
 # %% [markdown]
-# Both bands are narrow on the data and blow up in the gap, the natural one far more: 42.7 at $x = 0$ against 2.59.
+# Both bands are narrow on the data and blow up in the gap, the natural one far more.
 # Past the data, it is the other way round.
-# The mean-only epistemic part grows from 0.298 at $x = 3$ to 1.92 at $x = 4$, and the natural one only from 0.240 to 0.334.
+# From $x = 3$ to $x = 4$, the mean-only epistemic part grows much more than the natural one.
 # So the two approximations put their uncertainty in different places.
 # The natural one puts it over both $\eta_1$ and $\eta_2$, while the mean-only one puts it over $\mu$ alone, with $\sigma^2$ read off the output mean.
 #

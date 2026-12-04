@@ -269,7 +269,7 @@ summarize("Weight space", post)
 #
 # We start the search at $\lambda = 1$.
 # For large $\lambda$, the predictive is the MAP's and the validation NLL is almost flat.
-# For $m = 50$, a search started at $5 \times 10^{-4}$ stops on that plateau, at $\lambda \approx 10^{12}$.
+# For $m = 50$, a search started at $5 \times 10^{-4}$ stops far out on that plateau.
 
 # %%
 start = lk.priors.Isotropic(torch.tensor(1.0, dtype=torch.float64))
@@ -301,11 +301,11 @@ print(f"SoD, m = 50      validation NLL {float(nll(tuned_gp)):.4f} (tuned)")
 
 # %% [markdown]
 # The tuned GP on 50 points matches the tuned weight posterior on the validation data.
-# Both pick a $\lambda$ between 10 and 20, far above $N \delta = 0.25$.
-# The mean confidence far from the data goes from $0.54$ (the GP) and $0.63$ (the weights) to $0.89$.
+# Both pick a $\lambda$ far above $N \delta$, and about the same one.
+# The mean confidence far from the data goes up for both, to about the same value.
 # That is, far away, both are now close to the MAP.
 # The validation points come from the four clusters, so the NLL rewards confidence and can't see what happens away from them.
-# It barely tells the tuned GP from the MAP itself: $0.1346$ against $0.1360$.
+# It barely tells the tuned GP from the MAP itself.
 #
 # So we don't recommend picking $\lambda$ this way when the uncertainty away from the data matters, which is the point of last-layer Laplace.
 # For that, use the marginal likelihood of a weight-space posterior (the default of `lk.laplace`), or validation data that include such inputs.
@@ -374,9 +374,9 @@ summarize("SoD, m = 500", evidence_gp)
 
 # %% [markdown]
 # The two evidences pick the same $\lambda$, as they should here, at $m = N$ with $NE \geq P$ and the same curvature.
-# This $\lambda$ is more than ten times smaller than the 16 to 18 that the validation NLL picked.
-# The validation NLL is $0.138$, higher than the $0.135$ after the validation tune and the MAP's $0.1360$.
-# But the mean confidence far from the data is $0.76$ instead of $0.89$.
+# This $\lambda$ is much smaller than the one the validation NLL picked.
+# The validation NLL is higher than after the validation tune, and higher than the MAP's.
+# But the mean confidence far from the data is lower.
 # So the evidence keeps more of the uncertainty away from the data, at a small cost on the validation points.
 #
 # On a subset of $m < N$ points, `gp.log_marglik()` raises an error.

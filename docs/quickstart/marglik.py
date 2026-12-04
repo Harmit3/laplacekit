@@ -75,9 +75,9 @@ ax.legend()
 plt.show()
 
 # %% [markdown]
-# `train` kept epoch 196 of 200, the one with the highest evidence.
-# The learned $\sigma$ is 0.307, close to the 0.3 we used to make the data.
-# The first layer gets a weaker prior than the last ($\lambda$ of 0.201 against 0.716).
+# `train` kept the epoch with the highest evidence.
+# The learned $\sigma$ is close to the 0.3 we used to make the data.
+# The first layer gets a weaker prior, a smaller $\lambda$, than the last.
 # `trained.posterior` is a Laplace posterior like any other, fitted at the kept epoch with the learned $\lambda$ and $\sigma$, so `lk.predict` takes it as it is.
 #
 # ::: {.callout-note collapse="true" title="The math"}

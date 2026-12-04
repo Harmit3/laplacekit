@@ -191,7 +191,7 @@ rel_err = (est[nonzero] - ref[nonzero]).abs() / ref[nonzero]
 print(f"median relative error: {rel_err.median():.2f}")
 
 # %% [markdown]
-# The points lie along the diagonal line, with a median relative error of about 6% for 16 samples.
+# The points lie along the diagonal line, with a small median relative error for 16 samples.
 # The error shrinks as $1 / \sqrt{S}$.
 # Note that with four classes and $S = 16$, this costs more than `lk.DiagGGN()` on this model.
 # We use it here only because the code is short.

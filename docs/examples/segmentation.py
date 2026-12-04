@@ -309,6 +309,53 @@ plt.show()
 # It is bright along the borders between classes and in the dark foreground, so the blurred box doesn't stand out in it.
 # In the epistemic map, it does.
 #
+# ### A noise head
+#
+# The aleatoric part above comes from the softmax of each draw.
+# Kendall & Gal (2017)[^kendall2017] model it directly instead: a second head predicts a variance $\sigma^2$ for every pixel and class, and the logits become $\mu + \sigma \varepsilon$, with Gaussian noise $\varepsilon$.
+# `lk.heteroscedastic` has this as `NoisyHead` and `NoisyCategorical`.
+# We don't run it on this page: the noise head needs training on a real training set, and we have two images.
+# Here is how it would go.
+#
+# `NoisyHead` keeps SegFormer's published classifier as the mean head, and adds a new $1 \times 1$ convolution for the log-variances:
+#
+# ```{.python}
+# classifier = model.decode_head.classifier
+# noise = nn.Conv2d(classifier.in_channels, classifier.out_channels, 1)
+# nn.init.constant_(noise.bias, -5.0)  # start with almost no noise
+# model.decode_head.classifier = lk.heteroscedastic.NoisyHead(classifier, noise, dim=1)
+# ```
+#
+# The model now returns $[\mu, \log \sigma^2]$, $2C$ channels.
+# We train the noise head alone, with the rest of the model fixed, on `noisy_log_prob`, the log-likelihood averaged over noise draws:
+#
+# ```{.python}
+# lik = lk.heteroscedastic.NoisyCategorical(class_dim=1, ignore_index=255)
+# model.requires_grad_(False)
+# noise.requires_grad_(True)
+# opt = torch.optim.Adam(noise.parameters())
+#
+# for batch in train_batches:  # prepared like `data` above
+#     logits = model(**batch.inputs).logits
+#     mask = lik.target_mask(batch.targets)  # void pixels left out
+#     loss = -lik.noisy_log_prob(logits, batch.targets)[mask].mean()
+#
+#     opt.zero_grad()
+#     loss.backward()
+#     opt.step()
+# ```
+#
+# The fit and the maps are as before, with `lik` in place of `lk.Categorical`:
+#
+# ```{.python}
+# fn = lk.transformers.semantic_segmentation(model)
+# posterior = lk.laplace(fn, data, lik)  # last layer: the mean head
+# h = lk.predictive.entropies(lik, lk.sample_outputs(posterior, x, 32))
+# ```
+#
+# Following Stirn et al. (2023)[^stirn2023], the fit treats the mean head as a plain classifier, so the Laplace approximation covers the mean head alone.
+# The noise head adds to the aleatoric part of `entropies`, and the epistemic part still comes from the posterior.
+#
 # ## A recipe for SAM
 #
 # SegFormer has a wrapper in the plugin, and many models don't.
@@ -473,6 +520,8 @@ plt.show()
 # [^depeweg2018]: Depeweg, S., Hernández-Lobato, J. M., Doshi-Velez, F., & Udluft, S. (2018). Decomposition of uncertainty in Bayesian deep learning for efficient and risk-sensitive learning. *ICML*. <https://arxiv.org/abs/1710.07283>
 #
 # [^kendall2017]: Kendall, A., & Gal, Y. (2017). What uncertainties do we need in Bayesian deep learning for computer vision? *NeurIPS*. <https://arxiv.org/abs/1703.04977>
+#
+# [^stirn2023]: Stirn, A., Wessels, H.-H., Schertzer, M., Pereira, L., Sanjana, N. E., & Knowles, D. A. (2023). Faithful heteroscedastic regression with neural networks. *AISTATS*. <https://arxiv.org/abs/2212.09184>
 #
 # [^hendrycks2019]: Hendrycks, D., & Dietterich, T. (2019). Benchmarking neural network robustness to common corruptions and perturbations. *ICLR*. <https://arxiv.org/abs/1903.12261>
 #

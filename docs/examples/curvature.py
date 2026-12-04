@@ -238,9 +238,9 @@ print(
 )
 
 # %% [markdown]
-# The empirical Fisher has 0.38 times the trace of the GGN on the last layer.
+# On the last layer, the empirical Fisher has a smaller trace than the GGN.
 # Less curvature makes the posterior wider and $\log \det \Lambda$ smaller, so $\log Z$ goes up.
-# It is $-163.6$ against $-214.2$ for the GGN on the last layer, and $-607.2$ against $-806.9$ for KFAC on all layers.
+# It is higher than the GGN's on the last layer, and higher than KFAC's on all layers.
 # These higher numbers come from the curvature that $F$ misses, so they say nothing about how close $F$ is to $G$.
 #
 # ## The full GGN across layers
@@ -269,7 +269,7 @@ fit(
 )
 
 # %% [markdown]
-# The more correlations a fit keeps, the higher its $\log Z$: $-939.8$ for the diagonal, $-402.1$ per block and $-346.6$ for the joint GGN.
+# The more correlations a fit keeps, the higher its $\log Z$: the diagonal is the lowest, the dense GGN per block comes next, and the joint GGN is the highest.
 # This is Fischer's inequality, which generalizes Hadamard's from entries to blocks.
 # For a positive definite $\Lambda$ with diagonal blocks $\Lambda_{bb}$, it says that $\det \Lambda \leq \prod_b \det \Lambda_{bb}$.
 # It holds at every $\lambda$, so it also holds after the search for $\lambda$.
@@ -312,8 +312,8 @@ fit("LowRankGGN", hessian_approx=lk.LowRankGGN(rank=100), subset=lk.subsets.all)
 fit("LowRankGGN (small)", hessian_approx=lk.LowRankGGN(rank=100), subset=small)
 
 # %% [markdown]
-# Rank 100 gives $-339.3$ on all weights, which is above every other all-layer fit.
-# On the small set, it gives $-288.8$, above the joint GGN's $-346.6$.
+# On all weights, rank 100 gives a $\log Z$ above every other all-layer fit.
+# On the small set, it is above the joint GGN's.
 # In exact arithmetic, the Nyström approximation never exceeds $G$, i.e., $G - \hat{G}$ is positive semi-definite.
 # So the low-rank fit can only lower $\log \det \Lambda$ and raise $\log Z$, the opposite of dropping correlations.
 # The 9702 directions it leaves out keep the prior's variance, which we see in the predictions below.
@@ -390,13 +390,13 @@ except lk.StructureError as e:
     print("StructureError:", e)
 
 # %% [markdown]
-# The Hessian is close to the GGN, but 136 of its 410 eigenvalues are negative, and the smallest one times $N$ is $-17.9$.
+# The Hessian is close to the GGN, but many of its eigenvalues are negative.
 # With the default prior precision $\lambda = 1$, the precision $\lambda I$ plus $N$ times the Hessian is not positive definite.
 # Its Cholesky factorization fails, and we get a `StructureError` that names the two ways out.
 # These are a larger prior precision, or a positive semi-definite curvature such as the GGN.
 # The default fit fails the same way, since the search for $\lambda$ starts there.
-# Any $\lambda$ above $17.9$ makes $\Lambda$ positive definite.
-# At $\lambda = 20$, the two give almost the same $\log Z$:
+# Any $\lambda$ above $-N$ times the smallest eigenvalue, printed above, makes $\Lambda$ positive definite.
+# At $\lambda = 20$, which is above it, the two give almost the same $\log Z$:
 
 # %%
 for name, post in joint.items():
@@ -540,13 +540,13 @@ print(lk.curvature.default(params, caps, likelihood=lik))
 # | Change | When | On this page |
 # |---|---|---|
 # | `subset=lk.subsets.all` | The predictive stays close to the MAP network where it shouldn't, e.g., on corrupted inputs. | The last-layer curve stays close to the MAP one at every noise level. The all-layer fits come down further. |
-# | `hessian_approx=lk.KFAC()` | The default's dense blocks are too slow or too large. KFAC keeps two small factors per layer. | All-layer KFAC gives $\log Z = -806.9$, against $-707.6$ for the default curvature on all layers, a mix of dense blocks and KFAC. |
+# | `hessian_approx=lk.KFAC()` | The default's dense blocks are too slow or too large. KFAC keeps two small factors per layer. | All-layer KFAC gives a lower $\log Z$ than the default curvature on all layers, a mix of dense blocks and KFAC. |
 # | `hessian_approx=lk.DenseGGN()` | The subset is small, up to a few thousand parameters. It is the exact GGN. | The last layer's $330 \times 330$ block. The default already picks it for blocks of at most 4096 parameters. |
-# | `hessian_approx=lk.DenseGGN(joint=True)` | The subset spans several layers, is small enough for one dense matrix, and the correlations between layers matter. | On the convolutions and the output layer, $\log Z = -346.6$, against $-402.1$ per block and $-939.8$ for the diagonal. |
-# | `hessian_approx=lk.LowRankGGN(rank=r)` | We want correlations between all layers, and $d (r + 10)$ numbers fit in memory. Its $\log Z$ is biased upward. | Rank 100 on all weights has the highest all-layer $\log Z$, $-339.3$, and the least confident predictions. |
+# | `hessian_approx=lk.DenseGGN(joint=True)` | The subset spans several layers, is small enough for one dense matrix, and the correlations between layers matter. | On the convolutions and the output layer, it has a higher $\log Z$ than the dense GGN per block, which is above the diagonal. |
+# | `hessian_approx=lk.LowRankGGN(rank=r)` | We want correlations between all layers, and $d (r + 10)$ numbers fit in memory. Its $\log Z$ is biased upward. | Rank 100 on all weights has the highest all-layer $\log Z$ and the least confident predictions. |
 # | `hessian_approx=lk.DenseHessian()` | We need the exact Hessian, away from a minimum or to check the GGN. Small blocks only, and the model needs a double backward. | It equals the GGN on the last layer. Across two layers it has negative eigenvalues, and $\lambda = 1$ fails. |
-# | `hessian_approx=lk.DenseGGN(fisher="empirical")` or `lk.KFAC(fisher="empirical")` | The likelihood gives only `log_prob`, no output Hessian. | It has 0.38 times the GGN's trace on the last layer, and a higher $\log Z$ for that reason. |
-# | `hessian_approx=lk.DiagGGN()` | The methods above don't apply or don't fit in memory. The default falls back to it on its own (rule 4). | It drops every correlation. It has the lowest $\log Z$, $-2307.9$, and is underconfident even on clean digits. |
+# | `hessian_approx=lk.DenseGGN(fisher="empirical")` or `lk.KFAC(fisher="empirical")` | The likelihood gives only `log_prob`, no output Hessian. | It has a smaller trace than the GGN on the last layer, and a higher $\log Z$ for that reason. |
+# | `hessian_approx=lk.DiagGGN()` | The methods above don't apply or don't fit in memory. The default falls back to it on its own (rule 4). | It drops every correlation. It has the lowest $\log Z$ and is underconfident even on clean digits. |
 # | `lk.KFAC(fisher="mc")`, `lk.DenseGGN(fisher="mc")` or `lk.DiagGGN(fisher="mc", mc_samples=32)` | Each example has many outputs, e.g., a language model's tokens times its vocabulary, or a segmentation model's pixels times its classes. The default switches to them when $E > 4096$ (rule 1). | Not needed here, with $E = 10$. |
 
 # %% [markdown]

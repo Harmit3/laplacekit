@@ -88,7 +88,7 @@ ax.legend()
 plt.show()
 
 # %% [markdown]
-# On the data, the band is about twice the noise $0.3$ on each side.
+# On the data, the predictive standard deviation is close to the noise $0.3$.
 # Past both ends, it widens, especially on the left.
 #
 # ## Variational (VaLLA)
@@ -151,8 +151,8 @@ ax.legend(loc="lower right")
 plt.show()
 
 # %% [markdown]
-# On the data, the two bands are close (0.31 and 0.327 at $x = 4$).
-# Past both ends, VaLLA's band widens like Nyström's, and more: 4.999 against 3.439 at $x = -2$, and 1.67 against 1.128 at $x = 10$.
+# On the data, the two bands are close.
+# Past both ends, VaLLA's band widens like Nyström's, and more.
 #
 # ## Function-space priors (FSP-Laplace)
 #
@@ -223,8 +223,8 @@ print("std at x = -2, 0, 2:", [round(float(std[i]), 3) for i in (0, 100, 200)])
 
 # %% [markdown]
 # Away from the data, the posterior goes back to the prior.
-# The mean returns to zero at both ends, and the standard deviation returns to the prior's 1: 0.981 at $x = -2$ and 0.941 at $x = 2$.
-# In the gap, at $x = 0$, it is 0.818.
+# The mean returns to zero at both ends, and the standard deviation comes back close to the prior's 1.
+# In the gap, at $x = 0$, it grows too, but stays further below 1.
 #
 # ::: {.callout-note collapse="true" title="The math"}
 # **The GP view.** Let $J(x)$ be the Jacobian of the outputs with respect to the parameters at $\theta_*$ and $\Sigma_0 = \lambda^{-1} I$ the prior covariance.

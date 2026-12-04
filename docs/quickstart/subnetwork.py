@@ -95,12 +95,12 @@ print(post_var)
 # %% [markdown]
 # The two pick different weights.
 # By magnitude, the 100 come from the first and last layers and from the scales of both batch norms.
-# By variance, 98 of them are in the middle layer, `3.weight`.
+# By variance, almost all of them are in the middle layer, `3.weight`.
 #
 # Both posteriors predict like any other.
 # We look at the four corners of $[-15, 15]^2$, far from the data.
-# The MAP network puts probability 1.0 on one class in three of them.
-# The subnetworks stay sure in the first corner (0.98 and 0.97), and drop to between 0.30 and 0.66 in the other three.
+# The MAP network is sure of one class in three of them.
+# The subnetworks stay sure in the first corner and are much less sure in the other three.
 
 # %%
 far = torch.tensor([[-15.0, 15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, -15.0]])

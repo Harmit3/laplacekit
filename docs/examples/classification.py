@@ -197,7 +197,7 @@ summarize("Laplace", lap_on, lap_conf)
 #
 # So far, $\lambda$ was $N \delta$.
 # By default, `lk.laplace` instead picks $\lambda$ by maximizing the log marginal likelihood (see [Choosing a curvature](curvature.py) for its formula).
-# Here, it picks a $\lambda$ about four times $N \delta$, printed below.
+# Here, it picks a larger $\lambda$ than $N \delta$, printed below.
 # A larger $\lambda$ shrinks $\Lambda^{-1}$, and with it $V(x)$.
 # So the predictive is confident over a wider region, and the mean confidence far away goes up.
 # That is, the prior decides how fast the confidence falls off away from the data.
@@ -212,7 +212,7 @@ fig2 = show([lap_conf, tuned_conf], [r"$\lambda = N\delta$", "Tuned prior"])
 plt.show()
 
 # %% [markdown]
-# The tuned $\lambda$ is about 1.05, and the mean confidence far away goes from 0.63 to 0.76.
+# With the tuned $\lambda$, the mean confidence far away goes up, as expected.
 # The marginal likelihood only looks at the training data, so nothing in it asks for low confidence far from the data.
 # If we want the faster fall-off, we keep a small $\lambda$ of our own with `prior=` and `hyper_tuner=None`, as above.
 #
@@ -282,17 +282,14 @@ for name, p in {"weight decay": post, **picked}.items():
     )
 
 # %% [markdown]
-# On the grid, the marginal likelihood picks $\lambda = 1$, next to the 1.05 that the default tuner found above.
-# All three held-out objectives go for more: the NLL picks $\lambda \approx 178$, the ECE $\lambda = 10$, and the Brier score a $\lambda$ of $10^6$ or more.
-# There, the posterior has almost no variance left, and the predictive is the MAP network's.
-# The Brier score is nearly flat in $\lambda$ up there, so the exact pick changes from run to run.
-# With `lk.Minimize` instead of the grid, the Brier score keeps raising $\lambda$, past $10^5$.
-# The scores of the three choices barely differ: the NLL is 0.082 or 0.083, and the Brier score 0.036 or 0.037.
-# Against $N \delta$, which gives an NLL of 0.095 and an ECE of 0.034, every tuned $\lambda$ does better on the validation points.
+# On the grid, the marginal likelihood picks about the same $\lambda$ as the default tuner above.
+# The three held-out objectives all pick a larger $\lambda$ than the marginal likelihood.
+# Their validation scores barely differ, and every tuned $\lambda$ does better on the validation points than $N \delta$.
 #
 # Far from the data, the picture is different.
 # The validation points come from the same blobs as the training points, so none of these objectives sees that region.
-# There, the mean confidence is 0.75 with the marginal likelihood's $\lambda$, 0.88 with the ECE's, 0.92 with the NLL's, and 0.93 with the Brier score's, as high as the MAP network.
+# There, the larger the $\lambda$, the more confident the predictive.
+# The Brier score's pick is as confident as the MAP network.
 # So good calibration on data like the training data says nothing about the confidence away from it.
 # For low confidence far away, we need validation data that reaches that far, or a small $\lambda$ of our own.
 #
@@ -362,10 +359,10 @@ print(
 )
 
 # %% [markdown]
-# Far away, the corrected variances are large, 114 on average, but they are all large: the largest is, by the median, only 1.6 times the smallest.
+# Far away, the corrected variances are large, and they are all of about the same size.
 # Their size cancels in the mean of the plain bridge, and what is left is close to the softmax of $\mu'$.
-# The normalized bridge divides the logits by the root of that size, and its confidence far away drops to 0.43, below the probit's 0.63.
-# On the data, though, it is the least confident of the three, at 0.92.
+# The normalized bridge divides the logits by the root of that size, and its confidence far away drops below the probit's.
+# On the data, though, it is the least confident of the three.
 #
 # With two classes, $v'_1 = v'_2$ always, since $\mathbf{1}^\top f = 0$ ties $f_2$ to $-f_1$.
 # Then $\alpha_k \propto e^{\mu'_k}$, and the plain bridge is the softmax of $\mu'$, whatever the covariance.

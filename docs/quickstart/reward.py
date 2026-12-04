@@ -97,7 +97,7 @@ print(f"reward std: {float(std[100]):.3f} at 0, {float(std[-1]):.3f} at 4")
 # %% [markdown]
 # Inside the data range, the reward roughly follows the shape of the utility.
 # Pairs say nothing about the level of the rewards, so the curve sits wherever training left it.
-# The reward's standard deviation is 0.527 at zero and grows to 1.415 at 4, past the data.
+# The reward's standard deviation grows from zero to 4, past the data.
 #
 # On a `Pair`, `lk.predict` gives the preference probabilities.
 
@@ -112,7 +112,7 @@ print(f"P(a wins) {float(probs[0]):.3f}, P(b wins) {float(probs[1]):.3f}")
 
 # %% [markdown]
 # The utilities are 0.997 and $-0.997$, so with the labels' factor of 3, the true probability that `a` wins is $\sigma(3 \times 1.994) \approx 0.997$.
-# The Laplace predictive gives 0.869: it picks the same winner but is less sure.
+# The Laplace predictive picks the same winner but is less sure.
 #
 # ::: {.callout-note collapse="true" title="The math"}
 # Bradley–Terry says that a person prefers item $a$ to item $b$ with
