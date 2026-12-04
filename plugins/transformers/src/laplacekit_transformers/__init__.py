@@ -36,8 +36,10 @@ task = lk.transformers.SequenceClassification(attention="bidirectional")  # BERT
 
 A custom module, such as an encoder with a pooled head, can build the mask with
 `attention_mask_4d` itself and go with `attention=None`. An encoder-decoder classifier
-needs such a module, which also pools the decoder's state at the last `<eos>`, as in the
-"Encoders and regression" quickstart.
+fits with `attention=None` as it is, unless the method needs `vmap` (the exact `DiagGGN()`
+and `DenseGGN()`, the exact linearized predictive). Those need such a module, which also
+pools the decoder's state at the last `<eos>`, as in the "Encoders and regression"
+quickstart.
 
 A semantic segmentation model (SegFormer, UperNet, DPT, BEiT) goes through `lk.laplace`
 directly, with `semantic_segmentation` and `prepare_semantic_segmentation`:

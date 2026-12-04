@@ -72,12 +72,15 @@ class SequenceClassification:
     - `None`: a model that builds its own mask, such as a module of your own that calls
       `attention_mask_4d`. The model gets the 2-D `attention_mask` unchanged.
 
-    For an encoder-decoder classifier (T5, BART), write a module that runs the model's
-    encoder-decoder with the mask of `attention_mask_4d`, takes the decoder's state at each
-    row's last `<eos>` token with a gather, applies the model's `classification_head` and
-    returns the logits. Then pass `attention=None`. The model's own forward selects the
-    `<eos>` states in a way that `vmap` can't follow. The "Encoders and regression"
-    quickstart shows such a module.
+    An encoder-decoder classifier (T5, BART) fits as it is with `attention=None` for the
+    methods that don't need `vmap`: the default `KFAC()`, `DiagGGN(fisher="mc")`,
+    `WeightSamples()` and `Linearized(n_samples=...)`. Its own forward selects the `<eos>`
+    states in a way that `vmap` can't follow. For the methods that need `vmap` (the exact
+    `DiagGGN()` and `DenseGGN()`, the exact linearized predictive), write a module that
+    runs the model's encoder-decoder with the mask of `attention_mask_4d`, takes the
+    decoder's state at each row's last `<eos>` token with a gather, applies the model's
+    `classification_head` and returns the logits. Then pass `attention=None`. The
+    "Encoders and regression" quickstart shows such a module.
 
     Args:
         attention: `"causal"`, `"bidirectional"` or `None`.

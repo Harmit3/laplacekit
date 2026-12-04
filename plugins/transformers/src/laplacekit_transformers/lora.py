@@ -313,9 +313,10 @@ def _check_vmap(
         )
     elif task.attention == "bidirectional":
         hint = (
-            f"An encoder-decoder such as T5 or BART selects its <eos> states in a way vmap "
-            f"can't follow, even with this mask; it needs a module of your own that pools "
-            f"the decoder's state at the last <eos>, fitted with {name}(attention=None). "
+            f"If the model is an encoder-decoder such as T5 or BART, it selects its <eos> "
+            f"states in a way vmap can't follow, even with this mask: put it in a module of "
+            f"your own that pools the decoder's state at the last <eos>, and pass "
+            f"{name}(attention=None). "
         )
     elif task.attention is None:
         hint = (

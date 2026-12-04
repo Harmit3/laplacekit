@@ -179,8 +179,9 @@ except lk.CapabilityError as e:
 # ## Classification with T5
 #
 # T5 classifies from its decoder's state at the last `<eos>`.
-# Its own forward finds that state with a boolean index, which `vmap` can't follow, and the exact linearized predictive needs `vmap`.
-# So after training, we wrap it in a small module that takes the state with a gather instead.
+# Its own forward finds that state with a boolean index and builds its mask from the 2-D one, and `vmap` can follow neither.
+# The default `KFAC()` fit doesn't need `vmap`, but the exact linearized predictive of `lk.predict` does.
+# So after training, we wrap T5 in a small module that builds the 4-D mask and takes the state with a gather instead.
 # We train it on the digits 1 to 9, with the class whether the mean is above 5.
 
 # %%
@@ -224,8 +225,9 @@ class EosPooled(torch.nn.Module):
 
     def forward(self, input_ids, attention_mask):
         hf = self.model.get_base_model()
+        dtype = next(hf.parameters()).dtype
         mask = lk.transformers.attention_mask_4d(
-            attention_mask, torch.float64, attention="bidirectional"
+            attention_mask, dtype, attention="bidirectional"
         )
         h = hf.transformer(
             input_ids=input_ids,
@@ -234,7 +236,7 @@ class EosPooled(torch.nn.Module):
             use_cache=False,
         ).last_hidden_state
 
-        positions = torch.arange(input_ids.shape[1])
+        positions = torch.arange(input_ids.shape[1], device=input_ids.device)
         eos = input_ids == hf.config.eos_token_id
         last = torch.where(eos, positions, -1).amax(dim=1)
         index = last[:, None, None].expand(-1, 1, h.shape[-1])
@@ -285,7 +287,7 @@ for name, lens in [
 #
 # The default, `attention="causal"`, is for decoders such as GPT-2 or Llama.
 #
-# ::: {.callout-tip title="Your own encoder"}
+# ::: {.callout-tip title="Your own model"}
 # Any model of your own works the same way as `EosPooled`, say a T5 encoder with a pooling head.
 # It builds its mask with [`lk.transformers.attention_mask_4d`](../reference/laplacekit_transformers.qmd) in its `forward`, returns the outputs as a tensor, `[N, K]` or `[N, m]`, and goes with `attention=None`, as in `SequenceRegression(attention=None)`.
 # :::

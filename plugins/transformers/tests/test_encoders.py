@@ -8,6 +8,7 @@ matrices, never the plugin's helpers.
 import io
 import re
 import warnings
+from collections.abc import Callable
 
 import pytest
 import torch
@@ -75,7 +76,7 @@ def bert(labels: int = CLASSES, regression: bool = False) -> nn.Module:
     return _peft(BertForSequenceClassification(config), ["query", "value"], ["classifier"])
 
 
-def t5(labels: int = CLASSES, regression: bool = False) -> nn.Module:
+def t5(labels: int = CLASSES) -> nn.Module:
     """T5 encoder-decoder classifier, d_model 8, 1 layer each side, 2 heads, eager."""
 
     torch.manual_seed(0)
@@ -89,7 +90,6 @@ def t5(labels: int = CLASSES, regression: bool = False) -> nn.Module:
         num_heads=2,
         dropout_rate=0.0,
         num_labels=labels,
-        problem_type="regression" if regression else None,
         pad_token_id=PAD,
         eos_token_id=EOS,
         decoder_start_token_id=PAD,
@@ -160,7 +160,7 @@ class EosPooled(nn.Module):
     with a gather, and apply the model's `classification_head`. The model's own forward
     selects the `<eos>` states with a boolean index, which fails under vmap."""
 
-    def __init__(self, model: nn.Module, shift) -> None:
+    def __init__(self, model: nn.Module, shift: Callable[[nn.Module, Tensor], Tensor]) -> None:
         super().__init__()
 
         self.model = model
@@ -563,6 +563,17 @@ def test_an_encoder_decoder_in_a_module_of_your_own_fits(make):
     post = laplace_lora(module, loader(), task=task, hessian_approx=lk.DiagGGN())
 
     assert post.caps.vmap
+    assert any("classification_head" in n for n in post.mean)
+    assert torch.isfinite(post.log_marglik())
+
+
+@pytest.mark.parametrize("make", [t5_pooled, bart_pooled], ids=["t5", "bart"])
+def test_an_encoder_decoder_in_a_module_of_your_own_fits_the_default_kfac(make):
+    """The default hessian_approx finds the hooked layers under the module's `model.` prefix."""
+
+    post = laplace_lora(make(), loader(), task=SequenceClassification(attention=None))
+
+    assert row(post, "hessian_approx") == "KFAC()"
     assert any("classification_head" in n for n in post.mean)
     assert torch.isfinite(post.log_marglik())
 
