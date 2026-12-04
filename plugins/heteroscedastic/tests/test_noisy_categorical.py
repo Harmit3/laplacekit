@@ -95,9 +95,10 @@ class NoiseLast(nn.Module):
 
 
 class Bumped(nn.Module):
-    """`TwoHead` plus the input's third channel on every output channel.
+    """`TwoHead` plus the input's third channel on the first mean logit.
 
-    The third channel is nonzero only at void pixels, so it changes the logits there.
+    The third channel is nonzero only at void pixels, so it changes the softmax there. A
+    bump on every logit would cancel in the softmax.
     """
 
     def __init__(self, two: TwoHead) -> None:
@@ -106,7 +107,10 @@ class Bumped(nn.Module):
         self.two = two
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.two(x[:, :2]) + x[:, 2:]
+        f = self.two(x[:, :2])
+        bump = torch.cat([x[:, 2:], torch.zeros_like(f[:, 1:])], 1)
+
+        return f + bump
 
 
 def _two_head(seed: int = 0) -> TwoHead:
@@ -347,6 +351,17 @@ def test_ignore_index_drops_void():
 
     torch.testing.assert_close(bumped.log_marglik(), plain.log_marglik())
 
+    # The bump shows once the void pixels count: here they hold class 0.
+    filled = y.masked_fill(y == VOID, 0)
+    plain_all = _fit(model, [(torch.cat([x, torch.zeros_like(bump)], 1), filled)], lik)
+    bumped_all = _fit(model, [(torch.cat([x, bump], 1), filled)], lik)
+
+    # The noise head's blocks are zero either way; the others move.
+    blocks = _dense_blocks(bumped_all)
+    assert any(not torch.allclose(blocks[k], m) for k, m in _dense_blocks(plain_all).items())
+
+    assert not torch.allclose(bumped_all.log_marglik(), plain_all.log_marglik())
+
     # An all-void batch: zero curvature, no NaN.
     void = _fit(two, [(x, torch.full_like(y, VOID))], lik)
 
@@ -501,6 +516,24 @@ class _Large(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.head(torch.tanh(self.body(x)))
+
+
+@pytest.mark.parametrize("class_dim", [1, -1])
+def test_dense_hessian_of_an_empty_batch(class_dim):
+    f, _ = _outputs(class_dim)
+    want = (0, 2 * C * 2, 2 * C * 2)
+
+    dense = NoisyCategorical(class_dim=class_dim).output_hessian(f[:0]).dense()
+
+    assert dense.shape == want
+    assert dense.dtype == f.dtype
+
+
+def test_dense_hessian_of_an_empty_batch_keeps_the_limit():
+    f = torch.zeros(0, 2 * 65, 6, 6)
+
+    with pytest.raises(StructureError, match="MAX_DENSE_EVENT"):
+        NoisyCategorical(class_dim=1).output_hessian(f).dense()
 
 
 @pytest.mark.parametrize(
@@ -991,6 +1024,40 @@ def test_noisy_log_prob_void():
     torch.testing.assert_close(lp, at_zero)
 
     assert torch.isfinite(-lp[y != VOID].mean())
+
+
+def test_noisy_log_prob_docstring_training_loop():
+    """The noise-head loop of the `noisy_log_prob` docstring, an all-void batch included."""
+
+    model = _two_head()
+    head = model.head
+    nn.init.constant_(head.noise.bias, -5.0)
+    x, y = _data()
+    batches = [(x, y), (x, torch.full_like(y, VOID))]
+    before = {k: v.clone() for k, v in model.named_parameters()}
+
+    lik = NoisyCategorical(class_dim=1, ignore_index=VOID)
+    model.requires_grad_(False)
+    head.noise.requires_grad_(True)
+    opt = torch.optim.Adam(head.noise.parameters())
+    steps = 0
+
+    for xb, yb in batches:
+        mask = lik.target_mask(yb)
+
+        if not mask.any():
+            continue  # only void pixels: nothing to learn from
+
+        loss = -lik.noisy_log_prob(model(xb), yb)[mask].mean()
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        steps += 1
+
+    assert steps == 1
+
+    for k, v in model.named_parameters():
+        assert torch.equal(v, before[k]) != k.startswith("head.noise.")
 
 
 @pytest.mark.parametrize(

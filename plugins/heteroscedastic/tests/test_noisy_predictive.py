@@ -511,6 +511,31 @@ def test_noisy_mc_half_precision_computes_in_float32(dtype):
     torch.testing.assert_close(probs.sum(-1), torch.ones(N), atol=1e-5, rtol=0)
 
 
+def test_noisy_mc_projects_a_half_precision_factor_in_float32():
+    """Factor entries near the float16 max: the projection overflows in float16."""
+
+    rank = 4
+    g = _gen(14)
+    mu = torch.zeros(N, 2 * C)
+    mu[:, C:] = -40.0  # sigma = exp(-20)
+    fac = torch.zeros(N, 2 * C, rank)
+    fac[:, :C] = 6e4 * torch.randn(N, C, rank, generator=g).sign()
+    mu, fac = mu.half(), fac.half()
+
+    out = OutputGaussian(mu, FactorCov(fac))
+    probs = NoisyMC(13)(NoisyCategorical(), out, generator=_gen(15)).probs
+
+    assert torch.isfinite(probs).all()
+
+    # The same float16 normals, projected in float32.
+    gen = lk.core.spawn_generator(_gen(15))
+    z = torch.cat([torch.randn(k, rank, generator=gen, dtype=torch.float16) for k in (8, 5)])
+    f = mu.float() + torch.einsum("...r,sr->s...", fac.float(), z.float())
+    want = torch.softmax(f[..., :C], -1).mean(0)
+
+    torch.testing.assert_close(probs, want)
+
+
 def test_noisy_mc_refuses_other_likelihoods():
     g = _gen(11)
     out = OutputGaussian(torch.randn(N, 2 * C, generator=g), FactorCov(torch.randn(N, 2 * C, 2)))

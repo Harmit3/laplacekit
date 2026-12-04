@@ -129,7 +129,7 @@ class _MeanHessian:
         diag = self.inner.diagonal()
         shape = list(diag.shape[1:])
         shape[self.dim - 1 if self.dim > 0 else self.dim] *= 2
-        n, event = diag.shape[0], 2 * diag[0].numel()
+        n, event = diag.shape[0], math.prod(shape)
 
         if event > MAX_DENSE_EVENT:
             raise StructureError(
@@ -137,6 +137,9 @@ class _MeanHessian:
                 f'above MAX_DENSE_EVENT={MAX_DENSE_EVENT}; DenseGGN(fisher="mc") and '
                 f'DiagGGN(fisher="mc") draw targets instead and work at any output size'
             )
+
+        if n == 0:
+            return diag.new_zeros(0, event, event)
 
         # Column i of H is H e_i. vmap over the basis axis keeps the outputs' shape in `mv`.
         basis = torch.eye(event, dtype=diag.dtype, device=diag.device)
@@ -156,7 +159,6 @@ class NoisyCategorical:
     lik = lk.heteroscedastic.NoisyCategorical()  # the model ends with NoisyHead
     post = lk.laplace(model, data, likelihood=lik)  # last_layer: the mean head
     probs = lk.predict(post, x_test).probs  # NoisyMC
-    h = lk.predictive.entropies(lik, lk.sample_outputs(post, x_test, 32))
     ```
 
     The outputs hold two halves of $C$ entries each on the class axis, the mean logits
@@ -183,7 +185,12 @@ class NoisyCategorical:
 
     `lk.predictive.entropies(lik, f)` splits the predictive entropy of output draws `f`
     into an aleatoric part, which holds the logit noise, and an epistemic part. It needs a
-    laplacekit core newer than 1.3.0, whose `entropies` refuses this likelihood.
+    laplacekit core newer than 1.3.0, whose `entropies` refuses this likelihood:
+
+    ```python
+    h = lk.predictive.entropies(lik, lk.sample_outputs(post, x_test, 32))  # after 1.3.0
+    ```
+
     `entropies` splits a plain `lk.Categorical` fit too. The noise head adds only the noise
     that the mean head can't represent, which happens with a simple mean head, such as a
     linear layer on the inputs. The noise head is a point estimate, so off the data it can
@@ -546,10 +553,21 @@ class NoisyCategorical:
         Train the noise head with it, the mean head and body fixed:
 
         ```python
+        lik = lk.heteroscedastic.NoisyCategorical(class_dim=1, ignore_index=255)
         model.requires_grad_(False)
         head.noise.requires_grad_(True)
         opt = torch.optim.Adam(head.noise.parameters())  # the noise head only
-        loss = -lik.noisy_log_prob(model(x), y)[y != 255].mean()  # void pixels left out
+
+        for x, y in data:
+            mask = lik.target_mask(y)  # void pixels left out
+
+            if not mask.any():
+                continue  # only void pixels in this batch
+
+            loss = -lik.noisy_log_prob(model(x), y)[mask].mean()
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
         ```
 
         Without `ignore_index`, take the plain `.mean()`. Hand the optimizer
