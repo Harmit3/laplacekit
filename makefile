@@ -19,7 +19,7 @@ endif
 # laplacekit and each plugin release on their own, each with its own version.
 PACKAGES = laplacekit $(patsubst plugins/%/pyproject.toml,laplacekit-%,$(wildcard plugins/*/pyproject.toml))
 
-.PHONY: sync version test lint fix typecheck imports check docs-reference docs docs-full docs-serve clean
+.PHONY: sync version test lint fix typecheck imports check docs-reference docs docs-full docs-serve docs-pages clean
 
 sync:
 	uv sync --group docs
@@ -83,9 +83,20 @@ docs-full:
 	rm -rf docs/_freeze
 	$(MAKE) docs
 
+# Cloudflare Pages' build for PR previews (`pip install uv && make docs-pages`). Pages render
+# from docs/_freeze/, so nothing executes: only the docs-site group is installed, without
+# torch or the plugins, whose sources quartodoc reads from PYTHONPATH. It gets its own venv,
+# so a local run leaves .venv alone. laplacekit.org itself deploys from docs.yml.
+docs-pages: export UV_PROJECT_ENVIRONMENT = $(CURDIR)/.venv-docs
+docs-pages:
+	uv sync --only-group docs-site --no-install-project
+	PYTHONPATH="$$(echo src plugins/*/src | tr ' ' :)" $(MAKE) docs \
+		UV="uv run --no-sync" QUARTO="uv run --no-sync quarto" \
+		QUARTO_PYTHON=$(CURDIR)/.venv-docs/bin/python
+
 # Live preview with reload, at http://localhost:$(PORT).
 docs-serve: docs-reference docs/node_modules/.package-lock.json
 	$(QUARTO) preview docs --port $(PORT)
 
 clean:
-	rm -rf docs/_site docs/reference docs/objects.json docs/.quarto docs/node_modules .pytest_cache .ruff_cache
+	rm -rf .venv-docs docs/_site docs/reference docs/objects.json docs/.quarto docs/node_modules .pytest_cache .ruff_cache
