@@ -80,6 +80,62 @@ def _mlp(k: int) -> nn.Module:
     return nn.Sequential(nn.Linear(4, 8), nn.Tanh(), nn.Linear(8, k))
 
 
+def _xy_binary() -> tuple[Tensor, Tensor]:
+    g = torch.Generator().manual_seed(0)
+    x = torch.randn(32, 4, generator=g)
+    y = torch.randint(0, 2, (32, 1), generator=g).float()
+
+    return x, y
+
+
+def test_bernoulli_fit_tune_predict(no_float64) -> None:
+    x, y = _xy_binary()
+    post = lk.laplace(_mlp(1), [(x, y)], lk.Bernoulli())
+    probs = lk.predict(post, x).probs
+
+    assert float(post.prior.prior_precision) != 1.0
+    assert probs.dtype == torch.float32
+
+
+@pytest.mark.parametrize("objective", ["brier", "ece", "predictive_nll"])
+def test_bernoulli_objectives(objective) -> None:
+    x, y = _xy_binary()
+    post = lk.laplace(_mlp(1), [(x, y)], lk.Bernoulli(), hyper_tuner=None)
+    fn = getattr(lk.objectives, objective)([(x, y)])
+    want = fn(post)
+
+    with _RaiseOnFloat64():
+        got = fn(post)
+
+    assert torch.equal(got, want)
+
+
+@pytest.mark.parametrize("bad", [-0.5, 1.5])
+def test_bernoulli_target_checks_still_refuse(bad) -> None:
+    x, y = _xy_binary()
+    post = lk.laplace(_mlp(1), [(x, y)], lk.Bernoulli(), hyper_tuner=None)
+    y = y.clone()
+    y[3] = bad
+
+    with pytest.raises(ValueError, match=r"\[0, 1\]"), _RaiseOnFloat64():
+        lk.objectives.brier([(x, y)])(post)
+
+    with pytest.raises(ValueError, match=r"\[0, 1\]"), _RaiseOnFloat64():
+        lk.Bernoulli().check_targets(y)
+
+
+@pytest.mark.parametrize("dtype", [torch.bool, torch.int64, torch.float16])
+def test_bernoulli_check_targets_any_dtype(dtype) -> None:
+    y = torch.tensor([0, 1, 1, 0]).to(dtype)
+
+    with _RaiseOnFloat64():
+        lk.Bernoulli().check_targets(y)
+
+    if dtype != torch.bool:
+        with pytest.raises(ValueError, match=r"got values in \[0.0, 2.0\]"):
+            lk.Bernoulli().check_targets(torch.tensor([0, 2]).to(dtype))
+
+
 def test_probe_double_vjp(no_float64) -> None:
     """The double-VJP check runs without float64, so the probe still finds it."""
 
