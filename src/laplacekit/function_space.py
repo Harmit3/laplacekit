@@ -52,6 +52,7 @@ from laplacekit.core import (
     stat_dtype,
     static,
     tree_map,
+    wide_dtype,
 )
 from laplacekit.data import Data, as_data
 from laplacekit.likelihoods import Gaussian, _can_mask
@@ -702,6 +703,12 @@ def _diagonal_root(hess: core.OutputHessian, f: Tensor) -> Tensor:
     return torch.diag_embed(hess.diagonal().reshape(n, -1).sqrt())
 
 
+def _priority_dtype(draw: torch.device, out: torch.device, /) -> torch.dtype:
+    """The dtype of priorities drawn on `draw` and moved to `out`: both devices must hold it."""
+
+    return torch.float32 if torch.float32 in (wide_dtype(draw), wide_dtype(out)) else torch.float64
+
+
 @pytree
 class _Subset:
     """The pass of `SubsetOfData`: the m examples of smallest uniform priority.
@@ -745,7 +752,8 @@ class _Subset:
 
         n = batch.size
         gen = generator
-        priority = torch.rand(n, generator=gen, dtype=torch.float64, device=gen.device)
+        dtype = _priority_dtype(gen.device, f.device)
+        priority = torch.rand(n, generator=gen, dtype=dtype, device=gen.device)
         keep = torch.argsort(priority, stable=True)[: self.m]
 
         # Only the batch's m smallest can be kept, whatever the merges: roots for those only.
@@ -791,10 +799,12 @@ class SubsetOfData:
 
     It takes one pass, and keeps every input when there are fewer than $m$. Each example
     gets a uniform priority drawn from its batch's generator, and the $m$ smallest are
-    kept, so the subset depends on the fit's seed only. Needs vjp and vmap (the Jacobian at
-    the subset) and the likelihood's output Hessian. Weighted batches are refused. `plan`
-    checks `MAX_SUBSET_ENTRIES` and `MAX_SUBSET_JACOBIAN_ENTRIES` against $m$, the probe's
-    event size and the parameter count, before any data.
+    kept, so the subset depends on the fit's seed only. On a device without float64 (MPS)
+    the priorities are float32, so ties are likelier in large batches; the stable sort keeps
+    the subset deterministic. Needs vjp and vmap (the Jacobian at the subset) and the
+    likelihood's output Hessian. Weighted batches are refused. `plan` checks
+    `MAX_SUBSET_ENTRIES` and `MAX_SUBSET_JACOBIAN_ENTRIES` against $m$, the probe's event
+    size and the parameter count, before any data.
 
     Args:
         n_subset: The subset size $m$, at least 1.

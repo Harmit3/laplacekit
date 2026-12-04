@@ -645,7 +645,8 @@ class Bernoulli:
             y: The batch's targets.
         """
 
-        t = cast(Tensor, y).to(torch.float64)
+        # In the targets' own dtype: comparing with 0 and 1 is exact, and MPS has no float64.
+        t = cast(Tensor, y)
 
         if t.numel() and not bool(((t >= 0) & (t <= 1)).all()):
             raise ValueError(

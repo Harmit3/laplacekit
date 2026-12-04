@@ -977,3 +977,18 @@ def test_wrong_size_diagonal_points_at_the_subset_and_expand() -> None:
             prior=Diagonal(torch.ones(size)),
             hyper_tuner=None,
         )
+
+
+def test_diagonal_expand_follows_the_parameters_device(monkeypatch) -> None:
+    """The expanded vector sits on the parameters' device, as the curvature does (#58).
+
+    Meta tensors stand in for a GPU; they hold no values, so the positivity check is off.
+    """
+
+    monkeypatch.setattr(lk.priors, "_as_precision", lambda value, what: torch.as_tensor(value))
+    params = {"a.weight": torch.zeros(2, 3, device="meta"), "a.bias": torch.zeros(2, device="meta")}
+    lam = Diagonal(2.0).expand(params).prior_precision
+
+    assert lam.device.type == "meta"
+    assert lam.shape == (8,)
+    assert lam.dtype == torch.get_default_dtype()

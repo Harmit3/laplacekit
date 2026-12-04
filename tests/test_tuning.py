@@ -595,3 +595,119 @@ def test_late_sigma_next_to_fit_time_leaf_still_tunes() -> None:
 
     assert float(out.likelihood.sigma) != 0.5
     assert torch.equal(out.likelihood.shift, post.likelihood.shift)
+
+
+# Tuned values of `_large_blr(torch.float32, n=1000)` by `MarginalLikelihood()`: the prior
+# precisions, then sigma. Bit for bit on Linux; BLAS libraries differ in the last bits, so
+# the check is relative. float32 logs move them by about 1%.
+_PINNED_FLOAT32 = {
+    "isotropic": ([16.90631866455078], 1.0937466621398926),
+    "diagonal": (
+        [8.185089111328125, 22.572837829589844, 92.16636657714844],
+        1.0937014818191528,
+    ),
+    "layerwise": (
+        [8.185089111328125, 22.572837829589844, 92.16636657714844],
+        1.0937014818191528,
+    ),
+}
+
+
+def _with_prior(post, kind: str):
+    ones = torch.ones(3, dtype=post.n_data.dtype)
+
+    if kind == "diagonal":
+        return dataclasses.replace(post, prior=Diagonal(ones))
+
+    if kind == "layerwise":
+        return dataclasses.replace(
+            post, prior=Layerwise({"fc": ones}), curvature=BlockDiag({"fc": post.curvature})
+        )
+
+    return post
+
+
+@pytest.mark.parametrize("kind", ["isotropic", "diagonal", "layerwise"])
+def test_tune_on_cpu_is_pinned(kind) -> None:
+    """On CPU the objective sees 0-dim leaves in float64, and the tuned values hold."""
+
+    post = _with_prior(_large_blr(torch.float32, n=1000), kind)
+    seen: list[tuple[int, torch.dtype]] = []
+
+    def objective(p) -> Tensor:
+        seen.extend((t.ndim, t.dtype) for t in tree_leaves(hyperparameters(p)))
+        return neg_log_marglik(p)
+
+    out = lk.tune(post, lk.Minimize(objective))
+    lams, sigma = _PINNED_FLOAT32[kind]
+
+    assert {(n, d) for n, d in seen} == (
+        {(0, F64)} if kind == "isotropic" else {(0, F64), (1, torch.float32)}
+    )
+    torch.testing.assert_close(
+        torch.cat([t.flatten() for t in tree_leaves(out.prior.prior_precision)]),
+        torch.tensor(lams),
+        rtol=1e-4,
+        atol=0.0,
+    )
+    assert float(out.likelihood.sigma) == pytest.approx(sigma, rel=1e-4)
+
+
+@pytest.mark.parametrize("kind", ["isotropic", "diagonal", "layerwise"])
+def test_tune_without_float64_feeds_no_float64(kind, monkeypatch) -> None:
+    """On a device without float64 (MPS), no hyperparameter the objective sees is float64.
+
+    The float64 learned sigma of `lk.Gaussian()` included. CPU stands in for MPS here.
+    """
+
+    from laplacekit.core import curvature
+
+    post = _with_prior(_large_blr(torch.float32, n=1000), kind)
+    post = dataclasses.replace(post, likelihood=Gaussian())
+    want = lk.tune(post, lk.MarginalLikelihood())
+
+    monkeypatch.setattr(curvature, "_NO_FLOAT64", frozenset({"cpu", "mps"}))
+    seen: list[torch.dtype] = []
+
+    def objective(p) -> Tensor:
+        seen.extend(t.dtype for t in hyperparameters(p).values())
+        return neg_log_marglik(p)
+
+    got = lk.tune(post, lk.Minimize(objective))
+
+    assert seen and F64 not in seen
+    assert post.likelihood.sigma.dtype == got.likelihood.sigma.dtype == F64
+    assert [(t.dtype, t.device) for t in _tensors(got)] == [
+        (t.dtype, t.device) for t in _tensors(post)
+    ]
+
+    # float32 logs resolve the flat optimum of a float32 marglik less finely.
+    for a, b in zip(_tensors(got.prior), _tensors(want.prior), strict=True):
+        torch.testing.assert_close(a, b, rtol=0.02, atol=0.0)
+
+    # sigma is sharper, but float32 logs still stop about 1e-4 away on some CPUs (CI).
+    torch.testing.assert_close(got.likelihood.sigma, want.likelihood.sigma, rtol=1e-3, atol=0.0)
+
+
+@pytest.mark.parametrize("narrow", [False, True])
+def test_lbfgs_tolerances_follow_the_logs_dtype(narrow, monkeypatch) -> None:
+    """float64 logs keep their tolerances; float32 ones stop at a change they can resolve."""
+
+    from laplacekit.core import curvature
+
+    if narrow:
+        monkeypatch.setattr(curvature, "_NO_FLOAT64", frozenset({"cpu", "mps"}))
+
+    seen: list[tuple[torch.dtype, float, float]] = []
+    lbfgs = torch.optim.LBFGS
+
+    def spy(params, **kw):
+        seen.append((params[0].dtype, kw["tolerance_grad"], kw["tolerance_change"]))
+        return lbfgs(params, **kw)
+
+    monkeypatch.setattr(torch.optim, "LBFGS", spy)
+    lk.tune(_large_blr(torch.float32, n=1000), lk.MarginalLikelihood(n_steps=3))
+    eps = torch.finfo(torch.float32).eps
+
+    assert seen
+    assert all(s == ((torch.float32, 1e-9, eps) if narrow else (F64, 1e-9, 1e-12)) for s in seen)

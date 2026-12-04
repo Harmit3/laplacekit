@@ -239,15 +239,17 @@ class Diagonal:
 
         Returns:
             `self` when the precision is already a vector, else a copy whose precision is
-            the scalar repeated over all entries of `params`.
+            the scalar repeated over all entries of `params`, on their device.
         """
 
         if self.prior_precision.ndim > 0:
             return self
 
         size = sum(x.numel() for x in params.values())
+        device = next(iter(params.values()), self.prior_precision).device
+        lam = self.prior_precision.expand(size).to(device=device, copy=True)
 
-        return replace(self, prior_precision=self.prior_precision.expand(size).clone())
+        return replace(self, prior_precision=lam)
 
     def _vector(self, size: int) -> Tensor:
         lam = self.prior_precision

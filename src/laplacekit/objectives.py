@@ -268,12 +268,11 @@ def _check_targets(name: str, p: Tensor, classes: bool, y: Tensor) -> None:
             f"{tuple(p.shape)}, got {tuple(y.shape)}"
         )
 
-    t = y.to(torch.float64)
-
-    if t.numel() and not bool(((t >= 0) & (t <= 1)).all()):
+    # In the targets' own dtype: comparing with 0 and 1 is exact, and MPS has no float64.
+    if y.numel() and not bool(((y >= 0) & (y <= 1)).all()):
         raise ValueError(
             f"{name} needs Bernoulli targets in [0, 1], got values in "
-            f"[{float(t.min())}, {float(t.max())}]"
+            f"[{float(y.min())}, {float(y.max())}]"
         )
 
 

@@ -27,6 +27,7 @@ from laplacekit.core.curvature import (
     chain,
     per_block,
     stat_dtype,
+    wide_dtype,
 )
 from laplacekit.core.fit import (
     CurvatureFit,
@@ -204,6 +205,7 @@ __all__ = [
     "chain",
     "per_block",
     "stat_dtype",
+    "wide_dtype",
     "detach_leaves",
     "HasLikelihood",
     "HasPrior",

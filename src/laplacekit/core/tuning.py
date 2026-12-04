@@ -18,6 +18,7 @@ from torch import Tensor
 from typing_extensions import TypeAliasType, TypeVar
 
 from laplacekit.core._pytree import tree_leaves, tree_leaves_with_path, tree_map
+from laplacekit.core.curvature import wide_dtype
 from laplacekit.core.likelihoods import Likelihood, LikelihoodTree, unit
 from laplacekit.core.posteriors import Prior, TunablePrior
 from laplacekit.core.types import Batch, StructureError
@@ -302,12 +303,39 @@ def replace_leaves(tree: P, old: tuple[Tensor, ...], new: tuple[Tensor, ...]) ->
     return cast(P, tree_map(swap, tree))
 
 
+def _lbfgs_tolerances(dtype: torch.dtype) -> tuple[float, float]:
+    """L-BFGS's `tolerance_grad` and `tolerance_change` for logs in `dtype`.
+
+    float64 takes 1e-9 and 1e-12. A change of 1e-12 is below float32's resolution, so
+    float32 logs (on MPS) stop at a change of its machine epsilon. The gradient's tolerance
+    stays: its scale is the objective's, and a flat one (a per-example average) has small
+    gradients far from the optimum.
+    """
+
+    if dtype == torch.float64:
+        return 1e-9, 1e-12
+
+    return 1e-9, torch.finfo(dtype).eps
+
+
 _RESTARTS = 4
 """How often `minimize_on_logs` starts L-BFGS again after a failed trial point."""
 
 
 class _TrialFailed(Exception):
     """The objective failed, or was not finite, at an L-BFGS trial point."""
+
+
+def _tuning_dtype(posterior: object) -> torch.dtype:
+    """The dtype of the logs: float64, or float32 when a tensor of the posterior is on MPS.
+
+    MPS has no float64, and a float64 leaf breaks the backward pass there, even one on the CPU.
+    """
+
+    devices = {t.device for t in tree_leaves(posterior) if isinstance(t, Tensor)}
+    narrow = any(wide_dtype(d) == torch.float32 for d in devices)
+
+    return torch.float32 if narrow else torch.float64
 
 
 def minimize_on_logs(
@@ -327,7 +355,7 @@ def minimize_on_logs(
     statistic, like the data fit of the marginal likelihood, then compute in float64, so
     a float32 posterior whose objective is in the millions still resolves small steps. A
     larger leaf in float64 would turn its operator float64 and break products with the
-    float32 posterior.
+    float32 posterior. A posterior on MPS, which has no float64, uses float32 instead.
 
     Args:
         posterior: The posterior, already detached (`detach_leaves`).
@@ -352,15 +380,17 @@ def minimize_on_logs(
         if not bool((t > 0).all()):
             raise ValueError(f"{what} needs positive hyperparameters, but {name} is not")
 
-    logs = [t.to(torch.float64).log().requires_grad_() for t in old]
+    wide = _tuning_dtype(posterior)
+    tol_grad, tol_change = _lbfgs_tolerances(wide)
+    logs = [t.to(wide).log().requires_grad_() for t in old]
     # Hyperparameter objectives are smooth and low-dimensional; a first-order method with a
     # fixed step stalls far from the optimum when started a few decades away.
     opt = torch.optim.LBFGS(
         logs,
         lr=lr,
         max_iter=n_steps,
-        tolerance_grad=1e-9,
-        tolerance_change=1e-12,
+        tolerance_grad=tol_grad,
+        tolerance_change=tol_change,
         line_search_fn="strong_wolfe",
     )
 
@@ -433,8 +463,8 @@ def minimize_on_logs(
                 logs,
                 lr=lr / 10 ** (attempt + 1),
                 max_iter=n_steps - used,
-                tolerance_grad=1e-9,
-                tolerance_change=1e-12,
+                tolerance_grad=tol_grad,
+                tolerance_change=tol_change,
                 line_search_fn="strong_wolfe",
             )
 
