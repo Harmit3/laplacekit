@@ -173,8 +173,8 @@ class NoisyCategorical:
     $\log \sigma^2$ in `lk.sample_outputs`, `lk.predictive.entropies` and
     `lk.WeightSamples`, and inflates the epistemic part. `NoisyMC` reads $\sigma$ from
     the output mean, so it is not affected. The default subset, `last_layer`, takes the
-    mean head alone. To fit more, list the parts without the noise head, as in
-    `subset=lk.subsets.named("body.*", "head.mean.*")`.
+    mean head alone. To fit more, list the parts without the noise head: for a model
+    with `body` and `head` attributes, `subset=lk.subsets.named("body.*", "head.mean.*")`.
 
     Give the noise head a low initial bias, such as
     `nn.init.constant_(head.noise.bias, -5.0)`, so that before training it adds almost no
