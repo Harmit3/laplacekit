@@ -374,6 +374,7 @@ def test_in_depth_models_have_reward_after_language_models():
         {"text": "Language models", "href": "examples/llm.py"},
         {"text": "Reward models", "href": "examples/reward.py"},
         {"text": "Diffusion models", "href": "examples/diffusion.py"},
+        {"text": "Semantic segmentation", "href": "examples/segmentation.py"},
     ]
 
 

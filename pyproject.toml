@@ -90,6 +90,8 @@ docs = [
   "nbformat>=5",
   "nbclient>=0.10",
   "scikit-learn>=1.9.1",
+  "scipy>=1.13",
+  "pillow>=10",
   "laplacekit-transformers",
   "laplacekit-diffusers",
   "laplacekit-subnet",

@@ -1946,10 +1946,13 @@ docs = [
     { name = "nbclient" },
     { name = "nbformat" },
     { name = "peft" },
+    { name = "pillow" },
     { name = "pyyaml" },
     { name = "quarto-cli" },
     { name = "quartodoc" },
     { name = "scikit-learn" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "torchvision", version = "0.29.2", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
     { name = "torchvision", version = "0.29.2+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
 ]
@@ -2025,10 +2028,12 @@ docs = [
     { name = "nbclient", specifier = ">=0.10" },
     { name = "nbformat", specifier = ">=5" },
     { name = "peft", specifier = ">=0.21.3" },
+    { name = "pillow", specifier = ">=10" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "quarto-cli", specifier = ">=1.10" },
     { name = "quartodoc", specifier = ">=0.9" },
     { name = "scikit-learn", specifier = ">=1.9.1" },
+    { name = "scipy", specifier = ">=1.13" },
     { name = "torchvision", specifier = ">=0.29.1", index = "https://download.pytorch.org/whl/cpu" },
 ]
 docs-site = [
