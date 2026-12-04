@@ -310,6 +310,17 @@ class _TrialFailed(Exception):
     """The objective failed, or was not finite, at an L-BFGS trial point."""
 
 
+def _tuning_dtype(posterior: object) -> torch.dtype:
+    """The dtype of the logs: float64, or float32 when the posterior has a tensor on MPS.
+
+    MPS has no float64, and a float64 leaf breaks the backward pass there, even one on the CPU.
+    """
+
+    on_mps = any(isinstance(t, Tensor) and t.device.type == "mps" for t in tree_leaves(posterior))
+
+    return torch.float32 if on_mps else torch.float64
+
+
 def minimize_on_logs(
     posterior: P,
     objective: Objective[P],
@@ -327,7 +338,7 @@ def minimize_on_logs(
     statistic, like the data fit of the marginal likelihood, then compute in float64, so
     a float32 posterior whose objective is in the millions still resolves small steps. A
     larger leaf in float64 would turn its operator float64 and break products with the
-    float32 posterior.
+    float32 posterior. A posterior on MPS, which has no float64, uses float32 instead.
 
     Args:
         posterior: The posterior, already detached (`detach_leaves`).
@@ -352,7 +363,8 @@ def minimize_on_logs(
         if not bool((t > 0).all()):
             raise ValueError(f"{what} needs positive hyperparameters, but {name} is not")
 
-    logs = [t.to(torch.float64).log().requires_grad_() for t in old]
+    wide = _tuning_dtype(posterior)
+    logs = [t.to(wide).log().requires_grad_() for t in old]
     # Hyperparameter objectives are smooth and low-dimensional; a first-order method with a
     # fixed step stalls far from the optimum when started a few decades away.
     opt = torch.optim.LBFGS(
