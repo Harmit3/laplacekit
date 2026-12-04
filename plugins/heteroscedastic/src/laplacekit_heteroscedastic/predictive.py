@@ -255,9 +255,10 @@ class NoisyMC:
     Two setups raise an error. Sampled outputs with fewer than `n_samples` draws raise
     `ValueError`: pass as many to `lk.Linearized`, as in
     `lk.Linearized(link=NoisyMC(100), n_samples=100)`, or lower `n_samples` on the link.
-    A fit whose subset misses the mean head raises `StructureError`, because no output
-    draw moves the mean logits. This happens with a subset that names the noise head, or
-    on laplacekit 1.3.0 when the noise head runs last. Name the mean head instead, as in
+    A fit whose subset holds the noise head but misses the mean head raises
+    `StructureError`: its draws move the log-variances but never the mean logits. This
+    happens with a subset that names the noise head, or on laplacekit 1.3.0 when the noise
+    head runs last. Name the mean head instead, as in
     `subset=lk.subsets.named("head.mean.*")`.
 
     Args:
@@ -307,7 +308,8 @@ class NoisyMC:
         Raises:
             CapabilityError: `lik` is not a `NoisyCategorical`.
             StructureError: The output mean is not shaped as `check_outputs` needs, or
-                no draw moves the mean logits: the fitted subset misses the mean head.
+                the draws move the log-variances but never the mean logits: the fitted
+                subset holds the noise head and misses the mean head.
             ValueError: The outputs are a `SampleCov` with fewer than `n_samples` draws.
         """
 
@@ -329,10 +331,13 @@ class NoisyMC:
 
         total = torch.zeros_like(mean)
         moved = torch.zeros((), dtype=torch.bool, device=f.device)
+        noise_moved = torch.zeros((), dtype=torch.bool, device=f.device)
 
         for chunk in _output_draws(out.cov, self.n_samples, gen):
-            delta = chunk.chunk(2, axis)[0].to(mean.dtype).movedim(axis, -1)
+            halves = chunk.chunk(2, axis)
+            delta = halves[0].to(mean.dtype).movedim(axis, -1)
             moved = moved | (delta != 0).any()
+            noise_moved = noise_moved | (halves[1] != 0).any()
 
             eps = torch.randn(
                 delta.shape, generator=noise_gen, dtype=mean.dtype, device=noise_gen.device
@@ -340,12 +345,15 @@ class NoisyMC:
             logits = mean + delta + sigma * eps.to(f.device)
             total = total + torch.softmax(logits, -1).sum(0)
 
-        if not moved:
+        # Draws that move the log-variances but never the mean logits come from a fit of
+        # the noise head alone. Draws that move nothing (a mean head on all-zero features,
+        # say) just carry no epistemic part.
+        if not moved and noise_moved:
             raise StructureError(
-                "NoisyMC: the posterior does not move the mean logits (every output draw is "
-                "zero on them), so the fitted subset misses the mean head and the prediction "
-                "would have no epistemic part. lk.subsets.last_layer on laplacekit 1.3.0 "
-                "takes the module that runs last, which may be the noise head. Fit with the "
+                "NoisyMC: the posterior moves the log-variances but never the mean logits, "
+                "so the fitted subset holds the noise head and misses the mean head, and the "
+                "prediction would have no epistemic part. lk.subsets.last_layer on laplacekit "
+                "1.3.0 takes the module that runs last, which may be the noise head. Fit with the "
                 'mean head named, subset=lk.subsets.named("<head>.mean.*")'
             )
 

@@ -252,6 +252,35 @@ def test_noisy_mc_raises_when_mean_head_is_not_fitted(kind, n_samples):
     assert "subset=" in str(e.value)
 
 
+def test_noisy_mc_allows_draws_that_never_move():
+    """No output draw moves any logit: no epistemic part, which is not a missed mean head.
+
+    A fitted, bias-free mean head on all-zero features gives such draws, so `NoisyMC`
+    must predict (the noise alone), not refuse.
+    """
+
+    mu = torch.zeros(3, 8, dtype=DT)
+    mu[:, 4:] = -2.0
+    out = OutputGaussian(mu, SampleCov(torch.zeros(20, 3, 8, dtype=DT)))
+
+    probs = NoisyMC(20)(NoisyCategorical(), out, generator=_gen(5)).probs
+
+    assert torch.isfinite(probs).all()
+    torch.testing.assert_close(probs.sum(-1), torch.ones(3, dtype=DT))
+
+
+def test_noisy_mc_refuses_draws_that_move_only_the_noise_logits():
+    """Draws that move the log-variances but never the mean logits: a noise-only fit."""
+
+    g = torch.Generator().manual_seed(6)
+    draws = torch.zeros(20, 3, 8, dtype=DT)
+    draws[..., 4:] = torch.randn(20, 3, 4, generator=g, dtype=DT)
+    out = OutputGaussian(torch.zeros(3, 8, dtype=DT), SampleCov(draws))
+
+    with pytest.raises(StructureError, match="subset="):
+        NoisyMC(20)(NoisyCategorical(), out, generator=_gen(5))
+
+
 def test_noisy_mc_sample_cov_and_chunks():
     post, x = _post()
     method = lk.Linearized(n_samples=20)
