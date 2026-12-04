@@ -40,7 +40,7 @@
 # $$
 #
 # with $\theta_*$ the published weights, $\lambda$ the prior precision, $N$ the number of training images, and $G$ the diagonal of the generalized Gauss-Newton matrix (GGN), averaged over the images.
-# One image has $C h w \approx 2.5$ million outputs, and the exact GGN needs a backward pass for each of them.
+# One image has $C h w \approx 2.5$ million outputs, and computed through autograd, the exact GGN needs a backward pass for each of them.
 # So we use the Monte Carlo Fisher instead.
 # It draws labels $\hat y^{(s)} \sim p(y \mid x, \theta_*)$ from the model itself, and averages the squared gradients of $\log p(\hat y^{(s)} \mid x, \theta)$ over $S = 32$ draws.
 # For a model with this many outputs, this is what **laplacekit** uses by default.
@@ -161,7 +161,9 @@ for k, v in raw_fit.items():
 
 # %%
 tab20 = plt.get_cmap("tab20").colors
-palette = tab20[::2] + tab20[1::2]  # the ten dark shades first
+palette = [  # the dark shades first, no greys, which would read as void
+    c for k, c in enumerate(tab20[::2] + tab20[1::2]) if k not in (7, 17)
+]
 colors = {}
 
 
@@ -249,8 +251,8 @@ print(post_ml)
 #
 # ## Choosing the prior precision
 #
-# Only 6 of the 150 classes appear in image 2.
-# The weights of the other 144 classes get almost no curvature from it, so their posterior variance stays close to the prior's $1 / \lambda$.
+# Only 6 of the 150 classes appear in image 2, and the model gives most of the others almost no probability there.
+# The curvature follows the predicted probabilities, so the weights of those classes get almost none from image 2, and their posterior variance stays close to the prior's $1 / \lambda$.
 # Over most of the last layer, then, $\lambda$ alone sets the width of the posterior, and the marginal likelihood of one image has little to say about it.
 # We will see below that at its $\lambda$, the Laplace predictive has a worse NLL than the MAP model on every image.
 #
@@ -334,7 +336,7 @@ print("chosen lambda:", float(post_swap.prior.prior_precision))
 # The helper `maps` runs one image through the MAP model and through the posterior.
 # `lk.predict(post, x).probs` is `[N, h, w, C]`, with the classes last.
 # `lk.sample_outputs(post, x, 32)` returns `[S, N, C, h, w]`, with the classes on the model's axis, and `lk.predictive.entropies` turns them into the three maps, each `[N, h, w]`.
-# We call it with one image at a time, since the 32 draws of one image already take about 300 MB.
+# We call it with one image at a time: in our runs, two images in one call took about 6.6 GB of memory.
 # We also keep the predictive at the marginal-likelihood $\lambda$, for the table further down.
 
 
@@ -372,15 +374,13 @@ def upsample(t, image):
 
 
 radii = [0, 3, 6]
+shifted = {(i, r): blur(im, r) for i, im in enumerate(images) for r in radii}
 results = {}
 
-for i, image in enumerate(images):
-    for r in radii:
-        p_map, p_lap, h = maps(post, blur(image, r))
-        p_ml = lk.predict(
-            post_ml, processor(blur(image, r), return_tensors="pt")
-        )
-        results[i, r] = (p_map, p_lap, p_ml.probs[0], h)
+for (i, r), image in shifted.items():
+    p_map, p_lap, h = maps(post, image)
+    p_ml = lk.predict(post_ml, processor(image, return_tensors="pt"))
+    results[i, r] = (p_map, p_lap, p_ml.probs[0], h)
 
 # %% [markdown]
 # For the figures, `F.interpolate` upsamples the class probabilities and the entropy maps to the image's size, bilinearly, and the prediction is the argmax of the upsampled probabilities.
@@ -401,7 +401,7 @@ def show(i):
             upsample(e[0], image).numpy()
             for e in (h.total, h.aleatoric, h.epistemic)
         ]
-        rows.append((blur(image, r), pred, hs))
+        rows.append((shifted[i, r], pred, hs))
 
     ids = {int(c) for _, pred, _ in rows for c in np.unique(pred)}
     ids |= {int(c) for c in np.unique(y) if c != 255}
@@ -459,6 +459,7 @@ show(1)
 # The table puts numbers on the figures.
 # We compute them at the logits' resolution, $128 \times 128$, and leave the void pixels out.
 # For each image and blur, it has the MAP pixel accuracy, the NLL per pixel of the MAP model and of the Laplace predictive at both $\lambda$s, and the mean epistemic entropy, over all pixels and over the wrong and the right ones.
+# The clean rows are no test set: image 2 is the one we fitted on, and image 1 the one that chose $\lambda$.
 # The last three columns ask whether an uncertainty ranks the MAP model's errors: the AUROC of error detection by the MAP model's entropy, and by the total and epistemic entropy at $\lambda = 30$.
 # The AUROC is the probability that a wrong pixel scores above a right one, ties counting one half.
 # With about 16,000 pixels per image, we compute it from ranks instead of from all pairs.
@@ -490,8 +491,8 @@ def nll(p, y):
 print(
     f"{'image':<6}{'blur':>5}{'acc':>7}"
     f"{'NLL MAP':>9}{'marglik':>9}{'held-out':>9}"
-    f"{'epi':>8}{'wrong':>8}{'right':>8}"
-    f"{'AUROC MAP':>11}{'total':>7}{'epi':>7}"
+    f"{'epi mean':>9}{'epi wrong':>10}{'epi right':>10}"
+    f"{'AUROC MAP':>10}{'AUROC tot':>10}{'AUROC epi':>10}"
 )
 
 for (i, r), (p_map, p_lap, p_ml, h) in results.items():
@@ -505,14 +506,32 @@ for (i, r), (p_map, p_lap, p_ml, h) in results.items():
     print(
         f"{i + 1:<6}{r:>5}{float((~wrong).float().mean()):7.3f}"
         f"{nll(p_map, y):9.3f}{nll(p_ml, y):9.3f}{nll(p_lap, y):9.3f}"
-        f"{float(epi.mean()):8.4f}"
-        f"{float(epi[wrong].mean()):8.4f}{float(epi[~wrong].mean()):8.4f}"
-        f"{auroc(entropy(p_map), wrong):11.3f}{auroc(total, wrong):7.3f}"
-        f"{auroc(epi, wrong):7.3f}"
+        f"{float(epi.mean()):9.4f}"
+        f"{float(epi[wrong].mean()):10.4f}{float(epi[~wrong].mean()):10.4f}"
+        f"{auroc(entropy(p_map), wrong):10.3f}{auroc(total, wrong):10.3f}"
+        f"{auroc(epi, wrong):10.3f}"
     )
 
 # %% [markdown]
-# In image 1, the MAP model labels most of the building "house", one of ADE20K's 150 classes too, and this alone holds its accuracy at 0.619.
+# One count to go with the table: how many of clean image 1's pixels are building labelled house?
+
+# %%
+y = batches[0].targets[0]
+pred = results[0, 0][0].argmax(-1)
+building, house = (model.config.label2id[k] for k in ("building", "house"))
+valid = y != 255
+
+print(
+    f"wrong:                     {float((pred != y)[valid].float().mean()):.3f}"
+)
+print(
+    "building predicted house:  "
+    f"{float(((y == building) & (pred == house))[valid].float().mean()):.3f}"
+)
+
+# %% [markdown]
+# In image 1, the MAP model labels most of the building "house", one of ADE20K's 150 classes too, and its accuracy is 0.619.
+# Building pixels labelled house make up 0.319 of the image, out of the 0.381 it gets wrong.
 # Blur of radius 3 lowers the accuracy a little, to 0.596.
 # At radius 6, the model calls the building a building, and its accuracy rises to 0.906.
 # On image 2, the accuracy falls in steps, from 0.895 to 0.839 and 0.203.
@@ -529,7 +548,7 @@ for (i, r), (p_map, p_lap, p_ml, h) in results.items():
 # There, the MAP entropy ranks the errors below chance, at 0.347, so the model is surest where it is wrong.
 # The epistemic entropy still ranks them at 0.834, while the total entropy, at 0.275, inherits the aleatoric part's ordering.
 #
-# The NLL tells the same story as on the [language-model page](llm.py).
+# Laplace does not improve the NLL anywhere.
 # At $\lambda = 30$, the Laplace predictive is at most 0.002 better than MAP, and worse under the heaviest blur: 0.644 against 0.634 on image 1, and 4.351 against 4.082 on image 2.
 # At the marginal-likelihood $\lambda$, it is worse than MAP in every row, from 0.775 against 0.762 on clean image 1 to 5.385 against 4.082 on the collapsed image.
 #
