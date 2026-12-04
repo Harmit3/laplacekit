@@ -8,6 +8,7 @@ of `NoisyCategorical`, draws both the output noise and the logit noise.
 """
 
 import math
+import warnings
 from collections.abc import Iterator
 from typing import cast
 
@@ -23,7 +24,6 @@ from laplacekit.core import (
     OutputCov,
     OutputGaussian,
     SampleCov,
-    StructureError,
     pytree,
     spawn_generator,
     static,
@@ -248,18 +248,21 @@ class NoisyMC:
     `NoisyCategorical.distribution`.
 
     Sampled outputs (`lk.core.SampleCov`) and factored ones (`lk.core.FactorCov`) are
-    drawn at most 8 at a time, so memory does not grow with `n_samples`. Any other output
+    drawn at most 8 at a time. Without gradients, memory does not grow with `n_samples`;
+    with gradients, autograd keeps each chunk's results until backward. Any other output
     covariance is drawn all at once, as in core's `MC` link. The computation runs in the
-    outputs' dtype, float32 for half precision.
+    outputs' dtype, float32 for half precision, and averages the probabilities in log
+    space, so tiny ones stay finite.
 
-    Two setups raise an error. Sampled outputs with fewer than `n_samples` draws raise
-    `ValueError`: pass as many to `lk.Linearized`, as in
-    `lk.Linearized(link=NoisyMC(100), n_samples=100)`, or lower `n_samples` on the link.
-    A fit whose subset holds the noise head but misses the mean head raises
-    `StructureError`: its draws move the log-variances but never the mean logits. This
-    happens with a subset that names the noise head, or on laplacekit 1.3.0 when the noise
-    head runs last. Name the mean head instead, as in
-    `subset=lk.subsets.named("head.mean.*")`.
+    Sampled outputs with fewer than `n_samples` draws raise `ValueError`: pass as many to
+    `lk.Linearized`, as in `lk.Linearized(link=NoisyMC(100), n_samples=100)`, or lower
+    `n_samples` on the link. Draws that move the log-variances but never the mean logits
+    give a `UserWarning`, and the prediction has no epistemic part. A fit whose subset
+    holds the noise head but misses the mean head does this: a subset that names the noise
+    head, or `lk.subsets.last_layer` on laplacekit 1.3.0 when the noise head runs last.
+    Name the mean head instead, as in `subset=lk.subsets.named("head.mean.*")`. The link
+    can't see the subset, so a fit of both heads whose mean logits don't move (a bias-free
+    mean head on all-zero features, say) warns too.
 
     Args:
         n_samples: The number of draws $S$. When the outputs are sampled, they must hold
@@ -307,10 +310,12 @@ class NoisyMC:
 
         Raises:
             CapabilityError: `lik` is not a `NoisyCategorical`.
-            StructureError: The output mean is not shaped as `check_outputs` needs, or
-                the draws move the log-variances but never the mean logits: the fitted
-                subset holds the noise head and misses the mean head.
+            StructureError: The output mean is not shaped as `check_outputs` needs.
             ValueError: The outputs are a `SampleCov` with fewer than `n_samples` draws.
+
+        Warns:
+            UserWarning: The draws move the log-variances but never the mean logits, as
+                when the fitted subset holds the noise head and misses the mean head.
         """
 
         if not isinstance(lik, NoisyCategorical):
@@ -329,7 +334,9 @@ class NoisyMC:
         gen = spawn_generator(generator, device=f.device)
         noise_gen = spawn_generator(generator, device=f.device)
 
-        total = torch.zeros_like(mean)
+        # Log-probabilities combined in log space, so tiny ones don't underflow to zero.
+        total = torch.full_like(mean, -math.inf)
+        count = 0
         moved = torch.zeros((), dtype=torch.bool, device=f.device)
         noise_moved = torch.zeros((), dtype=torch.bool, device=f.device)
 
@@ -343,22 +350,26 @@ class NoisyMC:
                 delta.shape, generator=noise_gen, dtype=mean.dtype, device=noise_gen.device
             )
             logits = mean + delta + sigma * eps.to(f.device)
-            total = total + torch.softmax(logits, -1).sum(0)
+            chunk_total = torch.log_softmax(logits, -1).logsumexp(0)
+            total = torch.logaddexp(total, chunk_total)
+            count += delta.shape[0]
 
-        # Draws that move the log-variances but never the mean logits come from a fit of
-        # the noise head alone. Draws that move nothing (a mean head on all-zero features,
-        # say) just carry no epistemic part.
+        # Draws that move the log-variances but never the mean logits usually come from a
+        # fit of the noise head alone. The link can't see the subset: a fit of both heads
+        # whose mean logits don't move (a bias-free mean head on all-zero features, say)
+        # looks the same, so this warns rather than refuses.
         if not moved and noise_moved:
-            raise StructureError(
+            warnings.warn(
                 "NoisyMC: the posterior moves the log-variances but never the mean logits, "
-                "so the fitted subset holds the noise head and misses the mean head, and the "
-                "prediction would have no epistemic part. lk.subsets.last_layer on laplacekit "
-                "1.3.0 takes the module that runs last, which may be the noise head. Fit with the "
-                'mean head named, subset=lk.subsets.named("<head>.mean.*")'
+                "so the prediction has no epistemic part. Most likely the fitted subset holds "
+                "the noise head and misses the mean head; lk.subsets.last_layer on laplacekit "
+                "1.3.0 takes the module that runs last, which may be the noise head. Fit with "
+                'the mean head named, subset=lk.subsets.named("<head>.mean.*")',
+                UserWarning,
+                stacklevel=2,
             )
 
-        # Logits rather than probs: torch normalizes them itself, with no simplex tolerance.
-        return TorchCategorical(logits=total.log())
+        return TorchCategorical(logits=total - math.log(count))
 
     def _check_draws(self, cov: OutputCov) -> None:
         """Refuse a `SampleCov` with fewer than `n_samples` draws, naming the fix."""

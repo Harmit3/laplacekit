@@ -446,26 +446,29 @@ class NoisyCategorical:
         """
 
         mean, sigma = self._halves(f)
-        g = torch.Generator().manual_seed(self.seed)
+        g = torch.Generator(device="cpu").manual_seed(self.seed)
         row = (1, *mean.shape[1:])
 
         def draw() -> Tensor:
-            eps = torch.randn(row, generator=g, dtype=mean.dtype)
+            # Pinned to the CPU, the generator's device, whatever the default device is.
+            eps = torch.randn(row, generator=g, dtype=mean.dtype, device="cpu")
 
             return eps.to(mean.device)
 
-        # Accumulate one draw at a time, so memory stays at a few tensors the size of f.
-        total = torch.zeros_like(mean)
+        # Log-probabilities combined in log space, so tiny ones don't underflow to zero.
+        # One draw at a time: without gradients, memory stays at a few tensors the size
+        # of f. With gradients, autograd keeps each draw's results until backward.
+        total = torch.full_like(mean, -math.inf)
 
         for _ in range(self.n_noise // 2):
             noise = sigma * draw()
-            total = total + torch.softmax(mean + noise, -1) + torch.softmax(mean - noise, -1)
+            total = torch.logaddexp(total, torch.log_softmax(mean + noise, -1))
+            total = torch.logaddexp(total, torch.log_softmax(mean - noise, -1))
 
         if self.n_noise % 2:
-            total = total + torch.softmax(mean + sigma * draw(), -1)
+            total = torch.logaddexp(total, torch.log_softmax(mean + sigma * draw(), -1))
 
-        # Logits rather than probs: torch normalizes them itself, with no simplex tolerance.
-        return TorchCategorical(logits=total.log())
+        return TorchCategorical(logits=total - math.log(self.n_noise))
 
     def default_link(self, n_samples: int | Literal["exact"], /) -> LinkApprox:
         """`NoisyMC`, the link `lk.predict` uses for this likelihood.
@@ -488,7 +491,8 @@ class NoisyCategorical:
         r"""The predictive of output draws: the mean of each draw's `distribution`.
 
         `lk.WeightSamples` and the `MC` link call it with draws `[S, N, ...]`. The draws
-        go one at a time, so memory stays at one draw. All draws share the noise of
+        go one at a time, so without gradients memory stays at one draw; with gradients,
+        autograd keeps each draw's results until backward. All draws share the noise of
         `distribution`.
 
         Args:
@@ -509,13 +513,14 @@ class NoisyCategorical:
                 f"[S, N, ...]; got {tuple(f.shape)}"
             )
 
-        # torch types `probs` as a lazy property; read on an instance it is a tensor.
-        total = cast(Tensor, self.distribution(f[0]).probs)
+        # The normalized logits are log-probabilities: combine them in log space.
+        # torch types `logits` as a lazy property; read on an instance it is a tensor.
+        total = cast(Tensor, self.distribution(f[0]).logits)
 
         for fs in f[1:]:
-            total = total + cast(Tensor, self.distribution(fs).probs)
+            total = torch.logaddexp(total, cast(Tensor, self.distribution(fs).logits))
 
-        return TorchCategorical(logits=total.log())
+        return TorchCategorical(logits=total - math.log(f.shape[0]))
 
     def _check_label_range(self, index: Tensor, n_classes: int) -> None:
         """Raise `ValueError` for a label outside `[0, C)`, naming `ignore_index=`."""

@@ -19,7 +19,6 @@ from laplacekit.core import (
     LinkApprox,
     OutputGaussian,
     SampleCov,
-    StructureError,
 )
 
 DT = torch.float64
@@ -241,15 +240,55 @@ def test_noisy_mc_reads_noise_from_output_mean():
 
 @pytest.mark.parametrize("kind", ["conv", "flat"])
 @pytest.mark.parametrize("n_samples", [None, 20])
-def test_noisy_mc_raises_when_mean_head_is_not_fitted(kind, n_samples):
+def test_noisy_mc_warns_when_mean_head_is_not_fitted(kind, n_samples):
+    """A noise-head-only fit warns, naming the mean head and `subset=`, and still predicts."""
+
     # conv's exact outputs are a FactorCov, flat's a PerInputCov.
     post, x = _post(kind, subset=lk.subsets.named("head.noise.*"))
     method = lk.Linearized() if n_samples is None else lk.Linearized(n_samples=n_samples)
 
-    with pytest.raises(StructureError, match="mean") as e:
-        lk.predict(post, x, method, generator=_gen())
+    with pytest.warns(UserWarning, match="subset=") as rec:
+        d = lk.predict(post, x, method, generator=_gen())
 
-    assert "subset=" in str(e.value)
+    assert any("mean" in str(w.message) for w in rec)
+
+    probs = d.probs
+    assert torch.isfinite(probs).all()
+    torch.testing.assert_close(probs.sum(-1), torch.ones(probs.shape[:-1], dtype=DT))
+
+
+class ZeroFeatures(nn.Module):
+    """A bias-free body and mean head, and a noise head with a bias: outputs `[N, 2C]`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+
+        self.body = nn.Linear(2, 4, bias=False)
+        self.head = NoisyHead(nn.Linear(4, C, bias=False), nn.Linear(4, C))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.head(torch.tanh(self.body(x)))
+
+
+def test_noisy_mc_both_heads_fitted_on_zero_features_predicts():
+    """Both heads fitted, all-zero features: only the noise bias moves the draws.
+
+    The link sees the same draws as a noise-head-only fit and cannot know the subset, so
+    it warns here too. The warning is a known false alarm in this case; the prediction
+    must still come back.
+    """
+
+    torch.manual_seed(0)
+    model = ZeroFeatures().to(DT)
+    x = torch.zeros(N, 2, dtype=DT)
+    y = torch.randint(0, C, (N,), generator=_gen(1))
+    post = _fit(model, [(x, y)], NoisyCategorical(), subset=lk.subsets.named("head.*"))
+
+    with pytest.warns(UserWarning, match="subset="):
+        probs = lk.predict(post, x, generator=_gen()).probs
+
+    assert torch.isfinite(probs).all()
+    torch.testing.assert_close(probs.sum(-1), torch.ones(N, dtype=DT))
 
 
 def test_noisy_mc_allows_draws_that_never_move():
@@ -269,16 +308,33 @@ def test_noisy_mc_allows_draws_that_never_move():
     torch.testing.assert_close(probs.sum(-1), torch.ones(3, dtype=DT))
 
 
-def test_noisy_mc_refuses_draws_that_move_only_the_noise_logits():
-    """Draws that move the log-variances but never the mean logits: a noise-only fit."""
+def test_noisy_mc_warns_on_draws_that_move_only_the_noise_logits():
+    """Draws that move the log-variances but never the mean logits warn, then predict."""
 
     g = torch.Generator().manual_seed(6)
     draws = torch.zeros(20, 3, 8, dtype=DT)
     draws[..., 4:] = torch.randn(20, 3, 4, generator=g, dtype=DT)
     out = OutputGaussian(torch.zeros(3, 8, dtype=DT), SampleCov(draws))
 
-    with pytest.raises(StructureError, match="subset="):
-        NoisyMC(20)(NoisyCategorical(), out, generator=_gen(5))
+    with pytest.warns(UserWarning, match="subset="):
+        probs = NoisyMC(20)(NoisyCategorical(), out, generator=_gen(5)).probs
+
+    # The mean logits are all zero and never move, so the noise is symmetric over classes.
+    assert torch.isfinite(probs).all()
+    torch.testing.assert_close(probs.sum(-1), torch.ones(3, dtype=DT))
+
+
+def test_noisy_mc_keeps_tiny_probabilities_in_log_space():
+    """float32 logits [0, -120] with no noise: log p_1 is -120, not -inf."""
+
+    mu = torch.tensor([[0.0, -120.0, -torch.inf, -torch.inf]])
+    out = OutputGaussian(mu, SampleCov(torch.zeros(20, 1, 4)))
+
+    d = NoisyMC(20)(NoisyCategorical(), out, generator=_gen())
+    want = torch.log_softmax(mu[:, :2], -1)
+
+    torch.testing.assert_close(d.log_prob(torch.tensor([1])), want[:, 1])
+    torch.testing.assert_close(d.logits, want)
 
 
 def test_noisy_mc_sample_cov_and_chunks():

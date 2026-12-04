@@ -665,6 +665,39 @@ def test_zero_noise_is_plain_softmax(log_var):
     torch.testing.assert_close(lik.average(fs).probs, want, atol=1e-6, rtol=0)
 
 
+def test_zero_noise_keeps_tiny_probabilities_in_log_space():
+    """float32 logits [0, -120] with no noise: log p_1 is -120, not -inf."""
+
+    mean = torch.tensor([[0.0, -120.0]])
+    f = torch.cat([mean, torch.full_like(mean, -math.inf)], -1)
+    want = torch.log_softmax(mean, -1)
+    lik = NoisyCategorical()
+
+    for d in (lik.distribution(f), lik.average(torch.stack([f, f, f]))):
+        torch.testing.assert_close(d.log_prob(torch.tensor([1])), want[:, 1])
+        torch.testing.assert_close(d.logits, want)
+
+
+def test_distribution_draws_noise_on_the_cpu_whatever_the_default_device():
+    """The fixed noise comes from a CPU generator, so it is drawn on the CPU.
+
+    A default device of `meta` stands in for CUDA: an unpinned draw lands there.
+    """
+
+    g = torch.Generator().manual_seed(7)
+    f = torch.randn(N, 2 * C, generator=g, dtype=DT)
+    lik = NoisyCategorical()
+    want = lik.distribution(f).logits
+
+    with torch.device("meta"):
+        got = lik.distribution(f).logits
+        avg = lik.average(torch.stack([f, f])).logits
+
+    assert got.device.type == "cpu"
+    torch.testing.assert_close(got, want)
+    torch.testing.assert_close(avg, want)
+
+
 @pytest.mark.parametrize("log_var", [-math.inf, -80.0])
 def test_check_likelihood_at_zero_noise(log_var):
     g = torch.Generator().manual_seed(6)
