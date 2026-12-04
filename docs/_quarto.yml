@@ -391,6 +391,7 @@ quartodoc:
         - Batch
         - core.spawn_generator
         - core.generator_for_batch
+        - core.wide_dtype
         - core.ModelFn
         - core.Selection
         - core.select

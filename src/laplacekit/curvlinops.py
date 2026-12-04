@@ -22,7 +22,6 @@ from curvlinops import KFACLinearOperator
 from torch import Tensor, nn
 from typing_extensions import TypeAliasType
 
-from laplacekit._dtypes import wide_dtype
 from laplacekit.core import (
     Batch,
     BlockDiag,
@@ -39,6 +38,7 @@ from laplacekit.core import (
     stat_dtype,
     static,
     tied_names,
+    wide_dtype,
 )
 from laplacekit.likelihoods import Bernoulli, Categorical, Gaussian, _can_mask
 

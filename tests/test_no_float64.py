@@ -13,8 +13,7 @@ from torch import Tensor, nn
 from torch.overrides import TorchFunctionMode
 
 import laplacekit as lk
-from laplacekit import _dtypes
-from laplacekit.core import _dtypes as core_dtypes
+from laplacekit.core import curvature as core_curvature
 
 NO_FLOAT64 = frozenset({"cpu", "mps"})
 
@@ -32,14 +31,14 @@ class _RaiseOnFloat64(TorchFunctionMode):
 
 @pytest.fixture
 def no_float64(monkeypatch) -> Iterator[None]:
-    monkeypatch.setattr(core_dtypes, "_NO_FLOAT64", NO_FLOAT64)
-    monkeypatch.setattr(_dtypes, "_NO_FLOAT64", NO_FLOAT64)
+    monkeypatch.setattr(core_curvature, "_NO_FLOAT64", NO_FLOAT64)
+
+    assert lk.core.wide_dtype(torch.device("cpu")) == torch.float32
 
     with _RaiseOnFloat64():
         yield
 
 
-@pytest.mark.parametrize("rule", [core_dtypes.wide_dtype, _dtypes.wide_dtype])
 @pytest.mark.parametrize(
     ("device", "want"),
     [
@@ -49,12 +48,8 @@ def no_float64(monkeypatch) -> Iterator[None]:
         ("mps", torch.float32),
     ],
 )
-def test_wide_dtype_follows_the_device(rule, device, want) -> None:
-    assert rule(torch.device(device)) == want
-
-
-def test_the_two_rules_agree() -> None:
-    assert core_dtypes._NO_FLOAT64 == _dtypes._NO_FLOAT64
+def test_wide_dtype_follows_the_device(device, want) -> None:
+    assert lk.core.wide_dtype(torch.device(device)) == want
 
 
 def test_tuning_dtype_follows_the_rule(monkeypatch) -> None:
@@ -64,7 +59,7 @@ def test_tuning_dtype_follows_the_rule(monkeypatch) -> None:
 
     assert _tuning_dtype(post) == torch.float64
 
-    monkeypatch.setattr(core_dtypes, "_NO_FLOAT64", NO_FLOAT64)
+    monkeypatch.setattr(core_curvature, "_NO_FLOAT64", NO_FLOAT64)
 
     assert _tuning_dtype(post) == torch.float32
 

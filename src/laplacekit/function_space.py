@@ -21,7 +21,6 @@ from typing_extensions import TypeVar
 
 import laplacekit.core as core
 from laplacekit import priors, subsets
-from laplacekit._dtypes import wide_dtype
 from laplacekit.core import (
     Batch,
     Capabilities,
@@ -53,6 +52,7 @@ from laplacekit.core import (
     stat_dtype,
     static,
     tree_map,
+    wide_dtype,
 )
 from laplacekit.data import Data, as_data
 from laplacekit.likelihoods import Gaussian, _can_mask

@@ -17,8 +17,8 @@ import torch
 from torch import Tensor
 from typing_extensions import TypeAliasType, TypeVar
 
-from laplacekit.core._dtypes import wide_dtype
 from laplacekit.core._pytree import tree_leaves, tree_leaves_with_path, tree_map
+from laplacekit.core.curvature import wide_dtype
 from laplacekit.core.likelihoods import Likelihood, LikelihoodTree, unit
 from laplacekit.core.posteriors import Prior, TunablePrior
 from laplacekit.core.types import Batch, StructureError

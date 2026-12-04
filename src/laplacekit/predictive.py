@@ -23,7 +23,6 @@ import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import Distribution, Independent, Normal
 
-from laplacekit._dtypes import wide_dtype
 from laplacekit.core import (
     DEFAULT_OUTPUT_SAMPLES,
     Capabilities,
@@ -56,6 +55,7 @@ from laplacekit.core import (
     static,
     tree_leaves,
     tree_map,
+    wide_dtype,
 )
 from laplacekit.likelihoods import Bernoulli, Categorical, Gaussian
 

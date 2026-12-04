@@ -12,8 +12,8 @@ from torch.autograd.graph import Node, get_gradient_edge
 from torch.func import grad, jvp, vjp, vmap
 from torch.utils.hooks import RemovableHandle
 
-from laplacekit.core._dtypes import wide_dtype
 from laplacekit.core._pytree import tree_leaves, tree_map
+from laplacekit.core.curvature import wide_dtype
 from laplacekit.core.layout import ROOT_BLOCK
 from laplacekit.core.likelihoods import (
     HasOutputCheck,

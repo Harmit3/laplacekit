@@ -347,6 +347,29 @@ def stat_dtype(dtype: torch.dtype, /) -> torch.dtype:
     return torch.promote_types(dtype, torch.float32)
 
 
+_NO_FLOAT64 = frozenset({"mps"})
+"""Device types without float64."""
+
+
+def wide_dtype(device: torch.device, /) -> torch.dtype:
+    """The dtype for sums and hyperparameters that need float64, on a given device.
+
+    ```python
+    total = x.to(lk.core.wide_dtype(x.device)).sum()
+    ```
+
+    Apple GPUs (MPS) have no float64, so there it is float32.
+
+    Args:
+        device: The device the tensors live on.
+
+    Returns:
+        float64, or float32 on a device without float64.
+    """
+
+    return torch.float32 if device.type in _NO_FLOAT64 else torch.float64
+
+
 @pytree
 class SumStat:
     """Per-block weighted sums and the total weight.

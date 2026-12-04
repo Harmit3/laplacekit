@@ -660,13 +660,13 @@ def test_tune_without_float64_feeds_no_float64(kind, monkeypatch) -> None:
     The float64 learned sigma of `lk.Gaussian()` included. CPU stands in for MPS here.
     """
 
-    from laplacekit.core import _dtypes
+    from laplacekit.core import curvature
 
     post = _with_prior(_large_blr(torch.float32, n=1000), kind)
     post = dataclasses.replace(post, likelihood=Gaussian())
     want = lk.tune(post, lk.MarginalLikelihood())
 
-    monkeypatch.setattr(_dtypes, "_NO_FLOAT64", frozenset({"cpu", "mps"}))
+    monkeypatch.setattr(curvature, "_NO_FLOAT64", frozenset({"cpu", "mps"}))
     seen: list[torch.dtype] = []
 
     def objective(p) -> Tensor:
