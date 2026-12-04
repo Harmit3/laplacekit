@@ -76,7 +76,7 @@ website:
               href: quickstart/classification.py
             - text: Regression
               href: quickstart/regression.py
-            - text: Heteroscedastic regression and classification
+            - text: Heteroscedastic regression
               href: quickstart/heteroscedastic.py
             - text: Language models
               href: quickstart/llm.py
