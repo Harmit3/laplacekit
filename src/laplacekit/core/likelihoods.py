@@ -57,7 +57,10 @@ class Likelihood(Protocol):
 
 @runtime_checkable
 class HasDistribution(Protocol):
-    """The distribution over targets. `default_log_prob` and `default_sample` derive from it."""
+    """The distribution over targets. `default_log_prob` and `default_sample` derive from it.
+
+    `lk.predictive.entropies` reads it too, to split the predictive entropy.
+    """
 
     @abstractmethod
     def distribution(self, f: Outputs, /) -> Distribution:

@@ -21,6 +21,8 @@ from typing import Any, Literal, cast
 import torch
 import torch.nn.functional as F
 from torch import Tensor
+from torch.distributions import Bernoulli as _TorchBernoulli
+from torch.distributions import Categorical as _TorchCategorical
 from torch.distributions import Distribution, Independent, Normal
 
 from laplacekit.core import (
@@ -1284,24 +1286,33 @@ def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
     h.epistemic  # [N, H, W] for a segmentation model
     ```
 
-    Each draw $f_s$ gives class probabilities $p_s$: the softmax over the class axis of a
-    `Categorical` (its `class_dim`), or the sigmoid of a `Bernoulli`, which gives a binary
-    entropy per output entry. The total is $\mathbb{H}\big[\tfrac1S \sum_s p_s\big]$, the
-    aleatoric part $\tfrac1S \sum_s \mathbb{H}[p_s]$ and the epistemic part their
-    difference, clamped at 0. The sums run in log space, so saturated logits stay finite.
+    Each draw $f_s$ gives class probabilities $p_s$ through the likelihood's `distribution`.
+    The total is $\mathbb{H}\big[\tfrac1S \sum_s p_s\big]$, the aleatoric part
+    $\tfrac1S \sum_s \mathbb{H}[p_s]$ and the epistemic part their difference, clamped at 0.
+    The sums run in log space, so saturated logits stay finite.
+
+    Any likelihood works whose `distribution` (with `Independent` wrappers removed) is a torch
+    `Categorical`, with the classes on the last axis, or a torch `Bernoulli`, which gives a
+    binary entropy per output entry. The built-in `Categorical` and `Bernoulli` are such
+    likelihoods. A likelihood whose distribution averages over its own noise puts that noise in
+    the aleatoric part.
 
     Args:
-        likelihood: A `Categorical` or a `Bernoulli`.
+        likelihood: A likelihood with a `distribution`, such as `Categorical` or `Bernoulli`.
         f: Output draws (logits) `[S, N, ...]`, such as `lk.sample_outputs` returns.
 
     Returns:
         The three entropies, each shaped like the targets, `[N, *positions]`.
 
     Raises:
-        CapabilityError: The likelihood is neither a `Categorical` nor a `Bernoulli`.
-        ValueError: `f` has no axis after the sample and batch axes where a
-            `Categorical` needs its classes, or no batch axis for a `Bernoulli`.
+        CapabilityError: The likelihood has no `distribution`, or its distribution is neither
+            a torch `Categorical` nor a torch `Bernoulli`.
+        ValueError: `f` has no batch axis after the sample axis, or a `Categorical` finds no
+            class axis after the sample and batch axes.
     """
+
+    if f.ndim < 2:
+        raise ValueError(f"entropies needs outputs [S, N, ...]; got shape {tuple(f.shape)}.")
 
     if isinstance(likelihood, Categorical):
         # The leading sample axis shifts a non-negative class axis by one.
@@ -1314,19 +1325,34 @@ def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
                 f"after the sample and batch axes; got shape {tuple(f.shape)}."
             )
 
-        logp = f.log_softmax(axis).movedim(axis, -1)
+    if not isinstance(likelihood, HasDistribution):
+        raise CapabilityError(
+            f"entropies needs a likelihood whose distribution is a torch Categorical or "
+            f"Bernoulli, not {type(likelihood).__name__} (it has no distribution)."
+        )
 
-    elif isinstance(likelihood, Bernoulli):
-        if f.ndim < 2:
-            raise ValueError(f"entropies needs outputs [S, N, ...]; got shape {tuple(f.shape)}.")
+    # The draws go in as one batch; a non-negative class_dim counts from the batch axis.
+    d = likelihood.distribution(f.flatten(0, 1))
 
-        logp = torch.stack([F.logsigmoid(f), F.logsigmoid(-f)], dim=-1)
+    while isinstance(d, Independent):
+        d = d.base_dist
+
+    # torch types `logits` as a lazy property; read on an instance it is a tensor.
+    if isinstance(d, _TorchCategorical):
+        logp = cast(Tensor, d.logits)
+
+    elif isinstance(d, _TorchBernoulli):
+        logits = cast(Tensor, d.logits)
+        logp = torch.stack([F.logsigmoid(logits), F.logsigmoid(-logits)], dim=-1)
 
     else:
         raise CapabilityError(
-            f"entropies needs a Categorical or a Bernoulli likelihood, not "
-            f"{type(likelihood).__name__}."
+            f"entropies needs a likelihood whose distribution is a torch Categorical or "
+            f"Bernoulli, not {type(likelihood).__name__} (its distribution is a "
+            f"{type(d).__name__})."
         )
+
+    logp = logp.unflatten(0, f.shape[:2])
 
     log_mean = torch.logsumexp(logp, dim=0) - math.log(f.shape[0])
 

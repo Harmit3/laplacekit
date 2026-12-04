@@ -1,6 +1,7 @@
 import dataclasses
 import math
 import re
+from collections.abc import Callable
 from functools import partial
 from typing import Literal
 
@@ -20,6 +21,7 @@ from laplacekit.core import (
     ModelFn,
     Requirements,
     pytree,
+    static,
 )
 from laplacekit.likelihoods import Bernoulli, Categorical, Gaussian
 from laplacekit.predictive import MC, Linearized, Probit, WeightSamples, _average, _per_position
@@ -1892,6 +1894,159 @@ def test_entropies_of_sampled_outputs() -> None:
 def test_entropies_need_sample_batch_and_class_axes(shape: tuple[int, ...]) -> None:
     with pytest.raises(ValueError, match=r"outputs \[S, N, \.\.\.\]"):
         lk.predictive.entropies(Categorical(), torch.randn(shape))
+
+
+# Entropies read the likelihood's distribution: built-ins pinned to hand references, then
+# likelihoods outside the built-ins.
+
+
+def _split_by_hand(logp: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+    """Total, aleatoric and epistemic entropy of draws with log-probabilities `[S, ..., K]`."""
+
+    p = logp.exp()
+    mean = p.mean(0)
+
+    total = -torch.special.xlogy(mean, mean).sum(-1)
+    aleatoric = -torch.special.xlogy(p, p).sum(-1).mean(0)
+
+    return total, aleatoric, total - aleatoric
+
+
+def _assert_split(got: lk.predictive.Entropies, logp: Tensor) -> None:
+    total, aleatoric, epistemic = _split_by_hand(logp)
+
+    assert got.total.shape == got.aleatoric.shape == got.epistemic.shape == total.shape
+    torch.testing.assert_close(got.total, total, atol=1e-6, rtol=0)
+    torch.testing.assert_close(got.aleatoric, aleatoric, atol=1e-6, rtol=0)
+    torch.testing.assert_close(got.epistemic, epistemic, atol=1e-6, rtol=0)
+
+
+def _binary_logp(f: Tensor) -> Tensor:
+    """Log-probabilities of 1 and 0 under sigmoid(f), as a last axis of two."""
+
+    return torch.stack([torch.nn.functional.logsigmoid(f), torch.nn.functional.logsigmoid(-f)], -1)
+
+
+_CLASS_AXES = [
+    (-1, (4, N, C)),
+    (1, (4, N, C)),
+    (1, (4, N, C, 2, 3)),
+    (2, (4, N, 2, C, 3)),
+    (-1, (4, N, 2, 3, C)),
+]
+
+
+@pytest.mark.parametrize("ignore_index", [None, 255], ids=["plain", "ignore-index"])
+@pytest.mark.parametrize(("class_dim", "shape"), _CLASS_AXES, ids=lambda v: str(v))
+def test_entropies_categorical_matches_hand_reference(
+    class_dim: int, shape: tuple[int, ...], ignore_index: int | None
+) -> None:
+    g = torch.Generator().manual_seed(11)
+    f = 3 * torch.randn(shape, generator=g, dtype=F64)
+    axis = class_dim + 1 if class_dim >= 0 else class_dim + f.ndim
+    lik = Categorical(class_dim=class_dim, ignore_index=ignore_index)
+
+    got = lk.predictive.entropies(lik, f)
+
+    _assert_split(got, f.log_softmax(axis).movedim(axis, -1))
+
+    # Saturated logits and a masked class stay finite.
+    saturated = 1e4 * f.sign()
+    saturated.select(axis, 1).fill_(-math.inf)
+
+    got = lk.predictive.entropies(lik, saturated)
+
+    assert all(torch.isfinite(t).all() for t in (got.total, got.aleatoric, got.epistemic))
+    _assert_split(got, saturated.log_softmax(axis).movedim(axis, -1))
+
+
+@pytest.mark.parametrize("event_dims", [0, 1])
+def test_entropies_bernoulli_matches_hand_reference(event_dims: int) -> None:
+    g = torch.Generator().manual_seed(12)
+    f = 3 * torch.randn(6, N, 4, generator=g, dtype=F64)
+
+    got = lk.predictive.entropies(Bernoulli(event_dims=event_dims), f)
+
+    assert got.total.shape == (N, 4)
+    _assert_split(got, _binary_logp(f))
+
+    saturated = torch.tensor([1e4, -1e4, 0.0, 1e4], dtype=F64).expand(6, N, 4).clone()
+    saturated[::2] *= -1
+
+    got = lk.predictive.entropies(Bernoulli(event_dims=event_dims), saturated)
+
+    assert all(torch.isfinite(t).all() for t in (got.total, got.aleatoric, got.epistemic))
+    _assert_split(got, _binary_logp(saturated))
+
+
+@pytree
+class _Toy:
+    """A likelihood outside the built-ins whose distribution `make` builds from the outputs."""
+
+    make: Callable[[Tensor], Distribution] = static()
+
+    def log_prob(self, f: Tensor, y: Tensor, /) -> Tensor:
+        return self.distribution(f).log_prob(y)
+
+    def distribution(self, f: Tensor, /) -> Distribution:
+        return self.make(f)
+
+
+def test_entropies_toy_categorical_distribution() -> None:
+    g = torch.Generator().manual_seed(13)
+    f = 3 * torch.randn(5, N, C, generator=g, dtype=F64)
+    lik = _Toy(lambda f: torch.distributions.Categorical(logits=f / 2))
+
+    got = lk.predictive.entropies(lik, f)
+
+    assert got.total.shape == (N,)
+    _assert_split(got, (f / 2).log_softmax(-1))
+
+
+@pytest.mark.parametrize("wrap", [False, True], ids=["plain", "independent"])
+def test_entropies_toy_bernoulli_distribution(wrap: bool) -> None:
+    g = torch.Generator().manual_seed(14)
+    f = 3 * torch.randn(5, N, 4, generator=g, dtype=F64)
+
+    def make(f: Tensor) -> Distribution:
+        d = torch.distributions.Bernoulli(logits=f)
+
+        return Independent(d, 1) if wrap else d
+
+    got = lk.predictive.entropies(_Toy(make), f)
+
+    assert got.total.shape == (N, 4)
+    _assert_split(got, _binary_logp(f))
+
+
+def _from_log_prob_lik() -> object:
+    def log_prob(f: Tensor, y: Tensor, /) -> Tensor:
+        return -((f - y) ** 2).sum(-1)
+
+    return lk.likelihoods.from_log_prob(log_prob)
+
+
+@pytest.mark.parametrize(
+    "lik",
+    [
+        _Toy(lambda f: Normal(f, 1.0)),
+        _Toy(lambda f: torch.distributions.OneHotCategorical(logits=f)),
+        _from_log_prob_lik(),
+    ],
+    ids=["normal", "one-hot", "from-log-prob"],
+)
+def test_entropies_refuses_other_distributions(lik: object) -> None:
+    with pytest.raises(CapabilityError, match="torch Categorical or Bernoulli") as err:
+        lk.predictive.entropies(lik, torch.randn(3, N, C))
+
+    assert type(lik).__name__ in str(err.value)
+
+
+def test_entropies_needs_a_batch_axis_for_any_likelihood() -> None:
+    lik = _Toy(lambda f: torch.distributions.Categorical(logits=f))
+
+    with pytest.raises(ValueError, match=r"outputs \[S, N, \.\.\.\]"):
+        lk.predictive.entropies(lik, torch.randn(3))
 
 
 # Draws in chunks: at most `_DRAW_CHUNK` draws of the outputs exist at once.
