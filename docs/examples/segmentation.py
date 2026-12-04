@@ -6,19 +6,21 @@
 #
 # ::: {.callout-tip title="In short"}
 # ```{.python}
-# raw = processor(images, segmentation_maps=label_maps, return_tensors="pt")
-# prepare = lk.transformers.prepare_semantic_segmentation(model)  # labels resized
+# # Fit
+# prepare = lk.transformers.prepare_semantic_segmentation(model)
 # data = lk.data.from_loader([raw], prepare=prepare, n_data=n_train)
-# lik = lk.Categorical(class_dim=1, ignore_index=255)  # void pixels left out
-# fn = lk.transformers.semantic_segmentation(model)  # returns the logits
-# post = lk.laplace(fn, data, lik)  # last layer, diagonal MC Fisher
-# h = lk.predictive.entropies(lik, lk.sample_outputs(post, x, 32))  # per-pixel maps
+# lik = lk.Categorical(class_dim=1, ignore_index=255)
+# posterior = lk.laplace(lk.transformers.semantic_segmentation(model), data, lik)
+#
+# # Per-pixel uncertainty maps
+# x = processor(images, return_tensors="pt")
+# h = lk.predictive.entropies(lik, lk.sample_outputs(posterior, x, 32))
 # ```
 # :::
 #
-# On this page, we put a Laplace approximation on the last layer of a published segmentation model, and look at the uncertainty it gives for every pixel.
+# On this page, we put a Laplace approximation on the last layer of a published segmentation model, and look at its epistemic uncertainty, pixel by pixel.
 # The model is SegFormer-B0 (Xie et al., 2021)[^xie2021], fine-tuned on the 150 classes of ADE20K (Zhou et al., 2017)[^zhou2017].
-# We look at its uncertainty maps on clean images and on blurred ones.
+# We blur one region of an image, and check that the uncertainty rises in that region and nowhere else.
 # At the end, we do the same for SlimSAM, a model the plugin has no wrapper for.
 # Nothing on this page is trained.
 #
@@ -32,15 +34,15 @@
 #
 # with $\theta_*$ the published weights, $\lambda$ the prior precision, $N$ the number of training images, and $G$ the diagonal of the Fisher, averaged over the images.
 # The logits are linear in $\theta$, so we can draw them from the posterior: $f^{(1)}, \dots, f^{(S)}$.
-# At pixel $i$, each draw gives class probabilities $p_s = \mathrm{softmax}(f^{(s)}_i)$, and the entropy of their mean splits into two parts (Depeweg et al., 2018)[^depeweg2018]:
+# At pixel $i$, each draw gives class probabilities $p_s = \mathrm{softmax}(f^{(s)}_i)$.
+# The epistemic uncertainty at the pixel is how much the draws disagree, which we measure by the mutual information between the label and $\theta$:
 #
 # $$
-#   \underbrace{\mathbb{H}\Big[\frac{1}{S} \sum_{s=1}^S p_s\Big]}_{\text{total}} = \underbrace{\frac{1}{S} \sum_{s=1}^S \mathbb{H}[p_s]}_{\text{aleatoric}} + \text{epistemic} .
+#   \mathbb{I}_i = \mathbb{H}\Big[\frac{1}{S} \sum_{s=1}^S p_s\Big] - \frac{1}{S} \sum_{s=1}^S \mathbb{H}[p_s] .
 # $$
 #
-# The aleatoric part is the entropy each draw has on its own: the pixel itself is ambiguous, e.g., on the border between two classes.
-# The epistemic part is what is left, and it is large where the draws disagree.
-# We expect it to grow as an image moves away from the data the model was trained on.
+# It is zero when all draws give the same probabilities, and grows as they differ.
+# We expect it to grow where an image moves away from the data the model was trained on.
 
 # %%
 import warnings
@@ -52,7 +54,7 @@ import torch
 import torch.nn.functional as F
 import transformers
 from huggingface_hub import hf_hub_download
-from matplotlib.patches import Patch, Rectangle
+from matplotlib.patches import Rectangle
 from PIL import Image, ImageFilter
 from transformers import (
     AutoImageProcessor,
@@ -66,9 +68,8 @@ import laplacekit as lk
 transformers.logging.set_verbosity_error()
 transformers.utils.logging.disable_progress_bar()
 huggingface_hub.logging.set_verbosity_error()
-warnings.filterwarnings(
-    "ignore", category=FutureWarning
-)  # deprecation notices from transformers
+# The deprecation notices of transformers
+warnings.filterwarnings("ignore", category=FutureWarning)
 _ = torch.manual_seed(0)
 plt.rcParams["figure.dpi"] = 64  # photos make large PNGs at the default
 
@@ -93,7 +94,6 @@ processor = AutoImageProcessor.from_pretrained(
 )
 model = SegformerForSemanticSegmentation.from_pretrained(NAME, revision=REV)
 _ = model.eval()
-classes = model.config.id2label
 
 # %% [markdown]
 # The images are the two ADE20K validation images in `hf-internal-testing/fixtures_ade20k`, a house and a castle, with their label maps.
@@ -130,8 +130,9 @@ lik = lk.Categorical(class_dim=1, ignore_index=255)
 
 raw = processor(images[1], segmentation_maps=label_maps[1], return_tensors="pt")
 data = lk.data.from_loader([raw], prepare=prepare, n_data=20210)
-post = lk.laplace(fn, data, lik, generator=torch.Generator().manual_seed(0))
-print(post)
+generator = torch.Generator().manual_seed(0)
+posterior = lk.laplace(fn, data, lik, generator=generator)
+print(posterior)
 
 # %% [markdown]
 # The subset is `decode_head.classifier`, and the curvature is the diagonal of the Monte Carlo Fisher.
@@ -144,72 +145,70 @@ print(post)
 #
 # ## Uncertainty maps
 #
-# To move the images away from the training data, we blur them with a Gaussian of radius 6 pixels, in the spirit of ImageNet-C (Hendrycks & Dietterich, 2019)[^hendrycks2019].
-# For each image, `lk.sample_outputs` draws 32 sets of logits, `[S, N, C, h, w]`, and `lk.predictive.entropies` turns them into the three maps, each `[N, h, w]`.
-# The prediction is the class with the highest mean probability over the draws.
-# `F.interpolate` brings everything to the image's size for the plot.
+# ### Epistemic uncertainty
+#
+# To move part of an image away from the training data, we blur one box of it with a Gaussian of radius 12 pixels, in the spirit of ImageNet-C (Hendrycks & Dietterich, 2019)[^hendrycks2019].
+# The rest of the image stays as it is.
+# For each image, `lk.sample_outputs` draws 32 sets of logits, `[S, N, C, h, w]`, and `lk.predictive.entropies` computes $\mathbb{I}_i$ from them as `.epistemic`, `[N, h, w]`.
+# `F.interpolate` brings the maps to the image's size for the plot.
 
 
 # %%
-def blur(image):
-    return image.filter(ImageFilter.GaussianBlur(6))
+# The blurred box of each image, as fractions of its width and height
+BOXES = [(0.35, 0.35, 0.65, 0.70), (0.08, 0.30, 0.38, 0.75)]
 
 
-def upsample(t, image):
-    """Bilinear upsampling of `[C, h, w]` to the image's size."""
+def pixels(image, box):
+    """A box in fractions as pixels: left, top, right, bottom."""
 
-    return F.interpolate(t[None], size=image.size[::-1], mode="bilinear")[0]
+    w, h = image.size
 
-
-def uncertainty(image):
-    """The predicted classes and the total, aleatoric and epistemic maps."""
-
-    x = processor(image, return_tensors="pt")
-    f = lk.sample_outputs(
-        post, x, 32, generator=torch.Generator().manual_seed(0)
-    )  # [S, 1, C, h, w]
-    h = lk.predictive.entropies(lik, f)
-
-    pred = upsample(f.softmax(2).mean(0)[0], image).argmax(0)
-    maps = [upsample(e, image)[0] for e in (h.total, h.aleatoric, h.epistemic)]
-
-    return pred.numpy(), [m.detach().numpy() for m in maps]
+    return tuple(int(f * s) for f, s in zip(box, (w, h, w, h), strict=True))
 
 
-rows = []
+def blur(image, box):
+    """The image with one box blurred."""
 
-for image in images:
-    for shown in (image, blur(image)):
-        rows.append((shown, *uncertainty(shown)))
-
-# %% [markdown]
-# Each row of the figure is one input: the house and the castle, each clean and then blurred.
-# The columns are the input, the prediction, and the total, aleatoric and epistemic entropy.
-# The three entropy maps share one colour scale, so the epistemic map is the gap between the total and the aleatoric one.
-
-# %%
-tab20 = plt.get_cmap("tab20").colors
-palette = tab20[::2] + tab20[1::2]
-colors = {}
-
-
-def color(c):
-    """The colour of class `c`, the same in every row."""
-
-    return colors.setdefault(c, palette[len(colors) % len(palette)])
-
-
-def paint(y):
-    """An RGB image of a class map."""
-
-    out = np.zeros((*y.shape, 3))
-
-    for c in np.unique(y):
-        out[y == c] = color(int(c))
+    out = image.copy()
+    out.paste(image.crop(box).filter(ImageFilter.GaussianBlur(12)), box[:2])
 
     return out
 
 
+def upsample(t, image):
+    """Bilinear upsampling of a `[1, h, w]` map to the image's size."""
+
+    return F.interpolate(t[None], size=image.size[::-1], mode="bilinear")[0, 0]
+
+
+def uncertainty(image):
+    """The total, aleatoric and epistemic maps, at the image's size."""
+
+    # 32 draws of the logits, [S, 1, C, h, w]
+    x = processor(image, return_tensors="pt")
+    generator = torch.Generator().manual_seed(0)
+    f = lk.sample_outputs(posterior, x, 32, generator=generator)
+
+    h = lk.predictive.entropies(lik, f)
+    maps = (h.total, h.aleatoric, h.epistemic)
+
+    return [upsample(m, image).detach().numpy() for m in maps]
+
+
+rows = []
+
+for image, box in zip(images, BOXES, strict=True):
+    box = pixels(image, box)
+    blurred = blur(image, box)
+    rows.append((image, blurred, box, uncertainty(image), uncertainty(blurred)))
+
+# %% [markdown]
+# Each row of the figure is one image, the house and the castle.
+# The columns are the clean image, its epistemic map, the image with the white box blurred, and its epistemic map.
+# All four maps share one colour scale.
+
+
+# %%
 def clean_axes(axes):
     for ax in axes.flat:
         ax.set_xticks([])
@@ -219,46 +218,96 @@ def clean_axes(axes):
             side.set_visible(False)
 
 
-top = max(float(m.max()) for row in rows for m in row[2])
-fig, axes = plt.subplots(4, 5, figsize=(12, 8.6), layout="constrained")
+def outline(ax, box):
+    """Draw a box, left, top, right, bottom in pixels, in white."""
 
-for ax, label, (shown, pred, maps) in zip(
-    axes,
-    ["house", "house, blurred", "castle", "castle, blurred"],
-    rows,
-    strict=True,
+    left, top, right, bottom = box
+    ax.add_patch(
+        Rectangle(
+            (left, top),
+            right - left,
+            bottom - top,
+            fill=False,
+            edgecolor="white",
+            linewidth=2,
+        )
+    )
+
+
+top = max(float(maps[2].max()) for row in rows for maps in row[3:])
+fig, axes = plt.subplots(2, 4, figsize=(12, 4.8), layout="constrained")
+
+for ax, label, (image, blurred, box, before, after) in zip(
+    axes, ["house", "castle"], rows, strict=True
 ):
-    ax[0].imshow(shown)
+    ax[0].imshow(image)
     ax[0].set_ylabel(label)
-    ax[1].imshow(paint(pred))
+    ax[1].imshow(before[2], cmap="viridis", vmin=0, vmax=top)
 
-    for k in range(3):
-        im = ax[2 + k].imshow(maps[k], cmap="viridis", vmin=0, vmax=top)
+    ax[2].imshow(blurred)
+    outline(ax[2], box)
+    im = ax[3].imshow(after[2], cmap="viridis", vmin=0, vmax=top)
 
 fig.colorbar(
-    im,
-    ax=axes[:, 2:].ravel().tolist(),
-    location="bottom",
-    shrink=0.8,
-    aspect=40,
-    label="entropy (nats)",
+    im, ax=axes, location="bottom", shrink=0.4, label="epistemic (nats)"
 )
 
-titles = ["input", "prediction", "total", "aleatoric", "epistemic"]
+titles = ["clean", "epistemic", "box blurred", "epistemic"]
 
 for ax, title in zip(axes[0], titles, strict=True):
     ax.set_title(title)
 
 clean_axes(axes)
-handles = [Patch(color=color(c), label=classes[c]) for c in sorted(colors)]
-fig.legend(handles=handles, loc="outside lower center", ncol=9, frameon=False)
 plt.show()
 
 # %% [markdown]
-# On the clean images, nearly all of the total entropy is aleatoric.
-# It follows the borders between classes, such as the roofline against the sky, and the epistemic map is close to dark.
-# The blurred house is still segmented cleanly, now as building rather than house, and its epistemic map brightens a little.
-# On the blurred castle, the prediction breaks up into classes such as person, towel and animal, and the epistemic entropy rises over the whole image: the draws no longer agree on a class anywhere.
+# On the clean images, the epistemic map is dim, apart from a few small details such as the chimneys.
+# With the box blurred, it brightens inside the box and stays as it was outside it.
+# The castle shows this best: the box holds the brightest pixels of the map.
+#
+# ### Aleatoric and epistemic
+#
+# **laplacekit** can also split the uncertainty into two kinds (Kendall & Gal, 2017)[^kendall2017].
+# The entropy of the mean prediction, the total uncertainty, is the epistemic part plus the mean entropy of the draws, the aleatoric part (Depeweg et al., 2018)[^depeweg2018]:
+#
+# $$
+#   \underbrace{\mathbb{H}\Big[\frac{1}{S} \sum_{s=1}^S p_s\Big]}_{\text{total}} = \underbrace{\frac{1}{S} \sum_{s=1}^S \mathbb{H}[p_s]}_{\text{aleatoric}} + \underbrace{\mathbb{I}_i}_{\text{epistemic}} .
+# $$
+#
+# The aleatoric part is what the pixel itself leaves open, e.g., on the border between two classes, and more data would not remove it.
+# `lk.predictive.entropies` returns all three, as `.total`, `.aleatoric` and `.epistemic`.
+# Here they are for the castle with its box blurred.
+# The total and aleatoric maps share a colour scale; the epistemic map is much smaller and has its own.
+
+# %%
+_, blurred, box, _, (total, aleatoric, epistemic) = rows[1]
+fig, axes = plt.subplots(1, 4, figsize=(12, 2.9), layout="constrained")
+
+axes[0].imshow(blurred)
+outline(axes[0], box)
+
+for ax, m in zip(axes[1:3], (total, aleatoric), strict=True):
+    im = ax.imshow(m, cmap="viridis", vmin=0, vmax=float(total.max()))
+
+im_epi = axes[3].imshow(epistemic, cmap="viridis", vmin=0)
+
+fig.colorbar(
+    im, ax=axes[1:3].tolist(), location="bottom", shrink=0.8, label="nats"
+)
+fig.colorbar(im_epi, ax=axes[3], location="bottom", label="nats")
+
+titles = ["input", "total", "aleatoric", "epistemic"]
+
+for ax, title in zip(axes, titles, strict=True):
+    ax.set_title(title)
+
+clean_axes(axes)
+plt.show()
+
+# %% [markdown]
+# Most of the total is aleatoric.
+# It is bright along the borders between classes and in the dark foreground, so the blurred box doesn't stand out in it.
+# In the epistemic map, it does.
 #
 # ## A recipe for SAM
 #
@@ -330,7 +379,7 @@ def sam_batch(image, i):
 
 
 data_sam = lk.data.from_loader([sam_batch(images[1], 1)], prepare=prepare_mask)
-post_sam = lk.laplace(
+posterior_sam = lk.laplace(
     mask_fn,
     data_sam,
     lk.Bernoulli(),
@@ -338,13 +387,13 @@ post_sam = lk.laplace(
     hyper_tuner=None,
     generator=torch.Generator().manual_seed(0),
 )
-print(post_sam)
+print(posterior_sam)
 
 # %% [markdown]
 # The subset is the last layer of the mask path, `proj_out` of the first output hypernetwork MLP.
 # The Bernoulli likelihood masks nothing, so the curvature is KFAC.
 #
-# The figure shows the house, clean and blurred, with the box.
+# The figure shows the house, clean and with the same box as above blurred, and the prompt box in white.
 # The columns are the MAP mask, the Laplace predictive's $p(\text{mask})$, and the epistemic entropy.
 # For the plot, we crop the $256 \times 256$ maps to the part that holds the image, since SAM pads it below, and resize them to the image's size.
 
@@ -359,20 +408,19 @@ def crop(t, raw, image):
     return F.interpolate(t, size=image.size[::-1], mode="bilinear")[0, 0]
 
 
-box = building(0)[0]
+prompt = building(0)[0]
 sam_rows = []
 
-for image in (images[0], blur(images[0])):
+for image in (images[0], blur(images[0], pixels(images[0], BOXES[0]))):
     raw = sam_batch(image, 0)
     batch = prepare_mask(raw, None)
 
     with torch.no_grad():
         p_map = sam(**batch.inputs, multimask_output=False).pred_masks.sigmoid()
 
-    p_lap = lk.predict(post_sam, batch.inputs).probs
-    f = lk.sample_outputs(
-        post_sam, batch.inputs, 32, generator=torch.Generator().manual_seed(0)
-    )
+    p_lap = lk.predict(posterior_sam, batch.inputs).probs
+    generator = torch.Generator().manual_seed(0)
+    f = lk.sample_outputs(posterior_sam, batch.inputs, 32, generator=generator)
     epi = lk.predictive.entropies(lk.Bernoulli(), f).epistemic
     maps = [crop(t[0, 0, 0], raw, image) for t in (p_map > 0.5, p_lap, epi)]
     sam_rows.append((image, *[m.detach().numpy() for m in maps]))
@@ -387,16 +435,7 @@ for ax, label, (image, mask, p_lap, epi) in zip(
     axes, ["clean", "blurred"], sam_rows, strict=True
 ):
     ax[0].imshow(image)
-    ax[0].add_patch(
-        Rectangle(
-            box[:2],
-            box[2] - box[0],
-            box[3] - box[1],
-            fill=False,
-            edgecolor="white",
-            linewidth=2,
-        )
-    )
+    outline(ax[0], prompt)
     ax[0].set_ylabel(label)
     ax[1].imshow(mask, cmap="Blues", vmin=0, vmax=1)
     im_p = ax[2].imshow(p_lap, cmap="Blues", vmin=0, vmax=1)
@@ -417,9 +456,9 @@ clean_axes(axes)
 plt.show()
 
 # %% [markdown]
-# The epistemic map is small in both rows, and its colour scale ends below 0.1 nats.
-# On the clean image, it sits on the windows and on edges inside the building.
-# Under the blur, the mask fills in the bush in front of the right wing, and that patch is where the epistemic map is brightest.
+# On the clean image, the epistemic map sits on the windows and on edges inside the building.
+# With the box blurred, SAM leaves the box out of the mask, and is sure of it: $p(\text{mask})$ is near zero there, and the epistemic map lights up only along the box's edges.
+# A last-layer Laplace approximation doesn't flag every mistake.
 #
 # ## Wrap-up
 #
@@ -432,6 +471,8 @@ plt.show()
 # [^zhou2017]: Zhou, B., Zhao, H., Puig, X., Fidler, S., Barriuso, A., & Torralba, A. (2017). Scene parsing through ADE20K dataset. *CVPR*. <https://doi.org/10.1109/CVPR.2017.544>. The ADE20K images are for non-commercial research and education.
 #
 # [^depeweg2018]: Depeweg, S., Hernández-Lobato, J. M., Doshi-Velez, F., & Udluft, S. (2018). Decomposition of uncertainty in Bayesian deep learning for efficient and risk-sensitive learning. *ICML*. <https://arxiv.org/abs/1710.07283>
+#
+# [^kendall2017]: Kendall, A., & Gal, Y. (2017). What uncertainties do we need in Bayesian deep learning for computer vision? *NeurIPS*. <https://arxiv.org/abs/1703.04977>
 #
 # [^hendrycks2019]: Hendrycks, D., & Dietterich, T. (2019). Benchmarking neural network robustness to common corruptions and perturbations. *ICLR*. <https://arxiv.org/abs/1903.12261>
 #
