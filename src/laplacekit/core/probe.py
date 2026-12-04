@@ -12,6 +12,7 @@ from torch.autograd.graph import Node, get_gradient_edge
 from torch.func import grad, jvp, vjp, vmap
 from torch.utils.hooks import RemovableHandle
 
+from laplacekit.core._dtypes import wide_dtype
 from laplacekit.core._pytree import tree_leaves, tree_map
 from laplacekit.core.layout import ROOT_BLOCK
 from laplacekit.core.likelihoods import (
@@ -166,14 +167,14 @@ def _total_output(f: PyTree) -> Tensor:
 
 
 def _dot(a: PyTree, b: PyTree) -> Tensor:
-    """Sum of the elementwise products of two matching trees, in float64."""
+    """Sum of the elementwise products of two matching trees, in float64 (float32 on MPS)."""
+
+    pairs = list(zip(tree_leaves(a), tree_leaves(b), strict=True))
+    wide = wide_dtype(pairs[0][0].device) if pairs else torch.float64
 
     return sum(
-        (
-            (x.double() * y.double()).sum()
-            for x, y in zip(tree_leaves(a), tree_leaves(b), strict=True)
-        ),
-        torch.zeros((), dtype=torch.float64),
+        ((x.to(wide) * y.to(wide)).sum() for x, y in pairs),
+        torch.zeros((), dtype=wide),
     )
 
 

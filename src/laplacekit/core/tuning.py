@@ -17,6 +17,7 @@ import torch
 from torch import Tensor
 from typing_extensions import TypeAliasType, TypeVar
 
+from laplacekit.core._dtypes import wide_dtype
 from laplacekit.core._pytree import tree_leaves, tree_leaves_with_path, tree_map
 from laplacekit.core.likelihoods import Likelihood, LikelihoodTree, unit
 from laplacekit.core.posteriors import Prior, TunablePrior
@@ -311,14 +312,15 @@ class _TrialFailed(Exception):
 
 
 def _tuning_dtype(posterior: object) -> torch.dtype:
-    """The dtype of the logs: float64, or float32 when the posterior has a tensor on MPS.
+    """The dtype of the logs: float64, or float32 when a tensor of the posterior is on MPS.
 
     MPS has no float64, and a float64 leaf breaks the backward pass there, even one on the CPU.
     """
 
-    on_mps = any(isinstance(t, Tensor) and t.device.type == "mps" for t in tree_leaves(posterior))
+    devices = {t.device for t in tree_leaves(posterior) if isinstance(t, Tensor)}
+    narrow = any(wide_dtype(d) == torch.float32 for d in devices)
 
-    return torch.float32 if on_mps else torch.float64
+    return torch.float32 if narrow else torch.float64
 
 
 def minimize_on_logs(

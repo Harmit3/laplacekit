@@ -653,20 +653,6 @@ def test_tune_on_cpu_is_pinned(kind) -> None:
     assert float(out.likelihood.sigma) == pytest.approx(sigma, rel=1e-4)
 
 
-def test_tuning_dtype_follows_the_posterior_device() -> None:
-    """float64 logs, and float32 ones when a tensor of the posterior is on MPS."""
-
-    from torch._subclasses.fake_tensor import FakeTensorMode
-
-    from laplacekit.core.tuning import _tuning_dtype
-
-    with FakeTensorMode(allow_non_fake_inputs=True):
-        on_mps = torch.empty(3, device="mps")
-
-    assert _tuning_dtype(_large_blr(torch.float32, n=10)) == F64
-    assert _tuning_dtype({"cpu": torch.ones(()), "mps": on_mps}) == torch.float32
-
-
 @pytest.mark.parametrize("kind", ["isotropic", "diagonal", "layerwise"])
 def test_tune_without_float64_feeds_no_float64(kind, monkeypatch) -> None:
     """On a device without float64 (MPS), no hyperparameter the objective sees is float64.
@@ -674,13 +660,13 @@ def test_tune_without_float64_feeds_no_float64(kind, monkeypatch) -> None:
     The float64 learned sigma of `lk.Gaussian()` included. CPU stands in for MPS here.
     """
 
-    from laplacekit.core import tuning
+    from laplacekit.core import _dtypes
 
     post = _with_prior(_large_blr(torch.float32, n=1000), kind)
     post = dataclasses.replace(post, likelihood=Gaussian())
     want = lk.tune(post, lk.MarginalLikelihood())
 
-    monkeypatch.setattr(tuning, "_tuning_dtype", lambda posterior: torch.float32)
+    monkeypatch.setattr(_dtypes, "_NO_FLOAT64", frozenset({"cpu", "mps"}))
     seen: list[torch.dtype] = []
 
     def objective(p) -> Tensor:
