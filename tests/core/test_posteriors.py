@@ -617,6 +617,16 @@ def test_factor_cov_zero_draws_keep_the_factor_in_the_graph() -> None:
     torch.testing.assert_close(grad, torch.zeros_like(fac))
 
 
+@pytest.mark.parametrize("requires_grad", [False, True])
+def test_factor_cov_sample_refuses_a_negative_draw_count(requires_grad: bool) -> None:
+    """A negative draw count raises on both paths, naming the value."""
+
+    fac = torch.randn(2, 3, 5, dtype=F64, requires_grad=requires_grad)
+
+    with pytest.raises(ValueError, match="-1"):
+        FactorCov(fac).sample(-1)
+
+
 def test_factor_cov_sample_backward_is_linear_in_draws() -> None:
     """A differentiable factor: backward work grows with the draws, not their square."""
 

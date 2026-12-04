@@ -324,7 +324,13 @@ class FactorCov:
 
         Returns:
             The draws, `[n_samples, *mean.shape]`.
+
+        Raises:
+            ValueError: `n_samples` is negative.
         """
+
+        if n_samples < 0:
+            raise ValueError(f"FactorCov.sample needs n_samples >= 0, got {n_samples}")
 
         fac = self.factor
         r = fac.shape[-1]
