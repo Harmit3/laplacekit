@@ -140,7 +140,7 @@ for name, method in methods.items():
     )
 
 # %% [markdown]
-# On the data, the three agree to about a percent.
+# On the data, the three agree closely.
 # Far away, the bridge is the most confident and the Monte Carlo estimate the least, with probit in between.
 # On this problem, the bridge is the coarsest of the three approximations.
 # In exchange, it gives the Dirichlet itself, a closed-form distribution over the class probabilities.
@@ -200,9 +200,8 @@ test_laplace_bridge()
 #     def default_link(self, n_samples: int | Literal["exact"], /) -> LinkApprox: ...
 # ```
 #
-# To see them at work, we write the categorical likelihood ourselves and swap it into the posterior from above with `lk.replace`.
-# That keeps the curvature fitted under the built-in `Categorical`.
-# This is right here only because `Softmax` is the same likelihood, and it lets us check the numbers against the built-in.
+# To see them at work, we write the categorical likelihood ourselves and fit with it.
+# It borrows the output Hessian of the built-in `Categorical`, so the fit is the one from above, and we can check the numbers against the built-in.
 
 
 # %%
@@ -216,9 +215,20 @@ class Softmax:
     def distribution(self, f):
         return Categorical(logits=f)
 
+    def output_hessian(self, f):
+        return lk.Categorical().output_hessian(f)
+
+
+def fit(likelihood):
+    """The fit from above, with another likelihood."""
+
+    seed = torch.Generator().manual_seed(0)
+
+    return lk.laplace(model, [(x, y)], likelihood=likelihood, generator=seed)
+
 
 try:
-    lk.predict(lk.replace(post, likelihood=Softmax()), far)
+    lk.predict(fit(Softmax()), far)
 except CapabilityError as e:
     print(e)
 
@@ -238,9 +248,7 @@ class SoftmaxAverage(Softmax):
 
 mc = lk.Linearized(link=lk.MC(n_samples=2_000))
 seed = torch.Generator().manual_seed(0)
-conf = lk.predict(
-    lk.replace(post, likelihood=SoftmaxAverage()), far, mc, generator=seed
-)
+conf = lk.predict(fit(SoftmaxAverage()), far, mc, generator=seed)
 conf = conf.probs.max(-1).values
 print(f"MC link: mean confidence {conf.mean():.3f} far away")
 
@@ -260,9 +268,7 @@ class SoftmaxLinked(SoftmaxAverage):
 
 
 seed = torch.Generator().manual_seed(0)
-conf = lk.predict(
-    lk.replace(post, likelihood=SoftmaxLinked()), far, generator=seed
-)
+conf = lk.predict(fit(SoftmaxLinked()), far, generator=seed)
 conf = conf.probs.max(-1).values
 print(f"default link: mean confidence {conf.mean():.3f} far away")
 
