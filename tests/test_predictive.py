@@ -2131,6 +2131,62 @@ def test_entropies_bernoulli_probs_with_zeros_match_hand_reference() -> None:
     _assert_split(got, torch.stack([probs.log(), (1 - probs).log()], -1))
 
 
+# Small positive probabilities: torch clamps them to eps inside `logits` (9.8e-4 in float16).
+# The draws agree, so every entropy stays near 1.25e-4, where float16 is precise. The
+# reference uses the probabilities the distribution holds (float16 rounds 1 - 1e-5 to 1).
+# Atol per dtype: in float16 the log-space mean over draws rounds log(1 - 1e-5) to 0,
+# which drops about 1e-5 nats; the clamp in `logits` was off by about 7.6e-3.
+_SMALL_ATOL = {torch.float32: 1e-7, torch.float16: 2e-5}
+
+
+def _assert_split_f64(got: lk.predictive.Entropies, logp: Tensor, atol: float) -> None:
+    total, aleatoric, epistemic = _split_by_hand(logp)
+
+    torch.testing.assert_close(got.total.double(), total, atol=atol, rtol=0)
+    torch.testing.assert_close(got.aleatoric.double(), aleatoric, atol=atol, rtol=0)
+    torch.testing.assert_close(got.epistemic.double(), epistemic, atol=atol, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16], ids=["f32", "f16"])
+def test_entropies_small_categorical_probs_match_hand_reference(dtype: torch.dtype) -> None:
+    small = torch.tensor([0.0, 1e-5, 1 - 1e-5], dtype=F64)
+    probs = small.expand(2, N, 3)  # [S, N, C]
+    lik = _Toy(lambda p: torch.distributions.Categorical(probs=p))
+
+    probs = probs.to(dtype)
+
+    got = lk.predictive.entropies(lik, probs)
+
+    exact = probs.double()
+    _assert_split_f64(got, exact.log(), _SMALL_ATOL[dtype])
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16], ids=["f32", "f16"])
+def test_entropies_small_bernoulli_probs_match_hand_reference(dtype: torch.dtype) -> None:
+    probs = torch.tensor([1e-5, 1 - 1e-5], dtype=F64).expand(2, N, 2)  # [S, N, K]
+    lik = _Toy(lambda p: torch.distributions.Bernoulli(probs=p))
+
+    probs = probs.to(dtype)
+
+    got = lk.predictive.entropies(lik, probs)
+
+    exact = probs.double()
+    _assert_split_f64(got, torch.stack([exact.log(), (1 - exact).log()], -1), _SMALL_ATOL[dtype])
+
+
+def test_entropies_saturated_float32_logits_stay_finite() -> None:
+    f = torch.tensor([[1000.0, -1000.0, 0.0], [-1000.0, 1000.0, 0.0]])[:, None].expand(2, N, 3)
+
+    cat = lk.predictive.entropies(Categorical(), f)
+    ber = lk.predictive.entropies(Bernoulli(), f)
+
+    for got in (cat, ber):
+        assert all(torch.isfinite(t).all() for t in (got.total, got.aleatoric, got.epistemic))
+
+    _assert_split_f64(cat, f.double().log_softmax(-1), 1e-6)
+    _assert_split_f64(ber, _binary_logp(f.double()), 1e-6)
+
+
 # Draws in chunks: at most `_DRAW_CHUNK` draws of the outputs exist at once.
 
 

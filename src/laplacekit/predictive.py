@@ -19,7 +19,6 @@ from functools import partial
 from typing import Any, Literal, cast
 
 import torch
-import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import Bernoulli as _TorchBernoulli
 from torch.distributions import Categorical as _TorchCategorical
@@ -1357,20 +1356,16 @@ def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
             f"{type(likelihood).__name__} gives batch shape {tuple(d.batch_shape)}."
         )
 
-    # torch types `logits` and `probs` as lazy properties; read on an instance they are tensors.
+    # The probabilities, not the logits: torch clamps probabilities below eps when it derives
+    # `logits` from them. torch normalizes `probs`, and a zero probability gives -inf, which
+    # adds no entropy. torch types `probs` as a lazy property; on an instance it is a tensor.
+    probs = cast(Tensor, d.probs)
+
     if isinstance(d, _TorchCategorical):
-        logp = cast(Tensor, d.logits)
-        impossible = cast(Tensor, d.probs) == 0
+        logp = probs.log()
 
     else:
-        logits, probs = cast(Tensor, d.logits), cast(Tensor, d.probs)
-        logp = torch.stack([F.logsigmoid(logits), F.logsigmoid(-logits)], dim=-1)
-        impossible = torch.stack([probs == 0, probs == 1], dim=-1)
-
-    # A distribution built from probabilities clamps them into [eps, 1 - eps] in `logits`.
-    # Masking the zeros and normalizing again gives an impossible class no entropy.
-    logp = logp.masked_fill(impossible, -math.inf)
-    logp = logp - logp.logsumexp(-1, keepdim=True)
+        logp = torch.stack([probs.log(), torch.log1p(-probs)], dim=-1)
 
     logp = logp.unflatten(0, f.shape[:2])
 
