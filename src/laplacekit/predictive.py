@@ -21,6 +21,8 @@ from typing import Any, Literal, cast
 import torch
 import torch.nn.functional as F
 from torch import Tensor
+from torch.distributions import Bernoulli as _TorchBernoulli
+from torch.distributions import Categorical as _TorchCategorical
 from torch.distributions import Distribution, Independent, Normal
 
 from laplacekit.core import (
@@ -1275,6 +1277,15 @@ def _entropy(logp: Tensor, /) -> Tensor:
     return -(logp.exp() * finite).sum(-1)
 
 
+def _log_mean(logp: Tensor, /) -> Tensor:
+    """`log(mean(exp(logp)))` over axis 0; -inf where every entry is, with a zero gradient."""
+
+    none = logp.isneginf().all(0)
+    safe = torch.where(none, 0, logp)
+
+    return torch.where(none, -math.inf, torch.logsumexp(safe, dim=0) - math.log(logp.shape[0]))
+
+
 def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
     r"""Split the predictive entropy of output draws into aleatoric and epistemic parts.
 
@@ -1284,26 +1295,44 @@ def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
     h.epistemic  # [N, H, W] for a segmentation model
     ```
 
-    Each draw $f_s$ gives class probabilities $p_s$: the softmax over the class axis of a
-    `Categorical` (its `class_dim`), or the sigmoid of a `Bernoulli`, which gives a binary
-    entropy per output entry. The total is $\mathbb{H}\big[\tfrac1S \sum_s p_s\big]$, the
-    aleatoric part $\tfrac1S \sum_s \mathbb{H}[p_s]$ and the epistemic part their
-    difference, clamped at 0. The sums run in log space, so saturated logits stay finite.
+    Each draw $f_s$ gives class probabilities $p_s$ through the likelihood's `distribution`.
+    The total is $\mathbb{H}\big[\tfrac1S \sum_s p_s\big]$, the aleatoric part
+    $\tfrac1S \sum_s \mathbb{H}[p_s]$ and the epistemic part their difference, clamped at 0.
+    The sums run in log space, so saturated logits stay finite.
+
+    Any likelihood works whose `distribution` (with `Independent` wrappers removed) is a torch
+    `Categorical`, with the classes on the last axis, or a torch `Bernoulli`, which gives a
+    binary entropy per output entry. The built-in `Categorical` and `Bernoulli` are such
+    likelihoods. A likelihood whose distribution averages over its own noise puts that noise in
+    the aleatoric part. The result is exact for a distribution built from logits. For one
+    built from probabilities, zeros stay exact and other probabilities go through torch's
+    clamped `logits`, so build the distribution from logits for exact small probabilities.
+    An error the likelihood raises while it builds its distribution
+    reaches the caller unchanged; an unsupported distribution is refused before its batch
+    shape is checked.
 
     Args:
-        likelihood: A `Categorical` or a `Bernoulli`.
+        likelihood: A likelihood with a `distribution`, such as `Categorical` or `Bernoulli`.
         f: Output draws (logits) `[S, N, ...]`, such as `lk.sample_outputs` returns.
 
     Returns:
         The three entropies, each shaped like the targets, `[N, *positions]`.
 
     Raises:
-        CapabilityError: The likelihood is neither a `Categorical` nor a `Bernoulli`.
-        ValueError: `f` has no axis after the sample and batch axes where a
-            `Categorical` needs its classes, or no batch axis for a `Bernoulli`.
+        CapabilityError: The likelihood has no `distribution`, or its distribution is neither
+            a torch `Categorical` nor a torch `Bernoulli`.
+        ValueError: `f` has no batch axis after the sample axis, or a built-in `Categorical`
+            finds no class axis after the sample and batch axes, or the distribution's batch shape
+            does not start with one entry per draw and input. torch's argument validation
+            also raises it for NaN logits, and for +inf logits of a `Categorical`.
     """
 
-    if isinstance(likelihood, Categorical):
+    if f.ndim < 2:
+        raise ValueError(f"entropies needs outputs [S, N, ...]; got shape {tuple(f.shape)}.")
+
+    # Only the built-in layout: a subclass may map its outputs to classes its own way, and its
+    # distribution goes through the batch-shape check below.
+    if type(likelihood) is Categorical:
         # The leading sample axis shifts a non-negative class axis by one.
         cd = likelihood.class_dim
         axis = cd + 1 if cd >= 0 else cd + f.ndim
@@ -1314,29 +1343,73 @@ def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
                 f"after the sample and batch axes; got shape {tuple(f.shape)}."
             )
 
-        logp = f.log_softmax(axis).movedim(axis, -1)
-
-    elif isinstance(likelihood, Bernoulli):
-        if f.ndim < 2:
-            raise ValueError(f"entropies needs outputs [S, N, ...]; got shape {tuple(f.shape)}.")
-
-        logp = torch.stack([F.logsigmoid(f), F.logsigmoid(-f)], dim=-1)
-
-    else:
+    if not isinstance(likelihood, HasDistribution):
         raise CapabilityError(
-            f"entropies needs a Categorical or a Bernoulli likelihood, not "
-            f"{type(likelihood).__name__}."
+            f"entropies needs a likelihood whose distribution is a torch Categorical or "
+            f"Bernoulli, not {type(likelihood).__name__} (it has no distribution)."
         )
 
-    log_mean = torch.logsumexp(logp, dim=0) - math.log(f.shape[0])
+    # The draws go in as one batch; a non-negative class_dim counts from the batch axis.
+    d = likelihood.distribution(f.flatten(0, 1))
+
+    while isinstance(d, Independent):
+        d = d.base_dist
+
+    if not isinstance(d, (_TorchCategorical, _TorchBernoulli)):
+        raise CapabilityError(
+            f"entropies needs a likelihood whose distribution is a torch Categorical or "
+            f"Bernoulli, not {type(likelihood).__name__} (its distribution is a "
+            f"{type(d).__name__})."
+        )
+
+    n_draws = f.shape[0] * f.shape[1]
+
+    if d.batch_shape[:1] != (n_draws,):
+        raise ValueError(
+            f"entropies needs a distribution with a batch shape starting with {n_draws}, one "
+            f"entry per draw and input of outputs {tuple(f.shape)}; "
+            f"{type(likelihood).__name__} gives batch shape {tuple(d.batch_shape)}."
+        )
+
+    # The logits, exact for a distribution built from logits; torch clamps probabilities below
+    # eps when it derives logits from them. Half precision computes in float32, which keeps a
+    # logit of 10 apart from saturation. torch types `logits` and `probs` as lazy properties;
+    # on an instance they are tensors.
+    logits = cast(Tensor, d.logits)
+    probs = cast(Tensor, d.probs)
+    logits = logits.float() if logits.dtype in (torch.float16, torch.bfloat16) else logits
+    explained = logits.softmax(-1) if isinstance(d, _TorchCategorical) else logits.sigmoid()
+
+    # A zero in `probs` adds no entropy (one-hot probabilities give 0) only when the logits
+    # don't explain it: their probability is at least the smallest positive value of `probs`'
+    # dtype. A logits-built probability that underflowed is below that and keeps its logit; a
+    # probability-built zero has a clamped logit near log(eps), far above it.
+    info = torch.finfo(probs.dtype)
+    zero = (probs == 0) & (explained >= info.smallest_normal * info.eps)
+
+    if isinstance(d, _TorchCategorical):
+        logp = logits.masked_fill(zero, -math.inf).log_softmax(-1)
+
+    else:
+        logp = torch.stack(
+            [
+                F.logsigmoid(logits).masked_fill(zero, -math.inf),
+                F.logsigmoid(-logits).masked_fill(zero, 0.0),
+            ],
+            dim=-1,
+        )
+
+    logp = logp.unflatten(0, f.shape[:2])
+
+    log_mean = _log_mean(logp)
 
     total = _entropy(log_mean)
     aleatoric = _entropy(logp).mean(0)
 
     return Entropies(
-        total=total,
-        aleatoric=aleatoric,
-        epistemic=(total - aleatoric).clamp_min(0),
+        total=total.to(f.dtype),
+        aleatoric=aleatoric.to(f.dtype),
+        epistemic=(total - aleatoric).clamp_min(0).to(f.dtype),
     )
 
 

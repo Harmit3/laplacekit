@@ -1,6 +1,7 @@
 import dataclasses
 import math
 import re
+from collections.abc import Callable
 from functools import partial
 from typing import Literal
 
@@ -20,6 +21,7 @@ from laplacekit.core import (
     ModelFn,
     Requirements,
     pytree,
+    static,
 )
 from laplacekit.likelihoods import Bernoulli, Categorical, Gaussian
 from laplacekit.predictive import MC, Linearized, Probit, WeightSamples, _average, _per_position
@@ -1892,6 +1894,459 @@ def test_entropies_of_sampled_outputs() -> None:
 def test_entropies_need_sample_batch_and_class_axes(shape: tuple[int, ...]) -> None:
     with pytest.raises(ValueError, match=r"outputs \[S, N, \.\.\.\]"):
         lk.predictive.entropies(Categorical(), torch.randn(shape))
+
+
+@pytree
+class _ScalarCategorical(Categorical):
+    """A Categorical subclass with its own layout: one scalar per input, two classes."""
+
+    def distribution(self, f: Tensor, /) -> Distribution:
+        return torch.distributions.Categorical(logits=torch.stack([f, -f], -1))
+
+
+def test_entropies_categorical_subclass_uses_its_own_layout() -> None:
+    g = torch.Generator().manual_seed(20)
+    f = 3 * torch.randn(4, N, generator=g, dtype=F64)  # [S, N], no class axis
+
+    got = lk.predictive.entropies(_ScalarCategorical(), f)
+
+    assert got.total.shape == (N,)
+    _assert_split(got, torch.stack([f, -f], -1).log_softmax(-1))
+
+    # The built-in layout still needs its class axis.
+    with pytest.raises(ValueError, match=r"class axis class_dim=-1"):
+        lk.predictive.entropies(Categorical(), f)
+
+
+# Entropies read the likelihood's distribution: built-ins pinned to hand references, then
+# likelihoods outside the built-ins.
+
+
+def _split_by_hand(logp: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+    """Total, aleatoric and epistemic entropy of draws with log-probabilities `[S, ..., K]`."""
+
+    p = logp.exp()
+    mean = p.mean(0)
+
+    total = -torch.special.xlogy(mean, mean).sum(-1)
+    aleatoric = -torch.special.xlogy(p, p).sum(-1).mean(0)
+
+    return total, aleatoric, total - aleatoric
+
+
+def _assert_split(got: lk.predictive.Entropies, logp: Tensor) -> None:
+    total, aleatoric, epistemic = _split_by_hand(logp)
+
+    assert got.total.shape == got.aleatoric.shape == got.epistemic.shape == total.shape
+    torch.testing.assert_close(got.total, total, atol=1e-6, rtol=0)
+    torch.testing.assert_close(got.aleatoric, aleatoric, atol=1e-6, rtol=0)
+    torch.testing.assert_close(got.epistemic, epistemic, atol=1e-6, rtol=0)
+
+
+def _assert_split_f64(got: lk.predictive.Entropies, logp: Tensor, atol: float) -> None:
+    total, aleatoric, epistemic = _split_by_hand(logp)
+
+    torch.testing.assert_close(got.total.double(), total, atol=atol, rtol=0)
+    torch.testing.assert_close(got.aleatoric.double(), aleatoric, atol=atol, rtol=0)
+    torch.testing.assert_close(got.epistemic.double(), epistemic, atol=atol, rtol=0)
+
+
+def _binary_logp(f: Tensor) -> Tensor:
+    """Log-probabilities of 1 and 0 under sigmoid(f), as a last axis of two."""
+
+    return torch.stack([torch.nn.functional.logsigmoid(f), torch.nn.functional.logsigmoid(-f)], -1)
+
+
+_CLASS_AXES = [
+    (-1, (4, N, C)),
+    (1, (4, N, C)),
+    (1, (4, N, C, 2, 3)),
+    (2, (4, N, 2, C, 3)),
+    (-1, (4, N, 2, 3, C)),
+]
+
+
+@pytest.mark.parametrize("ignore_index", [None, 255], ids=["plain", "ignore-index"])
+@pytest.mark.parametrize(("class_dim", "shape"), _CLASS_AXES, ids=lambda v: str(v))
+def test_entropies_categorical_matches_hand_reference(
+    class_dim: int, shape: tuple[int, ...], ignore_index: int | None
+) -> None:
+    g = torch.Generator().manual_seed(11)
+    f = 3 * torch.randn(shape, generator=g, dtype=F64)
+    axis = class_dim + 1 if class_dim >= 0 else class_dim + f.ndim
+    lik = Categorical(class_dim=class_dim, ignore_index=ignore_index)
+
+    got = lk.predictive.entropies(lik, f)
+
+    _assert_split(got, f.log_softmax(axis).movedim(axis, -1))
+
+    # Saturated logits and a masked class stay finite.
+    saturated = 1e4 * f.sign()
+    saturated.select(axis, 1).fill_(-math.inf)
+
+    got = lk.predictive.entropies(lik, saturated)
+
+    assert all(torch.isfinite(t).all() for t in (got.total, got.aleatoric, got.epistemic))
+    _assert_split(got, saturated.log_softmax(axis).movedim(axis, -1))
+
+
+@pytest.mark.parametrize("event_dims", [0, 1])
+def test_entropies_bernoulli_matches_hand_reference(event_dims: int) -> None:
+    g = torch.Generator().manual_seed(12)
+    f = 3 * torch.randn(6, N, 4, generator=g, dtype=F64)
+
+    got = lk.predictive.entropies(Bernoulli(event_dims=event_dims), f)
+
+    assert got.total.shape == (N, 4)
+    _assert_split(got, _binary_logp(f))
+
+    saturated = torch.tensor([1e4, -1e4, 0.0, 1e4], dtype=F64).expand(6, N, 4).clone()
+    saturated[::2] *= -1
+
+    got = lk.predictive.entropies(Bernoulli(event_dims=event_dims), saturated)
+
+    assert all(torch.isfinite(t).all() for t in (got.total, got.aleatoric, got.epistemic))
+    _assert_split(got, _binary_logp(saturated))
+
+
+@pytree
+class _Toy:
+    """A likelihood outside the built-ins whose distribution `make` builds from the outputs."""
+
+    make: Callable[[Tensor], Distribution] = static()
+
+    def log_prob(self, f: Tensor, y: Tensor, /) -> Tensor:
+        return self.distribution(f).log_prob(y)
+
+    def distribution(self, f: Tensor, /) -> Distribution:
+        return self.make(f)
+
+
+def test_entropies_toy_categorical_distribution() -> None:
+    g = torch.Generator().manual_seed(13)
+    f = 3 * torch.randn(5, N, C, generator=g, dtype=F64)
+    lik = _Toy(lambda f: torch.distributions.Categorical(logits=f / 2))
+
+    got = lk.predictive.entropies(lik, f)
+
+    assert got.total.shape == (N,)
+    _assert_split(got, (f / 2).log_softmax(-1))
+
+
+@pytest.mark.parametrize("wrap", [False, True], ids=["plain", "independent"])
+def test_entropies_toy_bernoulli_distribution(wrap: bool) -> None:
+    g = torch.Generator().manual_seed(14)
+    f = 3 * torch.randn(5, N, 4, generator=g, dtype=F64)
+
+    def make(f: Tensor) -> Distribution:
+        d = torch.distributions.Bernoulli(logits=f)
+
+        return Independent(d, 1) if wrap else d
+
+    got = lk.predictive.entropies(_Toy(make), f)
+
+    assert got.total.shape == (N, 4)
+    _assert_split(got, _binary_logp(f))
+
+
+def _from_log_prob_lik() -> object:
+    def log_prob(f: Tensor, y: Tensor, /) -> Tensor:
+        return -((f - y) ** 2).sum(-1)
+
+    return lk.likelihoods.from_log_prob(log_prob)
+
+
+@pytest.mark.parametrize(
+    "lik",
+    [
+        _Toy(lambda f: Normal(f, 1.0)),
+        _Toy(lambda f: torch.distributions.OneHotCategorical(logits=f)),
+        _from_log_prob_lik(),
+        # An unsupported distribution is refused before its batch shape is checked.
+        _Toy(lambda f: Normal(f.flatten(), 1.0)),
+    ],
+    ids=["normal", "one-hot", "from-log-prob", "normal-other-batch"],
+)
+def test_entropies_refuses_other_distributions(lik: object) -> None:
+    with pytest.raises(CapabilityError, match="torch Categorical or Bernoulli") as err:
+        lk.predictive.entropies(lik, torch.randn(3, N, C))
+
+    assert type(lik).__name__ in str(err.value)
+
+
+@pytest.mark.parametrize(
+    "lik",
+    [
+        _Toy(lambda f: torch.distributions.Categorical(logits=f)),
+        _Toy(lambda f: torch.distributions.Bernoulli(logits=f)),
+    ],
+    ids=["categorical", "bernoulli"],
+)
+def test_entropies_needs_a_batch_axis_for_any_likelihood(lik: _Toy) -> None:
+    with pytest.raises(ValueError, match=r"outputs \[S, N, \.\.\.\]"):
+        lk.predictive.entropies(lik, torch.randn(3))
+
+
+@pytest.mark.parametrize(
+    ("lik", "shape"),
+    [
+        # No class axis: one Categorical over the whole batch.
+        (_Toy(lambda f: torch.distributions.Categorical(logits=f)), (4, N)),
+        # The distribution folds a position axis into its batch.
+        (_Toy(lambda f: torch.distributions.Categorical(logits=f.flatten(0, 1))), (4, N, 2, C)),
+    ],
+    ids=["no-class-axis", "reshaped-batch"],
+)
+def test_entropies_need_the_draws_as_the_distribution_batch(
+    lik: _Toy, shape: tuple[int, ...]
+) -> None:
+    with pytest.raises(ValueError, match=rf"batch shape starting with {4 * N}"):
+        lk.predictive.entropies(lik, torch.randn(shape))
+
+
+# A distribution built from probabilities: torch clamps them inside `logits`, so an impossible
+# class must still add nothing and a certain one must give zero entropy.
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16], ids=["f32", "f16"])
+def test_entropies_one_hot_probs_have_zero_entropy(dtype: torch.dtype) -> None:
+    g = torch.Generator().manual_seed(15)
+    labels = torch.randint(0, 1000, (3, N), generator=g)
+    probs = torch.nn.functional.one_hot(labels, 1000).to(dtype)  # draws disagree
+    lik = _Toy(lambda p: torch.distributions.Categorical(probs=p))
+
+    got = lk.predictive.entropies(lik, probs)
+
+    assert (got.aleatoric == 0).all()
+
+    same = lk.predictive.entropies(lik, probs[:1].expand(3, N, 1000))
+
+    for t in (same.total, same.aleatoric, same.epistemic):
+        assert (t == 0).all()
+
+
+def _clamped_binary_logp(probs: Tensor) -> Tensor:
+    """Float64 log-probabilities from torch's clamped Bernoulli logits; exact where p is 0."""
+
+    logits = torch.distributions.Bernoulli(probs=probs).logits.double()
+    zero = probs == 0
+
+    return torch.stack(
+        [
+            torch.nn.functional.logsigmoid(logits).masked_fill(zero, -math.inf),
+            torch.nn.functional.logsigmoid(-logits).masked_fill(zero, 0.0),
+        ],
+        -1,
+    )
+
+
+def test_entropies_certain_bernoulli_probs() -> None:
+    """Probability 0 gives exactly 0. Probability 1 goes through torch's clamped logits.
+
+    Only exact zeros are masked: masking a probability of 1 would also drop the small
+    probability of a logits-built Bernoulli whose sigmoid rounds to 1.
+    """
+
+    probs = torch.tensor([0.0, 1.0]).expand(4, N, 2)
+    lik = _Toy(lambda p: torch.distributions.Bernoulli(probs=p))
+
+    got = lk.predictive.entropies(lik, probs)
+
+    for t in (got.total[:, 0], got.aleatoric[:, 0], got.epistemic[:, 0]):
+        assert (t == 0).all()
+
+    # torch clamps 1 to 1 - eps: about 2e-6 nats in float32.
+    _assert_split_f64(got, _clamped_binary_logp(probs), 1e-7)
+    assert (got.total[:, 1] < 3e-6).all()
+
+
+def test_entropies_probs_with_zeros_match_hand_reference() -> None:
+    g = torch.Generator().manual_seed(16)
+    probs = torch.rand(5, N, 50, generator=g)
+    probs[..., :40] = 0.0
+    probs[1, :, 45] = 0.0
+    probs = probs / probs.sum(-1, keepdim=True)
+    lik = _Toy(lambda p: torch.distributions.Categorical(probs=p))
+
+    got = lk.predictive.entropies(lik, probs)
+
+    _assert_split(got, probs.log())
+
+
+def test_entropies_bernoulli_probs_with_zeros_match_hand_reference() -> None:
+    g = torch.Generator().manual_seed(17)
+    probs = torch.rand(5, N, 4, generator=g)
+    probs[:, :, 0] = 0.0
+    probs[:, :, 1] = 1.0
+    probs[::2, :, 2] = 1.0
+    lik = _Toy(lambda p: torch.distributions.Bernoulli(probs=p))
+
+    got = lk.predictive.entropies(lik, probs)
+
+    # Exact where p is 0; torch's clamped logits where p is 1.
+    _assert_split_f64(got, _clamped_binary_logp(probs), 1e-6)
+
+
+# Small positive probabilities: torch clamps them to eps inside `logits` (9.8e-4 in float16),
+# and a distribution built from probabilities gives the entropy of those clamped logits.
+# Atol per dtype against a float64 reference: about half a float16 step at 7.8e-3.
+_SMALL_ATOL = {torch.float32: 1e-7, torch.float16: 5e-6}
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16], ids=["f32", "f16"])
+def test_entropies_small_categorical_probs_follow_clamped_logits(dtype: torch.dtype) -> None:
+    """The documented behaviour: the entropy of torch's clamped logits, zeros kept exact."""
+
+    probs = torch.tensor([0.0, 1e-5, 1 - 1e-5], dtype=dtype).expand(2, N, 3)  # [S, N, C]
+    lik = _Toy(lambda p: torch.distributions.Categorical(probs=p))
+
+    got = lk.predictive.entropies(lik, probs)
+
+    logits = torch.distributions.Categorical(probs=probs).logits.double()
+    ref = logits.masked_fill(probs == 0, -math.inf).log_softmax(-1)
+    _assert_split_f64(got, ref, _SMALL_ATOL[dtype])
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16], ids=["f32", "f16"])
+def test_entropies_small_bernoulli_probs_follow_clamped_logits(dtype: torch.dtype) -> None:
+    """The documented behaviour: the entropy of torch's clamped logits."""
+
+    probs = torch.tensor([1e-5, 1 - 1e-5], dtype=dtype).expand(2, N, 2)  # [S, N, K]
+    lik = _Toy(lambda p: torch.distributions.Bernoulli(probs=p))
+
+    got = lk.predictive.entropies(lik, probs)
+
+    _assert_split_f64(got, _clamped_binary_logp(probs), _SMALL_ATOL[dtype])
+
+
+def test_entropies_saturated_float32_logits_stay_finite() -> None:
+    f = torch.tensor([[1000.0, -1000.0, 0.0], [-1000.0, 1000.0, 0.0]])[:, None].expand(2, N, 3)
+
+    cat = lk.predictive.entropies(Categorical(), f)
+    ber = lk.predictive.entropies(Bernoulli(), f)
+
+    for got in (cat, ber):
+        assert all(torch.isfinite(t).all() for t in (got.total, got.aleatoric, got.epistemic))
+
+    _assert_split_f64(cat, f.double().log_softmax(-1), 1e-6)
+    _assert_split_f64(ber, _binary_logp(f.double()), 1e-6)
+
+
+# Logits near saturation: sigmoid(10) rounds to 1 in float16, so the entropies must come from
+# the logits, and half precision computes in float32. Atol per dtype against a float64
+# reference: about one float16 step at the entropies' size (5e-4 to 1e-3).
+_LOGIT_ATOL = {torch.float32: 1e-7, torch.float16: 1e-6}
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16], ids=["f32", "f16"])
+def test_entropies_near_saturated_logits_match_float64(dtype: torch.dtype) -> None:
+    f = torch.tensor([10.0, -10.0]).expand(1, N, 2)
+    gap = torch.tensor([10.0, 0.0, 0.0]).expand(1, N, 3)
+    pair = torch.tensor([10.0, -10.0]).expand(1, N, 2)
+
+    cases = [
+        (Bernoulli(), f, _binary_logp(f.double())),
+        (Categorical(), gap, gap.double().log_softmax(-1)),
+        (Categorical(), pair, pair.double().log_softmax(-1)),
+    ]
+
+    for lik, logits, ref in cases:
+        got = lk.predictive.entropies(lik, logits.to(dtype))
+
+        _assert_split_f64(got, ref, _LOGIT_ATOL[dtype])
+
+
+def test_entropies_keep_probabilities_that_underflow_in_float16() -> None:
+    """A logits-built probability that rounds to 0 in float16 still counts.
+
+    999 classes at logit -20 each have probability 2e-9, below float16's smallest
+    subnormal (6e-8), yet together they carry about 4.3e-5 nats.
+    """
+
+    f = torch.full((1, N, 1000), -20.0)
+    f[..., 0] = 0.0
+
+    got = lk.predictive.entropies(Categorical(), f.half())
+
+    # Atol: the float32 computation rounds log(1 + 2e-6) to a step of 1.2e-7 near 1, which
+    # leaves about 1.5e-7 (the same as a float32 input); the float16 step at 4.3e-5 is 6e-8.
+    _assert_split_f64(got, f.double().log_softmax(-1), 3e-7)
+
+
+def test_entropies_keep_bernoulli_probabilities_that_underflow_in_float16() -> None:
+    """Logit -20: p = 2e-9 rounds to 0 in float16, but the entropy (4.3e-8) does not."""
+
+    f = torch.full((1, N, 2), -20.0)
+
+    got = lk.predictive.entropies(Bernoulli(), f.half())
+
+    # The float64 entropy, rounded once to float16 (5.96e-8, the smallest subnormal).
+    total, aleatoric, _ = _split_by_hand(_binary_logp(f.double()))
+    assert (got.total == total.half()).all() and (got.total > 0).all()
+    assert (got.aleatoric == aleatoric.half()).all()
+
+
+# Gradients: saturated logits make a probability exactly 0 or 1, where log and log1p have
+# infinite slopes; the gradient of the entropies must stay finite.
+
+
+def _entropy_grad(lik: object, f: Tensor) -> Tensor:
+    f = f.detach().requires_grad_()
+    h = lk.predictive.entropies(lik, f)  # ty: ignore[invalid-argument-type]
+
+    (g,) = torch.autograd.grad(h.total.sum() + h.aleatoric.sum(), f)
+
+    return g
+
+
+@pytest.mark.parametrize("scale", [50.0, 1000.0])
+@pytest.mark.parametrize("lik", [Categorical(), Bernoulli()], ids=["categorical", "bernoulli"])
+def test_entropies_gradients_stay_finite_at_saturated_logits(lik: object, scale: float) -> None:
+    g = torch.Generator().manual_seed(18)
+    f = scale * torch.randn(3, N, C, generator=g).sign()
+    f[0, 0] = scale  # all classes tie in one draw
+    f[:, 1, 0] = -scale  # one class is unlikely in every draw
+
+    assert torch.isfinite(_entropy_grad(lik, f)).all()
+
+
+def test_entropies_gradients_stay_finite_at_exact_zero_and_one_probs() -> None:
+    # Three draws; the first class is impossible in two of them.
+    cat = torch.tensor([[1.0, 0.0, 0.0], [0.0, 0.5, 0.5], [0.0, 0.0, 1.0]])[:, None]
+    ber = torch.tensor([0.0, 1.0, 0.5])
+
+    cat_lik = _Toy(lambda p: torch.distributions.Categorical(probs=p))
+    ber_lik = _Toy(lambda p: torch.distributions.Bernoulli(probs=p))
+
+    assert torch.isfinite(_entropy_grad(cat_lik, cat.expand(3, N, 3))).all()
+    assert torch.isfinite(_entropy_grad(ber_lik, ber.expand(3, N, 3))).all()
+
+
+def _reference_split_sum(logp: Tensor) -> Tensor:
+    """total + aleatoric summed, from log-probabilities written with log_softmax/logsigmoid."""
+
+    p = logp.exp()
+    mean = p.mean(0)
+
+    total = -(mean * mean.log()).sum(-1)
+    aleatoric = -(p * logp).sum(-1).mean(0)
+
+    return total.sum() + aleatoric.sum()
+
+
+@pytest.mark.parametrize("lik", [Categorical(), Bernoulli()], ids=["categorical", "bernoulli"])
+def test_entropies_gradients_match_reference(lik: object) -> None:
+    g = torch.Generator().manual_seed(19)
+    f = 3 * torch.randn(4, N, C, generator=g, dtype=F64)
+
+    got = _entropy_grad(lik, f)
+
+    ref_f = f.clone().requires_grad_()
+    logp = ref_f.log_softmax(-1) if isinstance(lik, Categorical) else _binary_logp(ref_f)
+    (ref,) = torch.autograd.grad(_reference_split_sum(logp), ref_f)
+
+    # float64 with moderate logits: the two routes agree to rounding.
+    torch.testing.assert_close(got, ref, atol=1e-10, rtol=1e-8)
 
 
 # Draws in chunks: at most `_DRAW_CHUNK` draws of the outputs exist at once.
