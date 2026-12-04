@@ -153,3 +153,4 @@ state_dict.bin
 .quarto/
 /docs/examples/*_files/
 /docs/node_modules/
+.venv-docs/

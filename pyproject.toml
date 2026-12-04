@@ -67,6 +67,18 @@ dev = [
   "quartodoc>=0.9",
   "griffe<2",
 ]
+# Cloudflare Pages' PR previews (`make docs-pages`): renders docs/_freeze/ without running
+# any page, so no torch or plugins, only Quarto and the reference builder.
+docs-site = [
+  "quarto-cli>=1.10",
+  "quartodoc>=0.9",
+  "griffe<2",
+  "ipykernel>=6",
+  "jupyter-cache>=1",
+  "pyyaml>=6",
+  "nbformat>=5",
+  "nbclient>=0.10",
+]
 docs = [
   "quarto-cli>=1.10",
   "quartodoc>=0.9",
