@@ -125,6 +125,8 @@ website:
               href: examples/reward.py
             - text: Diffusion models
               href: examples/diffusion.py
+            - text: Semantic segmentation
+              href: examples/segmentation.py
         - section: Methods
           contents:
             - text: Function space
