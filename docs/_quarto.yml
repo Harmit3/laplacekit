@@ -76,7 +76,7 @@ website:
               href: quickstart/classification.py
             - text: Regression
               href: quickstart/regression.py
-            - text: Heteroscedastic regression
+            - text: Heteroscedastic regression and classification
               href: quickstart/heteroscedastic.py
             - text: Language models
               href: quickstart/llm.py
@@ -270,7 +270,7 @@ quartodoc:
           signature_name: short
           include_imports: true
           exclude: [lk, plugin]
-    - subtitle: Heteroscedastic regression
+    - subtitle: Heteroscedastic regression and classification
       desc: The `laplacekit-heteroscedastic` plugin, reached as `lk.heteroscedastic`.
       contents:
         - name: laplacekit_heteroscedastic
