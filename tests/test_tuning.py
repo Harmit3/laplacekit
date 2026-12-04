@@ -686,3 +686,27 @@ def test_tune_without_float64_feeds_no_float64(kind, monkeypatch) -> None:
         torch.testing.assert_close(a, b, rtol=0.02, atol=0.0)
 
     torch.testing.assert_close(got.likelihood.sigma, want.likelihood.sigma, rtol=1e-4, atol=0.0)
+
+
+@pytest.mark.parametrize("narrow", [False, True])
+def test_lbfgs_tolerances_follow_the_logs_dtype(narrow, monkeypatch) -> None:
+    """float64 logs keep their tolerances; float32 ones stop at a change they can resolve."""
+
+    from laplacekit.core import curvature
+
+    if narrow:
+        monkeypatch.setattr(curvature, "_NO_FLOAT64", frozenset({"cpu", "mps"}))
+
+    seen: list[tuple[torch.dtype, float, float]] = []
+    lbfgs = torch.optim.LBFGS
+
+    def spy(params, **kw):
+        seen.append((params[0].dtype, kw["tolerance_grad"], kw["tolerance_change"]))
+        return lbfgs(params, **kw)
+
+    monkeypatch.setattr(torch.optim, "LBFGS", spy)
+    lk.tune(_large_blr(torch.float32, n=1000), lk.MarginalLikelihood(n_steps=3))
+    eps = torch.finfo(torch.float32).eps
+
+    assert seen
+    assert all(s == ((torch.float32, 1e-9, eps) if narrow else (F64, 1e-9, 1e-12)) for s in seen)
