@@ -367,6 +367,45 @@ def test_segformer_end_to_end():
     assert u.total.shape == u.aleatoric.shape == u.epistemic.shape == (2, 8, 8)
 
 
+def test_segformer_kfac_on_the_classifier():
+    """KFAC fits the default last layer, the 1x1-conv classifier, when no pixel is void."""
+
+    model = tiny_segformer()
+    raw = [raw_batch(2, 32, seed=4), raw_batch(3, 32, seed=5)]
+
+    for r in raw:
+        r["labels"] = r["labels"].masked_fill(r["labels"] == VOID, 0)
+
+    lik = lk.Categorical(class_dim=1)
+    fn = semantic_segmentation(model)
+    data = lk.data.from_loader(raw, prepare=prepare_semantic_segmentation(model))
+
+    post = lk.laplace(fn, data, lik, hessian_approx=lk.KFAC(), hyper_tuner=None)
+
+    assert set(post.mean) == {"decode_head.classifier.weight", "decode_head.classifier.bias"}
+
+    x = {"pixel_values": torch.randn(2, 3, 32, 32)}
+    f = lk.sample_outputs(post, x, 8, generator=torch.Generator().manual_seed(0))
+
+    assert f.shape == (8, 2, CLASSES, 8, 8)
+    assert (f.var(dim=0) > 0).all()
+
+
+def test_segformer_kfac_refuses_void_pixels():
+    """Curvlinops' KFAC can't leave void pixels out, so the fit names the GGNs that can."""
+
+    model = tiny_segformer()
+    lik = lk.Categorical(class_dim=1, ignore_index=VOID)
+    data = lk.data.from_loader(
+        [raw_batch(2, 32, seed=4)], prepare=prepare_semantic_segmentation(model)
+    )
+
+    with pytest.raises(lk.CapabilityError, match=r'(Dense|Diag)GGN\(fisher="mc"\)'):
+        lk.laplace(
+            semantic_segmentation(model), data, lik, hessian_approx=lk.KFAC(), hyper_tuner=None
+        )
+
+
 def test_void_pixels_change_nothing():
     """Void labels fit as a mask over those pixels would, whatever their classes."""
 
