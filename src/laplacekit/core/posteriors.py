@@ -336,6 +336,9 @@ class FactorCov:
             z = torch.randn(k, r, generator=generator, dtype=fac.dtype, device=_home(generator))
             chunks.append(torch.einsum("...r,sr->s...", fac, z.to(fac.device)))
 
+            # Free this chunk's normals before the next `randn` allocates its own.
+            del z
+
         if not chunks:
             return fac.new_zeros(0, *fac.shape[:-1])
 

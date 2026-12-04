@@ -216,7 +216,12 @@ def _factor_chunks(
         k = min(_DRAW_CHUNK, n_samples - a)
         z = torch.randn(k, fac.shape[-1], generator=gen, dtype=fac.dtype, device=gen.device)
 
-        yield torch.einsum("...r,sr->s...", fac, z.to(fac.device)).reshape(k, *shape)
+        draw = torch.einsum("...r,sr->s...", fac, z.to(fac.device)).reshape(k, *shape)
+
+        # Free the normals before yielding, so they don't live into the next chunk.
+        del z
+
+        yield draw
 
 
 def _check_distribution(lik: Likelihood, what: str) -> None:
