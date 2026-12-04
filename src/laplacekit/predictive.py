@@ -19,6 +19,7 @@ from functools import partial
 from typing import Any, Literal, cast
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import Bernoulli as _TorchBernoulli
 from torch.distributions import Categorical as _TorchCategorical
@@ -1276,22 +1277,6 @@ def _entropy(logp: Tensor, /) -> Tensor:
     return -(logp.exp() * finite).sum(-1)
 
 
-def _log(p: Tensor, /) -> Tensor:
-    """`log(p)`, -inf at 0 with a zero gradient there instead of NaN."""
-
-    pos = p > 0
-
-    return torch.where(pos, torch.log(torch.where(pos, p, 1)), -math.inf)
-
-
-def _log1m(p: Tensor, /) -> Tensor:
-    """`log(1 - p)`, -inf at 1 with a zero gradient there instead of NaN."""
-
-    below = p < 1
-
-    return torch.where(below, torch.log1p(-torch.where(below, p, 0)), -math.inf)
-
-
 def _log_mean(logp: Tensor, /) -> Tensor:
     """`log(mean(exp(logp)))` over axis 0; -inf where every entry is, with a zero gradient."""
 
@@ -1319,7 +1304,10 @@ def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
     `Categorical`, with the classes on the last axis, or a torch `Bernoulli`, which gives a
     binary entropy per output entry. The built-in `Categorical` and `Bernoulli` are such
     likelihoods. A likelihood whose distribution averages over its own noise puts that noise in
-    the aleatoric part. An error the likelihood raises while it builds its distribution
+    the aleatoric part. The result is exact for a distribution built from logits. For one
+    built from probabilities, zeros stay exact and other probabilities go through torch's
+    clamped `logits`, so build the distribution from logits for exact small probabilities.
+    An error the likelihood raises while it builds its distribution
     reaches the caller unchanged; an unsupported distribution is refused before its batch
     shape is checked.
 
@@ -1381,16 +1369,26 @@ def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
             f"{type(likelihood).__name__} gives batch shape {tuple(d.batch_shape)}."
         )
 
-    # The probabilities, not the logits: torch clamps probabilities below eps when it derives
-    # `logits` from them. torch normalizes `probs`, and a zero probability gives -inf, which
-    # adds no entropy. torch types `probs` as a lazy property; on an instance it is a tensor.
-    probs = cast(Tensor, d.probs)
+    # The logits, exact for a distribution built from logits; torch clamps probabilities below
+    # eps when it derives logits from them. Half precision computes in float32, which keeps a
+    # logit of 10 apart from saturation. torch types `logits` and `probs` as lazy properties;
+    # on an instance they are tensors.
+    logits = cast(Tensor, d.logits)
+    logits = logits.float() if logits.dtype in (torch.float16, torch.bfloat16) else logits
+    zero = cast(Tensor, d.probs) == 0
 
+    # A probability of exactly 0 adds no entropy, so one-hot probabilities give 0.
     if isinstance(d, _TorchCategorical):
-        logp = _log(probs)
+        logp = logits.masked_fill(zero, -math.inf).log_softmax(-1)
 
     else:
-        logp = torch.stack([_log(probs), _log1m(probs)], dim=-1)
+        logp = torch.stack(
+            [
+                F.logsigmoid(logits).masked_fill(zero, -math.inf),
+                F.logsigmoid(-logits).masked_fill(zero, 0.0),
+            ],
+            dim=-1,
+        )
 
     logp = logp.unflatten(0, f.shape[:2])
 
@@ -1400,9 +1398,9 @@ def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
     aleatoric = _entropy(logp).mean(0)
 
     return Entropies(
-        total=total,
-        aleatoric=aleatoric,
-        epistemic=(total - aleatoric).clamp_min(0),
+        total=total.to(f.dtype),
+        aleatoric=aleatoric.to(f.dtype),
+        epistemic=(total - aleatoric).clamp_min(0).to(f.dtype),
     )
 
 

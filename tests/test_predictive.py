@@ -1921,6 +1921,14 @@ def _assert_split(got: lk.predictive.Entropies, logp: Tensor) -> None:
     torch.testing.assert_close(got.epistemic, epistemic, atol=1e-6, rtol=0)
 
 
+def _assert_split_f64(got: lk.predictive.Entropies, logp: Tensor, atol: float) -> None:
+    total, aleatoric, epistemic = _split_by_hand(logp)
+
+    torch.testing.assert_close(got.total.double(), total, atol=atol, rtol=0)
+    torch.testing.assert_close(got.aleatoric.double(), aleatoric, atol=atol, rtol=0)
+    torch.testing.assert_close(got.epistemic.double(), epistemic, atol=atol, rtol=0)
+
+
 def _binary_logp(f: Tensor) -> Tensor:
     """Log-probabilities of 1 and 0 under sigmoid(f), as a last axis of two."""
 
@@ -2095,14 +2103,39 @@ def test_entropies_one_hot_probs_have_zero_entropy(dtype: torch.dtype) -> None:
         assert (t == 0).all()
 
 
-def test_entropies_certain_bernoulli_probs_have_zero_entropy() -> None:
+def _clamped_binary_logp(probs: Tensor) -> Tensor:
+    """Float64 log-probabilities from torch's clamped Bernoulli logits; exact where p is 0."""
+
+    logits = torch.distributions.Bernoulli(probs=probs).logits.double()
+    zero = probs == 0
+
+    return torch.stack(
+        [
+            torch.nn.functional.logsigmoid(logits).masked_fill(zero, -math.inf),
+            torch.nn.functional.logsigmoid(-logits).masked_fill(zero, 0.0),
+        ],
+        -1,
+    )
+
+
+def test_entropies_certain_bernoulli_probs() -> None:
+    """Probability 0 gives exactly 0. Probability 1 goes through torch's clamped logits.
+
+    Only exact zeros are masked: masking a probability of 1 would also drop the small
+    probability of a logits-built Bernoulli whose sigmoid rounds to 1.
+    """
+
     probs = torch.tensor([0.0, 1.0]).expand(4, N, 2)
     lik = _Toy(lambda p: torch.distributions.Bernoulli(probs=p))
 
     got = lk.predictive.entropies(lik, probs)
 
-    for t in (got.total, got.aleatoric, got.epistemic):
+    for t in (got.total[:, 0], got.aleatoric[:, 0], got.epistemic[:, 0]):
         assert (t == 0).all()
+
+    # torch clamps 1 to 1 - eps: about 2e-6 nats in float32.
+    _assert_split_f64(got, _clamped_binary_logp(probs), 1e-7)
+    assert (got.total[:, 1] < 3e-6).all()
 
 
 def test_entropies_probs_with_zeros_match_hand_reference() -> None:
@@ -2128,50 +2161,40 @@ def test_entropies_bernoulli_probs_with_zeros_match_hand_reference() -> None:
 
     got = lk.predictive.entropies(lik, probs)
 
-    _assert_split(got, torch.stack([probs.log(), (1 - probs).log()], -1))
+    # Exact where p is 0; torch's clamped logits where p is 1.
+    _assert_split_f64(got, _clamped_binary_logp(probs), 1e-6)
 
 
-# Small positive probabilities: torch clamps them to eps inside `logits` (9.8e-4 in float16).
-# The draws agree, so every entropy stays near 1.25e-4, where float16 is precise. The
-# reference uses the probabilities the distribution holds (float16 rounds 1 - 1e-5 to 1).
-# Atol per dtype: in float16 the log-space mean over draws rounds log(1 - 1e-5) to 0,
-# which drops about 1e-5 nats; the clamp in `logits` was off by about 7.6e-3.
-_SMALL_ATOL = {torch.float32: 1e-7, torch.float16: 2e-5}
-
-
-def _assert_split_f64(got: lk.predictive.Entropies, logp: Tensor, atol: float) -> None:
-    total, aleatoric, epistemic = _split_by_hand(logp)
-
-    torch.testing.assert_close(got.total.double(), total, atol=atol, rtol=0)
-    torch.testing.assert_close(got.aleatoric.double(), aleatoric, atol=atol, rtol=0)
-    torch.testing.assert_close(got.epistemic.double(), epistemic, atol=atol, rtol=0)
+# Small positive probabilities: torch clamps them to eps inside `logits` (9.8e-4 in float16),
+# and a distribution built from probabilities gives the entropy of those clamped logits.
+# Atol per dtype against a float64 reference: about half a float16 step at 7.8e-3.
+_SMALL_ATOL = {torch.float32: 1e-7, torch.float16: 5e-6}
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16], ids=["f32", "f16"])
-def test_entropies_small_categorical_probs_match_hand_reference(dtype: torch.dtype) -> None:
-    small = torch.tensor([0.0, 1e-5, 1 - 1e-5], dtype=F64)
-    probs = small.expand(2, N, 3)  # [S, N, C]
+def test_entropies_small_categorical_probs_follow_clamped_logits(dtype: torch.dtype) -> None:
+    """The documented behaviour: the entropy of torch's clamped logits, zeros kept exact."""
+
+    probs = torch.tensor([0.0, 1e-5, 1 - 1e-5], dtype=dtype).expand(2, N, 3)  # [S, N, C]
     lik = _Toy(lambda p: torch.distributions.Categorical(probs=p))
 
-    probs = probs.to(dtype)
-
     got = lk.predictive.entropies(lik, probs)
 
-    exact = probs.double()
-    _assert_split_f64(got, exact.log(), _SMALL_ATOL[dtype])
+    logits = torch.distributions.Categorical(probs=probs).logits.double()
+    ref = logits.masked_fill(probs == 0, -math.inf).log_softmax(-1)
+    _assert_split_f64(got, ref, _SMALL_ATOL[dtype])
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16], ids=["f32", "f16"])
-def test_entropies_small_bernoulli_probs_match_hand_reference(dtype: torch.dtype) -> None:
-    probs = torch.tensor([1e-5, 1 - 1e-5], dtype=F64).expand(2, N, 2)  # [S, N, K]
-    lik = _Toy(lambda p: torch.distributions.Bernoulli(probs=p))
+def test_entropies_small_bernoulli_probs_follow_clamped_logits(dtype: torch.dtype) -> None:
+    """The documented behaviour: the entropy of torch's clamped logits."""
 
-    probs = probs.to(dtype)
+    probs = torch.tensor([1e-5, 1 - 1e-5], dtype=dtype).expand(2, N, 2)  # [S, N, K]
+    lik = _Toy(lambda p: torch.distributions.Bernoulli(probs=p))
 
     got = lk.predictive.entropies(lik, probs)
 
-    exact = probs.double()
-    _assert_split_f64(got, torch.stack([exact.log(), (1 - exact).log()], -1), _SMALL_ATOL[dtype])
+    _assert_split_f64(got, _clamped_binary_logp(probs), _SMALL_ATOL[dtype])
 
 
 def test_entropies_saturated_float32_logits_stay_finite() -> None:
@@ -2185,6 +2208,30 @@ def test_entropies_saturated_float32_logits_stay_finite() -> None:
 
     _assert_split_f64(cat, f.double().log_softmax(-1), 1e-6)
     _assert_split_f64(ber, _binary_logp(f.double()), 1e-6)
+
+
+# Logits near saturation: sigmoid(10) rounds to 1 in float16, so the entropies must come from
+# the logits, and half precision computes in float32. Atol per dtype against a float64
+# reference: about one float16 step at the entropies' size (5e-4 to 1e-3).
+_LOGIT_ATOL = {torch.float32: 1e-7, torch.float16: 1e-6}
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16], ids=["f32", "f16"])
+def test_entropies_near_saturated_logits_match_float64(dtype: torch.dtype) -> None:
+    f = torch.tensor([10.0, -10.0]).expand(1, N, 2)
+    gap = torch.tensor([10.0, 0.0, 0.0]).expand(1, N, 3)
+    pair = torch.tensor([10.0, -10.0]).expand(1, N, 2)
+
+    cases = [
+        (Bernoulli(), f, _binary_logp(f.double())),
+        (Categorical(), gap, gap.double().log_softmax(-1)),
+        (Categorical(), pair, pair.double().log_softmax(-1)),
+    ]
+
+    for lik, logits, ref in cases:
+        got = lk.predictive.entropies(lik, logits.to(dtype))
+
+        _assert_split_f64(got, ref, _LOGIT_ATOL[dtype])
 
 
 # Gradients: saturated logits make a probability exactly 0 or 1, where log and log1p have
