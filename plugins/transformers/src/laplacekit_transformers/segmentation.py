@@ -75,8 +75,8 @@ def prepare_semantic_segmentation(
     target pixel keeps one of the original labels, void (255) included. The logits' size
     for an image size comes from one forward of a single example without grad, done once
     per image size, in the model's current mode. Call `model.eval()` first, or the forward
-    updates batch-norm running statistics. For ADE20K checkpoints, create the image processor with
-    `do_reduce_labels=True`, so that the labels match the model's classes.
+    updates batch-norm running statistics. For ADE20K checkpoints, create the image
+    processor with `do_reduce_labels=True`, so that the labels match the model's classes.
 
     Args:
         model: The model that `semantic_segmentation` wraps.
