@@ -2042,11 +2042,34 @@ def test_entropies_refuses_other_distributions(lik: object) -> None:
     assert type(lik).__name__ in str(err.value)
 
 
-def test_entropies_needs_a_batch_axis_for_any_likelihood() -> None:
-    lik = _Toy(lambda f: torch.distributions.Categorical(logits=f))
-
+@pytest.mark.parametrize(
+    "lik",
+    [
+        _Toy(lambda f: torch.distributions.Categorical(logits=f)),
+        _Toy(lambda f: torch.distributions.Bernoulli(logits=f)),
+    ],
+    ids=["categorical", "bernoulli"],
+)
+def test_entropies_needs_a_batch_axis_for_any_likelihood(lik: _Toy) -> None:
     with pytest.raises(ValueError, match=r"outputs \[S, N, \.\.\.\]"):
         lk.predictive.entropies(lik, torch.randn(3))
+
+
+@pytest.mark.parametrize(
+    ("lik", "shape"),
+    [
+        # No class axis: one Categorical over the whole batch.
+        (_Toy(lambda f: torch.distributions.Categorical(logits=f)), (4, N)),
+        # The distribution folds a position axis into its batch.
+        (_Toy(lambda f: torch.distributions.Categorical(logits=f.flatten(0, 1))), (4, N, 2, C)),
+    ],
+    ids=["no-class-axis", "reshaped-batch"],
+)
+def test_entropies_need_the_draws_as_the_distribution_batch(
+    lik: _Toy, shape: tuple[int, ...]
+) -> None:
+    with pytest.raises(ValueError, match=rf"batch shape starting with {4 * N}"):
+        lk.predictive.entropies(lik, torch.randn(shape))
 
 
 # Draws in chunks: at most `_DRAW_CHUNK` draws of the outputs exist at once.

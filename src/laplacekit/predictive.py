@@ -1308,7 +1308,9 @@ def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
         CapabilityError: The likelihood has no `distribution`, or its distribution is neither
             a torch `Categorical` nor a torch `Bernoulli`.
         ValueError: `f` has no batch axis after the sample axis, or a `Categorical` finds no
-            class axis after the sample and batch axes.
+            class axis after the sample and batch axes, or the distribution's batch shape
+            does not start with one entry per draw and input. torch's argument validation
+            also raises it for NaN logits, and for +inf logits of a `Categorical`.
     """
 
     if f.ndim < 2:
@@ -1336,6 +1338,15 @@ def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
 
     while isinstance(d, Independent):
         d = d.base_dist
+
+    n_draws = f.shape[0] * f.shape[1]
+
+    if d.batch_shape[:1] != (n_draws,):
+        raise ValueError(
+            f"entropies needs a distribution with a batch shape starting with {n_draws}, one "
+            f"entry per draw and input of outputs {tuple(f.shape)}; "
+            f"{type(likelihood).__name__} gives batch shape {tuple(d.batch_shape)}."
+        )
 
     # torch types `logits` as a lazy property; read on an instance it is a tensor.
     if isinstance(d, _TorchCategorical):
