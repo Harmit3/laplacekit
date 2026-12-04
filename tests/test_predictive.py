@@ -2072,6 +2072,63 @@ def test_entropies_need_the_draws_as_the_distribution_batch(
         lk.predictive.entropies(lik, torch.randn(shape))
 
 
+# A distribution built from probabilities: torch clamps them inside `logits`, so an impossible
+# class must still add nothing and a certain one must give zero entropy.
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16], ids=["f32", "f16"])
+def test_entropies_one_hot_probs_have_zero_entropy(dtype: torch.dtype) -> None:
+    g = torch.Generator().manual_seed(15)
+    labels = torch.randint(0, 1000, (3, N), generator=g)
+    probs = torch.nn.functional.one_hot(labels, 1000).to(dtype)  # draws disagree
+    lik = _Toy(lambda p: torch.distributions.Categorical(probs=p))
+
+    got = lk.predictive.entropies(lik, probs)
+
+    assert (got.aleatoric == 0).all()
+
+    same = lk.predictive.entropies(lik, probs[:1].expand(3, N, 1000))
+
+    for t in (same.total, same.aleatoric, same.epistemic):
+        assert (t == 0).all()
+
+
+def test_entropies_certain_bernoulli_probs_have_zero_entropy() -> None:
+    probs = torch.tensor([0.0, 1.0]).expand(4, N, 2)
+    lik = _Toy(lambda p: torch.distributions.Bernoulli(probs=p))
+
+    got = lk.predictive.entropies(lik, probs)
+
+    for t in (got.total, got.aleatoric, got.epistemic):
+        assert (t == 0).all()
+
+
+def test_entropies_probs_with_zeros_match_hand_reference() -> None:
+    g = torch.Generator().manual_seed(16)
+    probs = torch.rand(5, N, 50, generator=g)
+    probs[..., :40] = 0.0
+    probs[1, :, 45] = 0.0
+    probs = probs / probs.sum(-1, keepdim=True)
+    lik = _Toy(lambda p: torch.distributions.Categorical(probs=p))
+
+    got = lk.predictive.entropies(lik, probs)
+
+    _assert_split(got, probs.log())
+
+
+def test_entropies_bernoulli_probs_with_zeros_match_hand_reference() -> None:
+    g = torch.Generator().manual_seed(17)
+    probs = torch.rand(5, N, 4, generator=g)
+    probs[:, :, 0] = 0.0
+    probs[:, :, 1] = 1.0
+    probs[::2, :, 2] = 1.0
+    lik = _Toy(lambda p: torch.distributions.Bernoulli(probs=p))
+
+    got = lk.predictive.entropies(lik, probs)
+
+    _assert_split(got, torch.stack([probs.log(), (1 - probs).log()], -1))
+
+
 # Draws in chunks: at most `_DRAW_CHUNK` draws of the outputs exist at once.
 
 
