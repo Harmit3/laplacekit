@@ -685,7 +685,8 @@ def test_tune_without_float64_feeds_no_float64(kind, monkeypatch) -> None:
     for a, b in zip(_tensors(got.prior), _tensors(want.prior), strict=True):
         torch.testing.assert_close(a, b, rtol=0.02, atol=0.0)
 
-    torch.testing.assert_close(got.likelihood.sigma, want.likelihood.sigma, rtol=1e-4, atol=0.0)
+    # sigma is sharper, but float32 logs still stop about 1e-4 away on some CPUs (CI).
+    torch.testing.assert_close(got.likelihood.sigma, want.likelihood.sigma, rtol=1e-3, atol=0.0)
 
 
 @pytest.mark.parametrize("narrow", [False, True])
