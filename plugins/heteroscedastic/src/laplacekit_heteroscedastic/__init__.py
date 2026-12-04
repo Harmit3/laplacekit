@@ -34,9 +34,14 @@ For classification, end the model with `NoisyHead`, train its noise head with
 head = lk.heteroscedastic.NoisyHead(nn.Linear(32, 3), nn.Linear(32, 3))
 lik = lk.heteroscedastic.NoisyCategorical()
 post = lk.laplace(nn.Sequential(body, head), data, likelihood=lik)
+probs = lk.predict(post, x_test).probs
+
+# Needs a laplacekit newer than 1.3.0:
 h = lk.predictive.entropies(lik, lk.sample_outputs(post, x_test, 32))
 h.aleatoric, h.epistemic
 ```
+
+Fitting and prediction work on laplacekit 1.3.0.
 
 The model outputs mean logits $\mu$ and log-variances $\log \sigma^2$, and the class
 probabilities average the softmax of $\mu + \sigma \varepsilon$ over Gaussian noise
