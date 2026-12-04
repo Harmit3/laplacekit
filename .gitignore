@@ -154,3 +154,9 @@ state_dict.bin
 /docs/examples/*_files/
 /docs/node_modules/
 .venv-docs/
+
+# IPython's own files in the docs kernels' IPYTHONDIR; only the startup scripts are ours.
+docs/ipython/*
+!docs/ipython/profile_default/
+docs/ipython/profile_default/*
+!docs/ipython/profile_default/startup/
