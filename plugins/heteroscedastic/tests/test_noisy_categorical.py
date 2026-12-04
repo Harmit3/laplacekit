@@ -1,32 +1,68 @@
-"""`NoisyCategorical` (the fit side) and `NoisyHead`.
+"""`NoisyCategorical` and `NoisyHead`.
 
 The fit treats the mean half as a plain softmax classifier, so the references are a
-plain `lk.Categorical` fit of the mean head and dense `torch.func` Jacobians.
+plain `lk.Categorical` fit of the mean head and dense `torch.func` Jacobians. The
+predictions average the softmax over logit noise; their references are Gauss-Hermite
+quadrature (two classes) and brute-force sampling.
 """
 
 import dataclasses
 import io
+import math
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
 from laplacekit_heteroscedastic import NoisyCategorical, NoisyHead
 from torch import nn
 from torch.func import functional_call, hessian, jacrev
+from torch.utils._python_dispatch import TorchDispatchMode
 
 import laplacekit as lk
 from laplacekit.core import (
     CapabilityError,
+    HasDistribution,
     HasEventAxes,
     HasOutputCheck,
     HasOutputHessian,
     HasSample,
+    HasSampleAverage,
     HasTargetCheck,
     HasTargetMask,
     StructureError,
+    pytree,
 )
 
 CONNECTIVITY = "informed" in {f.name for f in dataclasses.fields(lk.core.Capabilities)}
+
+
+@pytree
+class _Toy:
+    """A likelihood whose distribution is a torch `Categorical`, to probe `entropies`."""
+
+    def log_prob(self, f: torch.Tensor, y: torch.Tensor, /) -> torch.Tensor:
+        return self.distribution(f).log_prob(y)
+
+    def distribution(self, f: torch.Tensor, /) -> torch.distributions.Categorical:
+        return torch.distributions.Categorical(logits=f)
+
+
+def _entropies_reads_distribution() -> bool:
+    """False on cores whose `entropies` knows only the built-in likelihoods (1.3.0)."""
+
+    try:
+        lk.predictive.entropies(_Toy(), torch.zeros(1, 1, 2))
+    except CapabilityError:
+        return False
+
+    return True
+
+
+ENTROPIES = _entropies_reads_distribution()
+NEEDS_ENTROPIES = pytest.mark.skipif(
+    not ENTROPIES, reason="lk.predictive.entropies on this core does not read a distribution"
+)
 
 DT = torch.float64
 C, HW, N, VOID = 3, 4, 5, 255
@@ -534,3 +570,447 @@ def test_save_load_roundtrip():
     buf.seek(0)
 
     assert lk.load(buf, model).likelihood == lik
+
+
+# Fixes from the fit side's review.
+
+
+_DTYPES = [
+    torch.int8,
+    torch.int16,
+    torch.int32,
+    torch.int64,
+    torch.uint8,
+    torch.bool,
+    torch.float16,
+    torch.float32,
+    torch.float64,
+]
+
+
+@pytest.mark.parametrize("dtype", _DTYPES)
+def test_check_targets_agrees_with_categorical(dtype):
+    y = torch.zeros(N, dtype=dtype)
+
+    try:
+        lk.Categorical().check_targets(y)
+    except ValueError:
+        with pytest.raises(ValueError, match="NoisyCategorical"):
+            NoisyCategorical().check_targets(y)
+    else:
+        NoisyCategorical().check_targets(y)
+
+
+def test_target_mask_without_targets_names_noisy_categorical():
+    lik = NoisyCategorical(class_dim=1, ignore_index=VOID)
+
+    with pytest.raises(CapabilityError, match=r"NoisyCategorical\(ignore_index=255\)"):
+        lik.target_mask(None)
+
+    assert NoisyCategorical().target_mask(None) is None
+
+
+def test_dense_hessian_skips_the_padded_diagonal(monkeypatch):
+    f, _ = _outputs(1)
+    op = NoisyCategorical(class_dim=1).output_hessian(f)
+    want = op.dense()
+
+    def padded(self):
+        raise AssertionError("dense() called the padded diagonal")
+
+    monkeypatch.setattr(type(op), "diagonal", padded)
+
+    torch.testing.assert_close(op.dense(), want)
+
+
+# The noisy predictive: `distribution`, `average`, `noisy_log_prob` and entropies.
+
+
+def _noisy(mean: torch.Tensor, log_var: torch.Tensor, class_dim: int = -1) -> torch.Tensor:
+    """Outputs from class-last halves, with the class axis moved to `class_dim`."""
+
+    f = torch.cat([mean, log_var], -1)
+
+    return f.movedim(-1, class_dim) if class_dim != -1 else f
+
+
+def _hermite_sigmoid(gap: torch.Tensor, var: torch.Tensor) -> torch.Tensor:
+    """`E[sigmoid(d)]` for `d ~ N(gap, var)`, by 64-point Gauss-Hermite quadrature."""
+
+    x, w = np.polynomial.hermite.hermgauss(64)
+    x = torch.as_tensor(x, dtype=gap.dtype)
+    w = torch.as_tensor(w, dtype=gap.dtype)
+
+    d = gap.unsqueeze(-1) + torch.sqrt(2 * var).unsqueeze(-1) * x
+
+    return (w * torch.sigmoid(d)).sum(-1) / math.sqrt(math.pi)
+
+
+def _two_class(seed: int = 4, positions: int = 3) -> tuple[torch.Tensor, torch.Tensor]:
+    """Two-class halves `[N, positions, 2]` (class last): mean logits and log-variances."""
+
+    g = torch.Generator().manual_seed(seed)
+    mean = torch.randn(N, positions, 2, generator=g, dtype=DT) * 1.5
+    log_var = torch.randn(N, positions, 2, generator=g, dtype=DT)
+
+    return mean, log_var
+
+
+def _quadrature_p1(mean: torch.Tensor, log_var: torch.Tensor) -> torch.Tensor:
+    """`p(y = 1)` of two classes: `E[sigmoid(d)]`, `d ~ N(m1 - m0, s0² + s1²)`."""
+
+    gap = mean[..., 1] - mean[..., 0]
+    var = log_var.exp().sum(-1)
+
+    return _hermite_sigmoid(gap, var)
+
+
+def _entropy(p: torch.Tensor) -> torch.Tensor:
+    """The entropy of class-last probabilities, by hand."""
+
+    return -torch.where(p > 0, p * p.log(), torch.zeros_like(p)).sum(-1)
+
+
+def test_predictive_protocols():
+    lik = NoisyCategorical()
+
+    assert isinstance(lik, HasDistribution)
+    assert isinstance(lik, HasSampleAverage)
+
+
+@pytest.mark.parametrize("log_var", [-math.inf, -40.0])
+def test_zero_noise_is_plain_softmax(log_var):
+    g = torch.Generator().manual_seed(5)
+    mean = torch.randn(N, C, HW, HW, generator=g, dtype=DT)
+    f = torch.cat([mean, torch.full_like(mean, log_var)], 1)
+    lik = NoisyCategorical(class_dim=1)
+
+    want = torch.softmax(mean, 1).movedim(1, -1)
+    torch.testing.assert_close(lik.distribution(f).probs, want, atol=1e-6, rtol=0)
+
+    means = torch.randn(4, N, C, HW, HW, generator=g, dtype=DT)
+    fs = torch.cat([means, torch.full_like(means, log_var)], 2)
+
+    want = torch.softmax(means, 2).movedim(2, -1).mean(0)
+    torch.testing.assert_close(lik.average(fs).probs, want, atol=1e-6, rtol=0)
+
+
+@pytest.mark.parametrize("log_var", [-math.inf, -80.0])
+def test_check_likelihood_at_zero_noise(log_var):
+    g = torch.Generator().manual_seed(6)
+    mean = torch.randn(N, C, HW, HW, generator=g, dtype=DT)
+    f = torch.cat([mean, torch.full_like(mean, log_var)], 1)
+    _, y = _data()
+
+    lk.testing.check_likelihood(NoisyCategorical(class_dim=1, ignore_index=VOID), f, y)
+
+
+@pytest.mark.parametrize("class_dim", [1, -1])
+def test_two_class_quadrature(class_dim):
+    mean, log_var = _two_class()
+    lik = NoisyCategorical(class_dim=class_dim, n_noise=20_000)
+
+    got = lik.distribution(_noisy(mean, log_var, class_dim)).probs
+
+    # 20k antithetic draws: the MC error is about 0.003 at most.
+    assert got.shape == (N, 3, 2)
+    torch.testing.assert_close(got[..., 1], _quadrature_p1(mean, log_var), atol=0.01, rtol=0)
+
+
+@pytest.mark.parametrize("gap", [0.5, 2.0])
+@pytest.mark.parametrize("sigma", [1.0, 3.0])
+def test_default_n_noise_accuracy(gap, sigma):
+    mean = torch.tensor([[0.0, gap]], dtype=DT)
+    log_var = torch.full((1, 2), 2 * math.log(sigma), dtype=DT)
+
+    got = NoisyCategorical().distribution(_noisy(mean, log_var)).probs
+
+    torch.testing.assert_close(got[:, 1], _quadrature_p1(mean, log_var), atol=0.05, rtol=0)
+
+
+def test_three_class_brute_force():
+    mean = torch.tensor([[0.3, -0.5, 1.0]], dtype=DT)
+    sigma = torch.tensor([[0.5, 1.5, 2.5]], dtype=DT)
+    lik = NoisyCategorical(n_noise=20_000)
+
+    got = lik.distribution(_noisy(mean, 2 * sigma.log())).probs
+
+    g = torch.Generator().manual_seed(7)
+    eps = torch.randn(400_000, 3, generator=g, dtype=DT)
+    want = torch.softmax(mean + sigma * eps, -1).mean(0, keepdim=True)
+
+    # 400k draws for the reference, 20k antithetic ones for `distribution`: errors ~0.003.
+    torch.testing.assert_close(got, want, atol=0.01, rtol=0)
+
+
+def test_antithetic_pairs():
+    mean = torch.full((N, 2), 0.7, dtype=DT)
+    log_var = torch.full((N, 2), 1.0, dtype=DT)
+    f = _noisy(mean, log_var)
+
+    even = NoisyCategorical(n_noise=16).distribution(f).probs
+    torch.testing.assert_close(even, torch.full_like(even, 0.5), atol=1e-6, rtol=0)
+
+    odd = NoisyCategorical(n_noise=7).distribution(f).probs
+    assert torch.isfinite(odd).all()
+    assert ((odd - 0.5).abs() <= 1 / 7).all()
+
+
+def test_distribution_is_deterministic():
+    f = torch.randn(N, 2 * C, HW, HW, generator=torch.Generator().manual_seed(8), dtype=DT)
+    lik = NoisyCategorical(class_dim=1)
+
+    d = lik.distribution(f)
+
+    assert type(d) is torch.distributions.Categorical
+    assert d.probs.shape == (N, HW, HW, C)
+    assert torch.equal(d.probs, lik.distribution(f).probs)
+
+    other = lk.replace(lik, seed=1).distribution(f).probs
+    assert not torch.allclose(d.probs, other)
+
+
+def test_noise_is_shared_over_the_batch():
+    f = torch.randn(N, 2 * C, 2, generator=torch.Generator().manual_seed(9), dtype=DT)
+    f[1] = f[0]
+    f[:, :, 1] = f[:, :, 0]
+    lik = NoisyCategorical(class_dim=1)
+
+    probs = lik.distribution(f).probs
+
+    for i in range(N):
+        torch.testing.assert_close(probs[i], lik.distribution(f[i : i + 1]).probs[0])
+
+    torch.testing.assert_close(probs[1], probs[0])
+
+    # The noise differs between positions, so equal outputs at two positions differ.
+    assert not torch.allclose(probs[:, 0], probs[:, 1])
+
+
+def test_average_is_mixture():
+    g = torch.Generator().manual_seed(10)
+    fs = torch.randn(20, N, 2 * C, 2, generator=g, dtype=DT)
+    lik = NoisyCategorical(class_dim=1)
+
+    want = torch.stack([lik.distribution(f).probs for f in fs]).mean(0)
+
+    torch.testing.assert_close(lik.average(fs).probs, want, atol=1e-6, rtol=0)
+
+
+def test_distribution_checks_outputs():
+    lik = NoisyCategorical()
+    odd = torch.zeros(4, 5)
+
+    with pytest.raises(StructureError, match="NoisyCategorical"):
+        lik.distribution(odd)
+
+    with pytest.raises(StructureError, match="NoisyCategorical"):
+        lik.average(odd.expand(2, 4, 5))
+
+    with pytest.raises(StructureError, match="NoisyCategorical"):
+        lik.noisy_log_prob(odd, torch.zeros(4, dtype=torch.long))
+
+
+@NEEDS_ENTROPIES
+def test_entropies_checks_outputs():
+    # Draws [S, N] with no class axis: the batch must not be read as the classes.
+    with pytest.raises(StructureError, match="NoisyCategorical"):
+        lk.predictive.entropies(NoisyCategorical(), torch.zeros(4, 2))
+
+
+def test_noisy_log_prob():
+    g = torch.Generator().manual_seed(11)
+    mean = torch.randn(N, 2, 2, generator=g, dtype=DT) * 0.3
+    log_var = torch.randn(N, 2, 2, generator=g, dtype=DT) * 0.5
+    f = _noisy(mean, log_var).requires_grad_()
+    y = torch.randint(0, 2, (N, 2), generator=g)
+    lik = NoisyCategorical(n_noise=20_000)
+
+    lp = lik.noisy_log_prob(f, y, generator=torch.Generator().manual_seed(0))
+
+    p1 = _quadrature_p1(mean, log_var)
+    want = torch.where(y == 1, p1, 1 - p1)
+
+    # 20k draws give an error of about 0.0035 in p. Small means keep p near 0.5, so the
+    # error in log p stays below 0.01.
+    assert lp.shape == (N, 2)
+    assert (want > 0.25).all()
+    torch.testing.assert_close(lp.detach(), want.log(), atol=0.01, rtol=0)
+
+    (grad,) = torch.autograd.grad(lp.sum(), f)
+    assert grad[..., 2:].abs().max() > 1e-3
+
+    # Fresh noise per call, repeatable with a seeded generator, from a CPU generator.
+    small = NoisyCategorical()
+    f = f.detach()
+
+    assert not torch.equal(small.noisy_log_prob(f, y), small.noisy_log_prob(f, y))
+
+    a = small.noisy_log_prob(f, y, generator=torch.Generator().manual_seed(1))
+    b = small.noisy_log_prob(f, y, generator=torch.Generator().manual_seed(1))
+    assert torch.equal(a, b)
+
+
+def test_noisy_log_prob_void():
+    f = torch.randn(N, 2 * C, HW, HW, generator=torch.Generator().manual_seed(12), dtype=DT)
+    _, y = _data()
+    lik = NoisyCategorical(class_dim=1, ignore_index=VOID)
+
+    lp = lik.noisy_log_prob(f, y, generator=torch.Generator().manual_seed(2))
+    at_zero = lik.noisy_log_prob(
+        f, torch.where(y == VOID, 0, y), generator=torch.Generator().manual_seed(2)
+    )
+
+    assert torch.isfinite(lp).all()
+    torch.testing.assert_close(lp[y == VOID], at_zero[y == VOID])
+    torch.testing.assert_close(lp, at_zero)
+
+    assert torch.isfinite(-lp[y != VOID].mean())
+
+
+@pytest.mark.parametrize(
+    "log_var", [-math.inf, -100.0, 50.0, math.log(torch.finfo(torch.float32).max), 200.0, math.inf]
+)
+def test_extreme_log_variance_is_finite(log_var):
+    mean = torch.randn(N, C, generator=torch.Generator().manual_seed(13))
+    lik = NoisyCategorical()
+
+    probs = lik.distribution(_noisy(mean, torch.full_like(mean, log_var))).probs
+
+    assert probs.dtype == torch.float32
+    assert torch.isfinite(probs).all()
+    torch.testing.assert_close(probs.sum(-1), torch.ones(N), atol=1e-5, rtol=0)
+
+    bound = math.log(torch.finfo(torch.float32).max)
+    at_bound = lik.distribution(_noisy(mean, torch.full_like(mean, bound))).probs
+
+    if log_var >= bound:
+        assert torch.equal(probs, at_bound)
+
+
+def test_nan_log_variance_raises():
+    mean = torch.randn(N, C, generator=torch.Generator().manual_seed(13))
+    log_var = torch.zeros(N, C)
+    log_var[0, 0] = math.nan
+
+    with pytest.raises(ValueError):
+        NoisyCategorical().distribution(_noisy(mean, log_var))
+
+
+class _Recorded(TorchDispatchMode):
+    """The dtypes and the largest size, in entries, of the tensors any op makes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+
+        self.dtypes: set[torch.dtype] = set()
+        self.numel = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+
+        for t in out if isinstance(out, tuple | list) else (out,):
+            if isinstance(t, torch.Tensor):
+                self.dtypes.add(t.dtype)
+                self.numel = max(self.numel, t.numel())
+
+        return out
+
+
+def test_dtypes():
+    g = torch.Generator().manual_seed(14)
+    mean = torch.randn(N, C, HW, generator=g)
+    log_var = torch.rand(N, C, HW, generator=g) * 30
+    lik = NoisyCategorical(class_dim=1)
+
+    f = torch.cat([mean, log_var], 1)
+
+    assert lik.distribution(f.double()).probs.dtype == torch.float64
+
+    half = lik.distribution(f.bfloat16()).probs
+    assert half.dtype == torch.float32
+    assert torch.isfinite(half).all()
+
+    with _Recorded() as rec:
+        probs = lik.distribution(f).probs
+        lik.noisy_log_prob(f, torch.zeros(N, HW, dtype=torch.long))
+
+    assert probs.dtype == torch.float32
+    assert torch.float64 not in rec.dtypes
+
+
+def test_distribution_memory_flat_in_noise():
+    f = torch.randn(N, 2 * C, HW, HW, generator=torch.Generator().manual_seed(15))
+    largest = []
+
+    for n_noise in (4, 64):
+        with _Recorded() as rec:
+            probs = NoisyCategorical(class_dim=1, n_noise=n_noise).distribution(f).probs
+
+        assert probs.shape == (N, HW, HW, C)
+        largest.append(rec.numel)
+
+    assert largest[0] == largest[1]
+
+
+def _draws(log_var: float | None = None, s: int = 6) -> torch.Tensor:
+    """Output draws `[S, N, 2C, H, W]`."""
+
+    g = torch.Generator().manual_seed(16)
+    mean = torch.randn(s, N, C, HW, HW, generator=g, dtype=DT) * 2
+    noise = torch.randn(s, N, C, HW, HW, generator=g, dtype=DT) * 0.5
+
+    if log_var is not None:
+        noise = torch.full_like(noise, log_var)
+
+    return torch.cat([mean, noise], 2)
+
+
+@NEEDS_ENTROPIES
+def test_entropies_identities():
+    lik = NoisyCategorical(class_dim=1)
+    h = lk.predictive.entropies(lik, _draws())
+
+    for v in (h.total, h.aleatoric, h.epistemic):
+        assert v.shape == (N, HW, HW)
+        assert (v >= 0).all()
+
+    assert (h.total <= math.log(C) + 1e-6).all()
+
+    above = h.total >= h.aleatoric
+    assert above.any()
+    torch.testing.assert_close(
+        h.total[above], (h.aleatoric + h.epistemic)[above], atol=1e-6, rtol=0
+    )
+
+    # Identical draws: no epistemic part, and the aleatoric part is the noisy entropy.
+    f = _draws()[0]
+
+    for s in (6, 1):
+        h = lk.predictive.entropies(lik, f.expand(s, *f.shape))
+        want = _entropy(lik.distribution(f).probs)
+
+        torch.testing.assert_close(h.epistemic, torch.zeros_like(want), atol=1e-6, rtol=0)
+        torch.testing.assert_close(h.aleatoric, want, atol=1e-6, rtol=0)
+
+
+@NEEDS_ENTROPIES
+def test_entropies_zero_noise_matches_plain():
+    f = _draws(log_var=-40.0)
+
+    got = lk.predictive.entropies(NoisyCategorical(class_dim=1), f)
+    want = lk.predictive.entropies(lk.Categorical(class_dim=1), f[:, :, :C])
+
+    for field in ("total", "aleatoric", "epistemic"):
+        torch.testing.assert_close(getattr(got, field), getattr(want, field), atol=1e-5, rtol=0)
+
+
+@NEEDS_ENTROPIES
+def test_entropies_noise_goes_to_aleatoric():
+    lik = NoisyCategorical(class_dim=1)
+
+    quiet = lk.predictive.entropies(lik, _draws(log_var=-40.0))
+    noisy = lk.predictive.entropies(lik, _draws(log_var=2.0))
+
+    assert (noisy.aleatoric > quiet.aleatoric).all()
+    assert noisy.epistemic.mean() <= quiet.epistemic.mean()

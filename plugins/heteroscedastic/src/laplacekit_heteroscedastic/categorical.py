@@ -5,25 +5,48 @@ the log-variances $\log \sigma^2$. The fit treats the mean half as a plain softm
 classifier, so the Laplace approximation covers the mean head only.
 """
 
+import math
 from typing import cast
 
 import torch
 from torch import Tensor, nn
+from torch.distributions import Categorical as TorchCategorical
 from torch.func import vmap
 
 import laplacekit as lk
 from laplacekit.core import (
     MAX_DENSE_EVENT,
+    CapabilityError,
     OutputHessian,
     Outputs,
     StructureError,
     Targets,
     pytree,
     sample,
+    spawn_generator,
     static,
 )
 
 __all__ = ["NoisyCategorical", "NoisyHead"]
+
+
+def _compute_dtype(f: Tensor) -> torch.dtype:
+    """The outputs' dtype, at least float32: half precision computes in float32."""
+
+    return torch.promote_types(f.dtype, torch.float32)
+
+
+def _sigma(log_var: Tensor) -> Tensor:
+    r"""$\sigma = \exp(\tfrac12 \log \sigma^2)$, with $\log \sigma^2$ clamped from above.
+
+    The bound is `log(finfo(dtype).max)`, so $\sigma \le \sqrt{\texttt{max}}$ and
+    $\mu + \sigma \varepsilon$ stays finite for any normal draw. `-inf` gives $\sigma = 0$,
+    and NaN stays NaN.
+    """
+
+    bound = math.log(torch.finfo(log_var.dtype).max)
+
+    return torch.exp(0.5 * log_var.clamp(max=bound))
 
 
 class NoisyHead(nn.Module):
@@ -100,8 +123,11 @@ class _MeanHessian:
     def dense(self) -> Tensor:
         """[N, E, E] over each example's flattened outputs, both halves."""
 
-        diag = self.diagonal()
-        n, event, shape = diag.shape[0], diag[0].numel(), diag.shape[1:]
+        # The mean half's diagonal gives the shape; the noise half doubles the class axis.
+        diag = self.inner.diagonal()
+        shape = list(diag.shape[1:])
+        shape[self.dim - 1 if self.dim > 0 else self.dim] *= 2
+        n, event = diag.shape[0], 2 * diag[0].numel()
 
         if event > MAX_DENSE_EVENT:
             raise StructureError(
@@ -246,8 +272,15 @@ class NoisyCategorical:
         """
 
         mean, _ = self._split(f)
+        self._check_target_shape(mean.movedim(self.class_dim, -1), f, y)
+
+        return self._categorical().log_prob(mean, y)
+
+    def _check_target_shape(self, mean: Tensor, f: Outputs, y: Targets) -> None:
+        """Raise `StructureError` unless `y` is shaped like `mean` (class last) without classes."""
+
         yt = cast(Tensor, y)
-        want = mean.movedim(self.class_dim, -1).shape[:-1]
+        want = mean.shape[:-1]
 
         if yt.shape != want:
             raise StructureError(
@@ -255,8 +288,6 @@ class NoisyCategorical:
                 f"axis, {tuple(want)} for outputs {tuple(cast(Tensor, f).shape)}; got "
                 f"{tuple(yt.shape)}"
             )
-
-        return self._categorical().log_prob(mean, y)
 
     def sample(self, f: Outputs, /, *, generator: torch.Generator | None = None) -> Targets:
         r"""Class indices drawn from $\operatorname{softmax}(\mu)$, ignoring the noise.
@@ -303,6 +334,12 @@ class NoisyCategorical:
             CapabilityError: `ignore_index` is set and `y` is `None`.
         """
 
+        if self.ignore_index is not None and y is None:
+            raise CapabilityError(
+                f"NoisyCategorical(ignore_index={self.ignore_index}) needs targets in every "
+                f"batch to leave the ignored positions out; pass batches (x, y)"
+            )
+
         return self._categorical().target_mask(y)
 
     def valid_targets(self, y: Targets, /) -> Targets:
@@ -328,3 +365,166 @@ class NoisyCategorical:
         """
 
         return (self.class_dim % cast(Tensor, f).ndim,)
+
+    def _halves(self, f: Outputs) -> tuple[Tensor, Tensor]:
+        r"""$\mu$ and $\sigma$ in the compute dtype, each with the class axis last."""
+
+        mean, log_var = self._split(f)
+        dtype = _compute_dtype(mean)
+        mean = mean.to(dtype).movedim(self.class_dim, -1)
+        log_var = log_var.to(dtype).movedim(self.class_dim, -1)
+
+        return mean, _sigma(log_var)
+
+    def distribution(self, f: Outputs, /) -> TorchCategorical:
+        r"""The predictive distribution, the softmax averaged over the logit noise.
+
+        ```python
+        probs = lik.distribution(model(x)).probs  # [N, *positions, C]
+        ```
+
+        With $M$ = `n_noise` draws $\varepsilon_m \sim \mathcal{N}(0, I)$,
+
+        $$\hat p = \frac1M \sum_{m=1}^M \operatorname{softmax}(\mu + \sigma \odot \varepsilon_m),
+        \qquad \sigma = \exp(\tfrac12 \log \sigma^2).$$
+
+        The draws are fixed: a CPU generator seeded with `seed` makes them, in antithetic
+        pairs $(\varepsilon, -\varepsilon)$. Each position gets its own draws, and every
+        example of the batch shares them. So the result depends on $f$ alone, not on the
+        batch or the device. `average` and `lk.predictive.entropies` use the same draws,
+        so their Monte Carlo error is the same for every example. Raise `n_noise` for
+        sharper maps.
+
+        `log_prob` evaluates the mean head's softmax, without the noise. The two agree
+        only at zero noise, and `lk.testing.check_likelihood` passes only there.
+
+        The computation runs in the outputs' dtype, float32 for half precision.
+        $\log \sigma^2$ is clamped from above at `log(finfo(dtype).max)`, so very large
+        variances give the softmax of the largest draw. A NaN in $f$ raises.
+
+        Args:
+            f: The outputs $[\mu, \log \sigma^2]$.
+
+        Returns:
+            A torch `Categorical` with the classes on the last axis, batch shape
+            `[N, *positions]`.
+
+        Raises:
+            StructureError: $f$ is not shaped as `check_outputs` needs.
+        """
+
+        mean, sigma = self._halves(f)
+        g = torch.Generator().manual_seed(self.seed)
+        row = (1, *mean.shape[1:])
+
+        def draw() -> Tensor:
+            eps = torch.randn(row, generator=g, dtype=mean.dtype)
+
+            return eps.to(mean.device)
+
+        # Accumulate one draw at a time, so memory stays at a few tensors the size of f.
+        total = torch.zeros_like(mean)
+
+        for _ in range(self.n_noise // 2):
+            noise = sigma * draw()
+            total = total + torch.softmax(mean + noise, -1) + torch.softmax(mean - noise, -1)
+
+        if self.n_noise % 2:
+            total = total + torch.softmax(mean + sigma * draw(), -1)
+
+        # Logits rather than probs: torch normalizes them itself, with no simplex tolerance.
+        return TorchCategorical(logits=total.log())
+
+    def average(self, f: Tensor, /) -> TorchCategorical:
+        r"""The predictive of output draws: the mean of each draw's `distribution`.
+
+        `lk.WeightSamples` and the `MC` link call it with draws `[S, N, ...]`. The draws
+        go one at a time, so memory stays at one draw. All draws share the noise of
+        `distribution`.
+
+        Args:
+            f: Output draws $[\mu, \log \sigma^2]$ shaped `[S, N, ...]`.
+
+        Returns:
+            A torch `Categorical` with the classes on the last axis, batch shape
+            `[N, *positions]`.
+
+        Raises:
+            StructureError: `f` has no draw axis, or a draw is not shaped as
+                `check_outputs` needs.
+        """
+
+        if f.ndim < 3 or f.shape[0] < 1:
+            raise StructureError(
+                f"NoisyCategorical.average needs at least one draw of outputs, "
+                f"[S, N, ...]; got {tuple(f.shape)}"
+            )
+
+        # torch types `probs` as a lazy property; read on an instance it is a tensor.
+        total = cast(Tensor, self.distribution(f[0]).probs)
+
+        for fs in f[1:]:
+            total = total + cast(Tensor, self.distribution(fs).probs)
+
+        return TorchCategorical(logits=total.log())
+
+    def noisy_log_prob(
+        self, f: Outputs, y: Targets, /, *, generator: torch.Generator | None = None
+    ) -> Tensor:
+        r"""$\log \hat p_y$ at each position, with fresh noise: the noise head's loss.
+
+        Train the noise head with it, the mean head and body fixed:
+
+        ```python
+        opt = torch.optim.Adam(head.noise.parameters())
+        loss = -lik.noisy_log_prob(model(x), y)[y != 255].mean()  # void pixels left out
+        ```
+
+        $\hat p$ is the softmax averaged over `n_noise` draws, as in `distribution`, but
+        the draws are new on every call and independent between examples and positions.
+        They still come in antithetic pairs. The average runs in log space, so tiny
+        probabilities stay finite. No mask is applied: an `ignore_index` position holds
+        the value at class 0, finite and meaningless, for the caller to drop.
+
+        Training more than the noise head moves the mean away from the mode the fit
+        assumes.
+
+        Args:
+            f: The outputs $[\mu, \log \sigma^2]$.
+            y: The class indices, shaped like $f$ without the class axis.
+            generator: The source of the noise. It may live on any device. `None` means
+                torch's global RNG.
+
+        Returns:
+            The log-probability per example and position, shaped like `y`, in the outputs'
+            dtype (float32 for half precision).
+
+        Raises:
+            StructureError: $f$ is not shaped as `check_outputs` needs, or `y` is not
+                shaped like $f$ without the class axis.
+        """
+
+        mean, sigma = self._halves(f)
+        self._check_target_shape(mean, f, y)
+
+        g = spawn_generator(generator, device=mean.device)
+        index = cast(Tensor, self.valid_targets(y)).long().unsqueeze(-1)
+
+        def at_targets(logits: Tensor) -> Tensor:
+            return torch.log_softmax(logits, -1).gather(-1, index).squeeze(-1)
+
+        def draw() -> Tensor:
+            eps = torch.randn(mean.shape, generator=g, dtype=mean.dtype, device=mean.device)
+
+            return sigma * eps
+
+        terms: list[Tensor] = []
+
+        for _ in range(self.n_noise // 2):
+            noise = draw()
+            terms += [at_targets(mean + noise), at_targets(mean - noise)]
+
+        if self.n_noise % 2:
+            terms.append(at_targets(mean + draw()))
+
+        return torch.logsumexp(torch.stack(terms), 0) - math.log(self.n_noise)
