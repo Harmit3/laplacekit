@@ -167,7 +167,7 @@ def test_heteroscedastic_alias_and_plugin_record(monkeypatch):
     import laplacekit_heteroscedastic
 
     assert lk.heteroscedastic is laplacekit_heteroscedastic
-    assert lk.heteroscedastic.plugin == lk.Plugin(supports=">=1.3,<2")
+    assert lk.heteroscedastic.plugin == lk.Plugin(supports=">=1.4,<2")
     assert "heteroscedastic" in metadata.metadata("laplacekit").get_all("Provides-Extra", [])
 
     (info,) = [p for p in lk.plugins() if p.name == "laplacekit-heteroscedastic"]
