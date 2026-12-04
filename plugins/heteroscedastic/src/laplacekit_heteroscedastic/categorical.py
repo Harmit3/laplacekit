@@ -12,6 +12,7 @@ import torch
 from torch import Tensor, nn
 from torch.distributions import Categorical as TorchCategorical
 from torch.func import vmap
+from torch.utils.checkpoint import checkpoint
 
 import laplacekit as lk
 from laplacekit.core import (
@@ -554,7 +555,9 @@ class NoisyCategorical:
         $\hat p$ is the softmax averaged over `n_noise` draws, as in `distribution`, but
         the draws are new on every call and independent between examples and positions.
         They still come in antithetic pairs. The average runs in log space, so tiny
-        probabilities stay finite. No mask is applied: an `ignore_index` position holds
+        probabilities stay finite. With gradients on, backward recomputes each pair's
+        logits, so a pair keeps one value per example and position plus the generator's
+        state, never its logits. No mask is applied: an `ignore_index` position holds
         the log-probability of class 0, a finite value for the caller to drop.
 
         Args:
@@ -585,20 +588,40 @@ class NoisyCategorical:
         def at_targets(logits: Tensor) -> Tensor:
             return torch.log_softmax(logits, -1).gather(-1, index).squeeze(-1)
 
-        def draw() -> Tensor:
+        def step(total: Tensor, mean: Tensor, sigma: Tensor, state: Tensor, pair: bool) -> Tensor:
+            # Restoring the state makes backward's recomputation draw the same noise; by
+            # then `g` serves nothing else.
+            g.set_state(state)
             eps = torch.randn(mean.shape, generator=g, dtype=mean.dtype, device=mean.device)
+            noise = sigma * eps
+            total = torch.logaddexp(total, at_targets(mean + noise))
 
-            return sigma * eps
+            if pair:
+                total = torch.logaddexp(total, at_targets(mean - noise))
+
+            return total
+
+        # With gradients, backward recomputes each draw's logits instead of keeping them.
+        track = torch.is_grad_enabled() and (mean.requires_grad or sigma.requires_grad)
+
+        def run(total: Tensor, pair: bool) -> Tensor:
+            state = g.get_state()
+
+            if not track:
+                return step(total, mean, sigma, state, pair)
+
+            # The step draws from `g` only, so torch's global RNG needs no saving.
+            return checkpoint(
+                step, total, mean, sigma, state, pair, use_reentrant=False, preserve_rng_state=False
+            )
 
         # A running log-sum-exp, one draw at a time, so memory stays flat in `n_noise`.
         total = torch.full(index.shape[:-1], -math.inf, dtype=mean.dtype, device=mean.device)
 
         for _ in range(self.n_noise // 2):
-            noise = draw()
-            total = torch.logaddexp(total, at_targets(mean + noise))
-            total = torch.logaddexp(total, at_targets(mean - noise))
+            total = run(total, pair=True)
 
         if self.n_noise % 2:
-            total = torch.logaddexp(total, at_targets(mean + draw()))
+            total = run(total, pair=False)
 
         return total - math.log(self.n_noise)

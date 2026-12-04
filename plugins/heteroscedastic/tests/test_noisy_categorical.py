@@ -820,6 +820,76 @@ def test_noisy_log_prob():
     assert torch.equal(a, b)
 
 
+@pytest.mark.parametrize("class_dim", [-1, 1])
+def test_noisy_log_prob_values_and_gradients_by_hand(class_dim):
+    """The same draws by hand, every logit kept for backward: equal values and gradients."""
+
+    g = torch.Generator().manual_seed(21)
+    shape = (N, 2 * C) if class_dim == -1 else (N, 2 * C, HW, HW)
+    f = (torch.randn(shape, generator=g, dtype=DT) * 0.5).requires_grad_()
+    y = torch.randint(0, C, (N,) if class_dim == -1 else (N, HW, HW), generator=g)
+    lik = NoisyCategorical(class_dim=class_dim, n_noise=5)
+
+    lp = lik.noisy_log_prob(f, y, generator=torch.Generator().manual_seed(3))
+    (grad,) = torch.autograd.grad(lp.sum(), f)
+
+    # By hand: the noise draws in order from the spawned generator, pairs then one more.
+    mean, log_var = f.chunk(2, class_dim)
+    mean, sigma = mean.movedim(class_dim, -1), (0.5 * log_var).exp().movedim(class_dim, -1)
+    gen = lk.core.spawn_generator(torch.Generator().manual_seed(3))
+    eps = [torch.randn(mean.shape, generator=gen, dtype=DT) for _ in range(3)]
+    logits = [mean + sigma * eps[0], mean - sigma * eps[0]]
+    logits += [mean + sigma * eps[1], mean - sigma * eps[1], mean + sigma * eps[2]]
+    at = torch.stack([torch.log_softmax(z, -1).gather(-1, y.unsqueeze(-1))[..., 0] for z in logits])
+    want = torch.logsumexp(at, 0) - math.log(5)
+    (want_grad,) = torch.autograd.grad(want.sum(), f)
+
+    torch.testing.assert_close(lp, want)
+    torch.testing.assert_close(grad, want_grad)
+
+    with torch.no_grad():
+        again = lik.noisy_log_prob(f, y, generator=torch.Generator().manual_seed(3))
+
+    assert torch.equal(again, lp.detach())
+
+
+def _saved_for_backward(n_noise: int, f: torch.Tensor, y: torch.Tensor) -> int:
+    """Bytes autograd keeps for the backward of `noisy_log_prob`, each storage once."""
+
+    saved: dict[int, int] = {}
+
+    def pack(t: torch.Tensor) -> torch.Tensor:
+        storage = t.untyped_storage()
+        saved[storage.data_ptr()] = storage.nbytes()
+        return t
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t):
+        lp = NoisyCategorical(class_dim=1, n_noise=n_noise).noisy_log_prob(
+            f, y, generator=torch.Generator().manual_seed(0)
+        )
+
+    lp.sum().backward()
+
+    return sum(saved.values())
+
+
+def test_noisy_log_prob_with_gradients_keeps_no_logits_per_draw():
+    """With gradients on, each extra draw keeps one value per position, not its logits."""
+
+    classes, hw = 50, 16
+    g = torch.Generator().manual_seed(22)
+    f = torch.randn(N, 2 * classes, hw, hw, generator=g).requires_grad_()
+    y = torch.randint(0, classes, (N, hw, hw), generator=g)
+    per_position = N * hw * hw * f.element_size()
+
+    grow = _saved_for_backward(16, f, y) - _saved_for_backward(2, f, y)
+
+    # 7 more pairs of draws: each keeps the running sum and the generator's state (5 KB
+    # on the CPU), far below one draw's logits, `classes * per_position` bytes.
+    assert grow <= 7 * (per_position + 8192)
+    assert grow < classes * per_position
+
+
 def test_noisy_log_prob_void():
     f = torch.randn(N, 2 * C, HW, HW, generator=torch.Generator().manual_seed(12), dtype=DT)
     _, y = _data()
