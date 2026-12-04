@@ -236,6 +236,14 @@ class NoisyMC:
     covariance is drawn all at once, as in core's `MC` link. The computation runs in the
     outputs' dtype, float32 for half precision.
 
+    Two setups raise an error. Sampled outputs with fewer than `n_samples` draws raise
+    `ValueError`: pass as many to `lk.Linearized`, as in
+    `lk.Linearized(link=NoisyMC(100), n_samples=100)`, or lower `n_samples` on the link.
+    A fit whose subset misses the mean head raises `StructureError`, because no output
+    draw moves the mean logits. This happens with a subset that names the noise head, or
+    on laplacekit 1.3.0 when the noise head runs last. Name the mean head instead, as in
+    `subset=lk.subsets.named("head.mean.*")`.
+
     Args:
         n_samples: The number of draws $S$. When the outputs are sampled, they must hold
             at least that many: `lk.Linearized(n_samples=...)` sets how many.

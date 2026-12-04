@@ -1,7 +1,7 @@
 [project]
 name = "laplacekit-heteroscedastic"
 version = "1.1.0"
-description = "Heteroscedastic regression for laplacekit: a Gaussian likelihood in natural parameters"
+description = "Heteroscedastic regression and classification for laplacekit: Gaussian likelihoods and a softmax over noisy logits"
 authors = [{ name = "Agustinus Kristiadi", email = "agustinus@kristia.de" }]
 license = "MIT"
 requires-python = ">=3.11"

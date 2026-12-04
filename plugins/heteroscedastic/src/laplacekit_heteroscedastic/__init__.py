@@ -1,4 +1,4 @@
-r"""Heteroscedastic regression, with Gaussian likelihoods whose variance depends on the input.
+r"""Heteroscedastic regression and classification, where the noise depends on the input.
 
 End the model with `NaturalHead`, fit with `NaturalGaussian`, and split the predictive
 variance with `moments`:
@@ -26,6 +26,24 @@ the sum of the two.
 `lk.marglik.train` does marginal-likelihood training, the other half of Immer et al.,
 with either likelihood. The output Hessian of `NaturalGaussian` stays differentiable in
 $f$, and none of its checks run under vmap, so that training can use it.
+
+For classification, end the model with `NoisyHead`, train its noise head with
+`NoisyCategorical.noisy_log_prob`, and fit with `NoisyCategorical`:
+
+```python
+head = lk.heteroscedastic.NoisyHead(nn.Linear(32, 3), nn.Linear(32, 3))
+lik = lk.heteroscedastic.NoisyCategorical()
+post = lk.laplace(nn.Sequential(body, head), data, likelihood=lik)
+h = lk.predictive.entropies(lik, lk.sample_outputs(post, x_test, 32))
+h.aleatoric, h.epistemic
+```
+
+The model outputs mean logits $\mu$ and log-variances $\log \sigma^2$, and the class
+probabilities average the softmax of $\mu + \sigma \varepsilon$ over Gaussian noise
+$\varepsilon$ (Kendall and Gal 2017; Collier et al. 2020). The fit treats the mean head
+as a plain classifier, following Stirn et al. 2023, so the Laplace approximation covers
+it alone. `NoisyMC`, the default predictive, draws from both the posterior and the logit
+noise.
 
 Code reaches this package as `lk.heteroscedastic`, which imports it on first use.
 """

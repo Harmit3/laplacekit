@@ -149,39 +149,51 @@ class _MeanHessian:
 class NoisyCategorical:
     r"""A softmax likelihood over noisy logits, with the Laplace approximation on the mean.
 
-    The outputs hold two halves of $C$ entries each on the class axis, the mean logits
-    $\mu$ and the log-variances $\log \sigma^2$. End the model with `NoisyHead`:
+    End the model with `NoisyHead`, train its noise head with `noisy_log_prob`, then fit:
 
     ```python
     lik = lk.heteroscedastic.NoisyCategorical()  # the model ends with NoisyHead
     post = lk.laplace(model, data, likelihood=lik)  # last_layer: the mean head
+    probs = lk.predict(post, x_test).probs  # NoisyMC
+    h = lk.predictive.entropies(lik, lk.sample_outputs(post, x_test, 32))
     ```
 
-    The fit treats the mean head as a plain classifier at the mode of its softmax
-    likelihood. With $q = \operatorname{softmax}(\mu)$ at each position,
+    The outputs hold two halves of $C$ entries each on the class axis, the mean logits
+    $\mu$ and the log-variances $\log \sigma^2$. The fit is the plain softmax on the mean
+    half. With $q = \operatorname{softmax}(\mu)$ at each position,
 
     $$\log p(y \mid f) = \log q_y, \qquad H = \operatorname{diag}(q, 0) - (q, 0)(q, 0)^\top,$$
 
     so the noise half is never read, and the output Hessian $H$ is zero on it. The
-    posterior is then that of `lk.Categorical` on the mean head. The noise enters only
-    in predictions.
+    posterior is that of `lk.Categorical` on the mean head, and the noise enters only in
+    predictions. Keep the noise head out of `subset=`: the data gives it no curvature.
+    Give the noise head a low initial bias, such as
+    `nn.init.constant_(head.noise.bias, -5.0)`, so that before training it adds almost no
+    noise.
+
+    `lk.predictive.entropies(lik, f)` splits the predictive entropy of output draws `f`
+    into an aleatoric part, which holds the logit noise, and an epistemic part. It needs a
+    laplacekit core newer than 1.3.0, whose `entropies` refuses this likelihood.
 
     Targets are class indices shaped like the outputs without the class axis.
     `ignore_index` leaves out the positions with that label, such as the void pixels
     (255) of a segmentation map, from the fit and every curvature.
 
-    Each example's event has $2C$ entries per position. The exact curvatures need $C$
-    times the number of positions to be at most 2048, and exact `DiagGGN` spends half its
-    passes on the noise half, where the Hessian is zero. Larger outputs get a default
-    curvature that draws targets (the MC Fisher). KFAC refuses this likelihood.
+    Each example's event has $2C$ entries per position, so the exact curvatures work only
+    while $C$ times the number of positions is at most 2048. Exact `DiagGGN` spends half its passes
+    on the noise half, where the Hessian is zero. Larger outputs get a sampled GGN by
+    default. The likelihood always counts as one that can mask positions, so
+    `lk.objectives` runs an extra forward pass per batch, and KFAC refuses it. Use
+    `DiagGGN` or `DenseGGN`.
 
     Args:
         class_dim: The class axis of the outputs. Use 1 for a segmentation map
             `[N, 2C, H, W]`. The default is the last axis.
         ignore_index: The label of the positions that don't count. Each batch then needs
             targets.
-        n_noise: The number of noise draws in predictions.
-        seed: Seeds the noise draws in predictions.
+        n_noise: The number of noise draws in `distribution`, `average` and
+            `noisy_log_prob`. `NoisyMC` draws its own.
+        seed: Seeds the fixed noise draws of `distribution`.
 
     Raises:
         StructureError: `class_dim` is 0, the batch axis.
@@ -389,15 +401,17 @@ class NoisyCategorical:
         $$\hat p = \frac1M \sum_{m=1}^M \operatorname{softmax}(\mu + \sigma \odot \varepsilon_m),
         \qquad \sigma = \exp(\tfrac12 \log \sigma^2).$$
 
+        This is the predictive distribution, noise included. `log_prob` is the mean
+        head's fit likelihood and ignores the noise, so the law of
+        `lk.testing.check_likelihood`, `distribution(f).log_prob(y) == log_prob(f, y)`,
+        holds only at zero noise.
+
         The draws are fixed: a CPU generator seeded with `seed` makes them, in antithetic
         pairs $(\varepsilon, -\varepsilon)$. Each position gets its own draws, and every
-        example of the batch shares them. So the result depends on $f$ alone, not on the
+        example of the batch shares them, so the result depends on $f$ alone, not on the
         batch or the device. `average` and `lk.predictive.entropies` use the same draws,
         so their Monte Carlo error is the same for every example. Raise `n_noise` for
         sharper maps.
-
-        `log_prob` evaluates the mean head's softmax, without the noise. The two agree
-        only at zero noise, and `lk.testing.check_likelihood` passes only there.
 
         The computation runs in the outputs' dtype, float32 for half precision.
         $\log \sigma^2$ is clamped from above at `log(finfo(dtype).max)`, so very large
@@ -496,18 +510,19 @@ class NoisyCategorical:
         Train the noise head with it, the mean head and body fixed:
 
         ```python
-        opt = torch.optim.Adam(head.noise.parameters())
+        opt = torch.optim.Adam(head.noise.parameters())  # the noise head only
         loss = -lik.noisy_log_prob(model(x), y)[y != 255].mean()  # void pixels left out
         ```
+
+        Without `ignore_index`, take the plain `.mean()`. Hand the optimizer
+        `head.noise.parameters()` only: training anything more moves the mean away from
+        the mode the fit assumes.
 
         $\hat p$ is the softmax averaged over `n_noise` draws, as in `distribution`, but
         the draws are new on every call and independent between examples and positions.
         They still come in antithetic pairs. The average runs in log space, so tiny
         probabilities stay finite. No mask is applied: an `ignore_index` position holds
-        the value at class 0, finite and meaningless, for the caller to drop.
-
-        Training more than the noise head moves the mean away from the mode the fit
-        assumes.
+        the log-probability of class 0, a finite value for the caller to drop.
 
         Args:
             f: The outputs $[\mu, \log \sigma^2]$.

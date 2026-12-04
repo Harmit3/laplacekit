@@ -74,9 +74,11 @@ class MeanVarianceGaussian:
     `log_prob` detaches the variance, so the Laplace approximation covers the mean only,
     as in laplace-torch's `HeteroscedasticGaussianLikelihood`.
 
-    The fitted parameters must include the head that outputs the mean. Use
-    `subset=lk.subsets.all` or a subset that holds that head. `last_layer` takes only the
-    head that runs last, and if that is the variance head, its curvature is zero.
+    The fitted parameters must include the head that outputs the mean. The default subset,
+    `last_layer`, is the last module the log-likelihood depends on. `log_prob` detaches the
+    variance, so `last_layer` skips a separate variance head and fits the mean head.
+    laplacekit 1.3.0 takes the module that runs last instead, so pass `subset=` there,
+    such as `lk.subsets.all` or a subset that holds the mean head.
 
     The probe calls `check_outputs` (`HasOutputCheck`) on the first batch, with or
     without targets, so an odd last axis fails early. KFAC refuses this likelihood, so
