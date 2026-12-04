@@ -27,15 +27,17 @@ sequence to begin with, and a sequence regressor (`SequenceRegression()`) $m$ ou
 
 Encoders (BERT) and encoder-decoders (T5, BART) attend in both directions. Given a 2-D
 padding mask, `transformers` then runs a check that fails under `vmap`. Pass the
-sequence task `attention="bidirectional"` or `attention="encoder-decoder"`, and the model
-gets the 4-D mask of `attention_mask_4d` instead, which works under `vmap`:
+sequence task `attention="bidirectional"`, and the model gets the 4-D mask of
+`attention_mask_4d` instead, which works under `vmap`:
 
 ```python
 task = lk.transformers.SequenceClassification(attention="bidirectional")  # BERT
 ```
 
 A custom module, such as an encoder with a pooled head, can build the mask with
-`attention_mask_4d` itself.
+`attention_mask_4d` itself and go with `attention=None`. An encoder-decoder classifier
+needs such a module, which also pools the decoder's state at the last `<eos>`, as in the
+"Encoders and regression" quickstart.
 
 A semantic segmentation model (SegFormer, UperNet, DPT, BEiT) goes through `lk.laplace`
 directly, with `semantic_segmentation` and `prepare_semantic_segmentation`:

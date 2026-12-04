@@ -9,11 +9,10 @@ token is padding. `last_token` selects the logits at each sequence's last real t
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol, cast, runtime_checkable
+from typing import Any, Literal, cast
 
 import torch
 from torch import Tensor, nn
-from transformers import PreTrainedModel
 from transformers.utils import ModelOutput
 
 import laplacekit as lk
@@ -44,7 +43,7 @@ _INPUTS = ("input_ids", "attention_mask")
 
 # How a sequence model attends, which decides the attention mask it gets; `None` for a model
 # that builds its own. Public signatures spell it out, so that the reference shows the values.
-Attention = Literal["causal", "bidirectional", "encoder-decoder"] | None
+Attention = Literal["causal", "bidirectional"] | None
 
 
 @dataclass(frozen=True)
@@ -70,22 +69,24 @@ class SequenceClassification:
       `attention_mask` and builds its mask itself.
     - `"bidirectional"`: an encoder (BERT, RoBERTa). The model gets the 4-D mask of
       `attention_mask_4d`, which works under `vmap`.
-    - `"encoder-decoder"`: a `*ForSequenceClassification` of an encoder-decoder (T5,
-      BART). The wrapper runs the model's encoder-decoder with the 4-D mask, takes the
-      decoder's state at each row's last `<eos>` token and applies the model's
-      `classification_head`. That gives the logits of the model's own forward, and works
-      under `vmap`, which the model's own `<eos>` selection does not.
     - `None`: a model that builds its own mask, such as a module of your own that calls
       `attention_mask_4d`. The model gets the 2-D `attention_mask` unchanged.
 
+    For an encoder-decoder classifier (T5, BART), write a module that runs the model's
+    encoder-decoder with the mask of `attention_mask_4d`, takes the decoder's state at each
+    row's last `<eos>` token with a gather, applies the model's `classification_head` and
+    returns the logits. Then pass `attention=None`. The model's own forward selects the
+    `<eos>` states in a way that `vmap` can't follow. The "Encoders and regression"
+    quickstart shows such a module.
+
     Args:
-        attention: `"causal"`, `"bidirectional"`, `"encoder-decoder"` or `None`.
+        attention: `"causal"`, `"bidirectional"` or `None`.
 
     Raises:
         ValueError: `attention` is not one of these.
     """
 
-    attention: Literal["causal", "bidirectional", "encoder-decoder"] | None = "causal"
+    attention: Literal["causal", "bidirectional"] | None = "causal"
 
     def __post_init__(self) -> None:
         _check_attention(self.attention, "SequenceClassification")
@@ -116,7 +117,7 @@ class SequenceRegression:
         ValueError: `attention` is not one of the values `SequenceClassification` takes.
     """
 
-    attention: Literal["causal", "bidirectional", "encoder-decoder"] | None = "causal"
+    attention: Literal["causal", "bidirectional"] | None = "causal"
     likelihood: lk.Gaussian = field(default_factory=lk.Gaussian)
 
     def __post_init__(self) -> None:
@@ -189,25 +190,22 @@ def sequence_classification(
     model: nn.Module,
     /,
     *,
-    attention: Literal["causal", "bidirectional", "encoder-decoder"] | None = "causal",
+    attention: Literal["causal", "bidirectional"] | None = "causal",
 ) -> lk.core.ModelFn:
     """Wrap a Hugging Face sequence classifier as a `ModelFn` that returns the logits.
 
     Args:
         model: The sequence classifier, plain or peft-wrapped.
         attention: How the model attends, as in `SequenceClassification`. With
-            `"bidirectional"`, the model gets the 4-D mask of `attention_mask_4d`, and with
-            `"encoder-decoder"`, the wrapper pools the decoder's state at the last `<eos>`
-            itself. With `None`, the model gets the 2-D mask and builds its own.
+            `"bidirectional"`, the model gets the 4-D mask of `attention_mask_4d`. With
+            `None`, the model gets the 2-D mask and builds its own.
 
     Returns:
         A `ModelFn` whose `forward(params, inputs)` calls `model(**inputs)` and returns
         its `.logits`, `[N, K]`, or the output itself when it is a tensor. The inputs are
         a tokenizer's output. A call raises `StructureError` when the inputs are not a
         mapping, or the output is neither a 2-D tensor nor a `ModelOutput` with 2-D
-        logits `[N, K]`. With `"encoder-decoder"`, it also raises
-        `StructureError` when the model has no `base_model` and `classification_head`, or
-        when the rows hold different numbers of `<eos>` tokens, or none.
+        logits `[N, K]`.
 
     Raises:
         ValueError: `attention` is not one of the values `SequenceClassification` takes.
@@ -220,7 +218,7 @@ def sequence_regression(
     model: nn.Module,
     /,
     *,
-    attention: Literal["causal", "bidirectional", "encoder-decoder"] | None = "causal",
+    attention: Literal["causal", "bidirectional"] | None = "causal",
 ) -> lk.core.ModelFn:
     """Wrap a Hugging Face sequence regressor as a `ModelFn` that returns its outputs.
 
@@ -386,10 +384,9 @@ def last_token(f: Outputs, inputs: Inputs, /) -> Tensor:
 
 
 def _check_attention(attention: object, what: str) -> None:
-    if attention not in ("causal", "bidirectional", "encoder-decoder", None):
+    if attention not in ("causal", "bidirectional", None):
         raise ValueError(
-            f"{what} needs attention='causal', 'bidirectional', 'encoder-decoder' or None, "
-            f"got {attention!r}"
+            f"{what} needs attention='causal', 'bidirectional' or None, got {attention!r}"
         )
 
 
@@ -397,20 +394,6 @@ def _sequence(model: nn.Module, attention: Attention, what: str) -> lk.core.Mode
     """The `ModelFn` of `sequence_classification` and `sequence_regression`."""
 
     _check_attention(attention, what)
-
-    if attention == "encoder-decoder":
-        # The pool holds the model as `model`, so the params get that prefix.
-        call = lk.core.ModelFn.from_module(_EncoderDecoderPool(model))
-
-        def forward(params: Params, inputs: Inputs) -> Outputs:
-            prefixed = {f"model.{k}": v for k, v in params.items()}
-
-            return _logits(call(prefixed, _mapping(inputs, what)), what)
-
-        forward.__qualname__ = _qualname(what, attention)
-
-        return lk.core.ModelFn(forward, model)
-
     call = lk.core.ModelFn.from_module(model)
 
     def forward(params: Params, inputs: Inputs) -> Outputs:
@@ -474,93 +457,6 @@ def _dtype(model: nn.Module) -> torch.dtype:
             return p.dtype
 
     return torch.get_default_dtype()
-
-
-@runtime_checkable
-class _Wrapper(Protocol):
-    """A peft model, which hands out the model it wraps."""
-
-    def get_base_model(self) -> nn.Module: ...
-
-
-class _EncoderDecoderPool(nn.Module):
-    """An encoder-decoder classifier's forward, with the `<eos>` pooling done by a gather.
-
-    The model's own forward selects the decoder's states at the `<eos>` tokens with a
-    boolean index and checks their count with `unique_consecutive`. Both depend on the
-    data, so `vmap` fails on them. This forward computes the same logits: the decoder's
-    state at each row's last `<eos>`, through the model's `classification_head`.
-    """
-
-    def __init__(self, model: nn.Module) -> None:
-        super().__init__()
-
-        self.model = model
-
-    def forward(self, input_ids: Tensor, attention_mask: Tensor, **kwargs: Any) -> Tensor:
-        """The logits `[N, K]`, from the decoder's state at each row's last `<eos>`."""
-
-        hf = self.model.get_base_model() if isinstance(self.model, _Wrapper) else self.model
-
-        # The layout of T5ForSequenceClassification and BartForSequenceClassification.
-        head = dict(hf.named_children()).get("classification_head")
-
-        if not isinstance(hf, PreTrainedModel) or head is None:
-            raise lk.StructureError(
-                f"attention='encoder-decoder' needs a transformers encoder-decoder classifier "
-                f"with base_model and classification_head, such as T5ForSequenceClassification "
-                f"or BartForSequenceClassification, got {type(hf).__name__}"
-            )
-
-        config = hf.config
-        eos = input_ids == config.eos_token_id
-
-        # Under vmap the ids can't be read. The model's own forward refuses these too.
-        if not is_transformed(eos):
-            counts = eos.sum(dim=1)
-
-            if bool((counts == 0).any()) or bool((counts != counts[0]).any()):
-                raise lk.StructureError(
-                    f"attention='encoder-decoder' needs the same number of <eos> tokens "
-                    f"(id {config.eos_token_id}) in every row, at least one, got "
-                    f"{counts.tolist()}"
-                )
-
-        # As in the model's own forward, the decoder reads the shifted ids unless the batch
-        # brings its own.
-        decoder = kwargs.pop("decoder_input_ids", None)
-
-        if decoder is None:
-            decoder = _shift_right(input_ids, config)
-
-        mask = attention_mask_4d(attention_mask, _dtype(hf), attention="bidirectional")
-        out = hf.base_model(
-            input_ids=input_ids,
-            attention_mask=mask,
-            decoder_input_ids=decoder,
-            use_cache=False,
-            **kwargs,
-        )
-        hidden = out[0]
-
-        positions = torch.arange(input_ids.shape[1], device=input_ids.device)
-        last = torch.where(eos, positions, -1).amax(dim=1)
-        index = last[:, None, None].expand(-1, 1, hidden.shape[-1])
-        pooled = hidden.gather(1, index).squeeze(1)
-
-        return head(pooled)
-
-
-def _shift_right(input_ids: Tensor, config: Any) -> Tensor:
-    """The decoder's inputs: the ids shifted right by one, after the decoder's start token.
-
-    As T5's `_shift_right` and BART's `shift_tokens_right` compute them.
-    """
-
-    start = torch.full_like(input_ids[:, :1], config.decoder_start_token_id)
-    shifted = torch.cat([start, input_ids[:, :-1]], dim=1)
-
-    return torch.where(shifted == -100, config.pad_token_id, shifted)
 
 
 def _mapping(inputs: Inputs, what: str) -> Mapping[str, Any]:

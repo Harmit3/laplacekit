@@ -35,6 +35,7 @@ from transformers import (
     T5ForSequenceClassification,
 )
 from transformers.modeling_outputs import SequenceClassifierOutput
+from transformers.models.bart.modeling_bart import shift_tokens_right
 
 import laplacekit as lk
 
@@ -143,6 +144,51 @@ def gpt2(labels: int = CLASSES, regression: bool = False) -> nn.Module:
     )
 
     return _peft(GPT2ForSequenceClassification(config), ["c_attn"], ["score"], fan_in_fan_out=True)
+
+
+def _t5_shift(hf: nn.Module, input_ids: Tensor) -> Tensor:
+    return hf._shift_right(input_ids)
+
+
+def _bart_shift(hf: nn.Module, input_ids: Tensor) -> Tensor:
+    return shift_tokens_right(input_ids, hf.config.pad_token_id, hf.config.decoder_start_token_id)
+
+
+class EosPooled(nn.Module):
+    """An encoder-decoder classifier as a user wraps it for `attention=None`: run the model's
+    encoder-decoder with the 4-D mask, take the decoder's state at each row's last `<eos>`
+    with a gather, and apply the model's `classification_head`. The model's own forward
+    selects the `<eos>` states with a boolean index, which fails under vmap."""
+
+    def __init__(self, model: nn.Module, shift) -> None:
+        super().__init__()
+
+        self.model = model
+        self.shift = shift
+
+    def forward(self, input_ids: Tensor, attention_mask: Tensor) -> Tensor:
+        hf = self.model.get_base_model()
+        mask = attention_mask_4d(attention_mask, torch.float64, attention="bidirectional")
+        hidden = hf.base_model(
+            input_ids=input_ids,
+            attention_mask=mask,
+            decoder_input_ids=self.shift(hf, input_ids),
+            use_cache=False,
+        ).last_hidden_state
+
+        positions = torch.arange(input_ids.shape[1])
+        last = torch.where(input_ids == hf.config.eos_token_id, positions, -1).amax(dim=1)
+        index = last[:, None, None].expand(-1, 1, hidden.shape[-1])
+
+        return hf.classification_head(hidden.gather(1, index).squeeze(1))
+
+
+def t5_pooled() -> nn.Module:
+    return EosPooled(t5(), _t5_shift)
+
+
+def bart_pooled() -> nn.Module:
+    return EosPooled(bart(), _bart_shift)
 
 
 def tokens(lengths: list[int], seed: int, targets: int | None = None) -> dict[str, Tensor]:
@@ -333,13 +379,21 @@ def test_tasks_take_none_for_a_model_that_builds_its_own_mask(task):
     assert task(attention=None).attention is None
 
 
+@pytest.mark.parametrize("attention", ["encoder", "encoder-decoder"])
 @pytest.mark.parametrize("task", [SequenceClassification, SequenceRegression])
-def test_tasks_refuse_an_unknown_attention(task):
-    with pytest.raises(ValueError, match="attention="):
-        task(attention="encoder")
+def test_tasks_refuse_an_unknown_attention(task, attention):
+    """`"encoder-decoder"` is gone: an encoder-decoder goes in a module of your own."""
 
-    with pytest.raises(ValueError, match="attention="):
-        sequence_classification(bert(), attention="encoder")
+    expected = re.escape("needs attention='causal', 'bidirectional' or None")
+
+    with pytest.raises(ValueError, match=expected):
+        task(attention=attention)
+
+    with pytest.raises(ValueError, match=expected):
+        sequence_classification(bert(), attention=attention)
+
+    with pytest.raises(ValueError, match=expected):
+        sequence_regression(bert(), attention=attention)
 
 
 def test_regression_task_defaults():
@@ -354,8 +408,8 @@ def test_regression_task_defaults():
 
 @pytest.mark.parametrize(
     ("make", "attention"),
-    [(bert, "bidirectional"), (t5, "encoder-decoder"), (bart, "encoder-decoder"), (gpt2, "causal")],
-    ids=["bert", "t5", "bart", "gpt2"],
+    [(bert, "bidirectional"), (gpt2, "causal")],
+    ids=["bert", "gpt2"],
 )
 def test_wrapper_returns_the_models_own_logits(make, attention):
     model = make()
@@ -368,7 +422,7 @@ def test_wrapper_returns_the_models_own_logits(make, attention):
 
 @pytest.mark.parametrize(
     ("make", "attention"),
-    [(bert, "bidirectional"), (t5, "encoder-decoder"), (bart, "encoder-decoder"), (gpt2, "causal")],
+    [(bert, "bidirectional"), (t5_pooled, None), (bart_pooled, None), (gpt2, "causal")],
     ids=["bert", "t5", "bart", "gpt2"],
 )
 def test_exact_linearized_predictive_equals_j_sigma_jt(make, attention):
@@ -394,7 +448,7 @@ def test_exact_linearized_predictive_equals_j_sigma_jt(make, attention):
 
 @pytest.mark.parametrize(
     ("make", "attention"),
-    [(bert, "bidirectional"), (t5, "encoder-decoder")],
+    [(bert, "bidirectional"), (t5_pooled, None)],
     ids=["bert", "t5"],
 )
 def test_diag_ggn_equals_the_dense_ggn_diagonal(make, attention):
@@ -409,7 +463,8 @@ def test_diag_ggn_equals_the_dense_ggn_diagonal(make, attention):
     for raw in loader():
         x = inputs_of(raw)
         j = jacobian(model, params, x)
-        p = model(**x).logits.softmax(-1)
+        out = model(**x)
+        p = (out if isinstance(out, Tensor) else out.logits).softmax(-1)
         h = torch.diag_embed(p) - p[:, :, None] * p[:, None, :]
         ggn += torch.einsum("nca,ncd,nda->a", j, h, j)
 
@@ -425,19 +480,14 @@ def test_bert_with_the_default_kfac_fits():
     assert torch.isfinite(post.log_marglik())
 
 
-@pytest.mark.parametrize("make", [t5, bart], ids=["t5", "bart"])
-def test_encoder_decoder_with_the_default_kfac_fits(make):
-    post = laplace_lora(make(), loader(), task=SequenceClassification(attention="encoder-decoder"))
-
-    assert row(post, "hessian_approx") == "KFAC()"
-    assert any("classification_head" in n for n in post.mean)
-    assert torch.isfinite(post.log_marglik())
-
-
 @pytest.mark.parametrize("make", [bert, t5], ids=["bert", "t5"])
 def test_causal_attention_on_a_bidirectional_model_names_the_option(make):
-    with pytest.raises(lk.CapabilityError, match=r"attention='bidirectional'.*eager"):
+    with pytest.raises(lk.CapabilityError, match=r"attention='bidirectional'.*eager") as info:
         laplace_lora(make(), loader(), task=SequenceClassification(), hessian_approx=lk.DiagGGN())
+
+    # An encoder-decoder goes in a module of your own.
+    assert "attention_mask_4d" in str(info.value)
+    assert "attention=None" in str(info.value)
 
 
 def test_sdpa_names_eager_attention():
@@ -461,34 +511,25 @@ def test_a_model_that_vmaps_passes_the_check():
     assert post.caps.vmap
 
 
-def test_encoder_decoder_refuses_a_model_without_the_layout():
-    fn = sequence_classification(bert(), attention="encoder-decoder")
+@pytest.mark.parametrize("make", [t5_pooled, bart_pooled], ids=["t5", "bart"])
+def test_an_encoder_decoder_in_a_module_of_your_own_fits(make):
+    """With `attention=None`, the module gives the model's own logits, and a method that
+    needs vmap fits."""
 
-    with pytest.raises(lk.StructureError, match="classification_head"):
-        fn({}, inputs_of(tokens([3, 2], 1)))
-
-
-def test_encoder_decoder_refuses_rows_with_different_eos_counts():
-    x = inputs_of(tokens([4, 3], 1))
-    x["input_ids"][0, 1] = EOS
-    fn = sequence_classification(t5(), attention="encoder-decoder")
-
-    with pytest.raises(lk.StructureError, match=r"<eos>.*\[2, 1\]"):
-        fn({}, x)
-
-
-@pytest.mark.parametrize("make", [t5, bart], ids=["t5", "bart"])
-def test_encoder_decoder_uses_the_batchs_own_decoder_ids(make):
-    model = make()
+    module = make()
+    model = module.model
     x = inputs_of(tokens([5, 3, 6, 2], 4))
-    g = torch.Generator().manual_seed(5)
-    decoder = torch.randint(1, EOS, x["input_ids"].shape, generator=g)
-    fn = sequence_classification(model, attention="encoder-decoder")
+    fn = sequence_classification(module, attention=None)
+    params = {f"model.{k}": v for k, v in trainable(model).items()}
 
-    own = fn(trainable(model), {**x, "decoder_input_ids": decoder})
+    torch.testing.assert_close(fn(params, x), model(**x).logits)
 
-    torch.testing.assert_close(own, model(**x, decoder_input_ids=decoder).logits)
-    assert not torch.allclose(own, model(**x).logits)
+    task = SequenceClassification(attention=None)
+    post = laplace_lora(module, loader(), task=task, hessian_approx=lk.DiagGGN())
+
+    assert post.caps.vmap
+    assert any("classification_head" in n for n in post.mean)
+    assert torch.isfinite(post.log_marglik())
 
 
 def test_load_takes_the_wrapper_with_its_attention():
@@ -648,8 +689,8 @@ def test_prepare_sequence_regression_refuses(labels, match):
 
 @pytest.mark.parametrize(
     ("make", "attention"),
-    [(bert, "bidirectional"), (t5, "encoder-decoder"), (gpt2, "causal")],
-    ids=["bert", "t5", "gpt2"],
+    [(bert, "bidirectional"), (gpt2, "causal")],
+    ids=["bert", "gpt2"],
 )
 def test_regression_fits_and_tunes_sigma(make, attention):
     model = make(labels=2, regression=True)
@@ -670,8 +711,8 @@ def test_regression_fits_and_tunes_sigma(make, attention):
 
 @pytest.mark.parametrize(
     ("make", "attention"),
-    [(bert, "bidirectional"), (t5, "encoder-decoder"), (gpt2, "causal")],
-    ids=["bert", "t5", "gpt2"],
+    [(bert, "bidirectional"), (gpt2, "causal")],
+    ids=["bert", "gpt2"],
 )
 def test_regression_diag_ggn_equals_the_dense_one(make, attention):
     """Gaussian noise: H = I / sigma^2, so the precision's diagonal is

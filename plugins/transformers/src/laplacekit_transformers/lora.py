@@ -62,13 +62,14 @@ def laplace_lora(
     `hyper_tuner` tunes it together with the prior.
 
     A sequence model's task names how it attends: `attention="causal"` (the default) for
-    GPT-2 or Llama, `"bidirectional"` for BERT, `"encoder-decoder"` for T5 or BART, and
-    `None` for a module of your own that builds its mask with `attention_mask_4d` and
-    returns the logits `[N, K]` or `[N, m]` as a tensor. `"bidirectional"` and
-    `"encoder-decoder"` build the 4-D mask of `attention_mask_4d`, so that the methods that need
-    `vmap` (`DiagGGN()`, `DenseGGN()`, the exact linearized predictive) work. For those
-    methods, load the model with `attn_implementation="eager"`: under `vmap`, SDPA
-    attention runs one example at a time, and it has no forward-mode AD.
+    GPT-2 or Llama, `"bidirectional"` for BERT, and `None` for a module of your own that
+    builds its mask with `attention_mask_4d` and returns the logits `[N, K]` or `[N, m]` as
+    a tensor. T5 or BART go in such a module, which also pools the decoder's state at the
+    last `<eos>`, as `SequenceClassification` describes. `"bidirectional"` builds the 4-D
+    mask of `attention_mask_4d`, so that the methods that need `vmap` (`DiagGGN()`,
+    `DenseGGN()`, the exact linearized predictive) work. For those methods, load the model
+    with `attn_implementation="eager"`: under `vmap`, SDPA attention runs one example at a
+    time, and it has no forward-mode AD.
 
     A peft model trains its new head when the head is listed in `modules_to_save`
     (`["score"]` for GPT-2 and Llama, `["classifier"]` for BERT, `["classification_head"]`
@@ -304,8 +305,10 @@ def _check_vmap(
 
     if task.attention == "causal":
         hint = (
-            f"An encoder such as BERT needs {name}(attention='bidirectional'), and an "
-            f"encoder-decoder such as T5 or BART needs {name}(attention='encoder-decoder'). "
+            f"An encoder such as BERT needs {name}(attention='bidirectional'). An "
+            f"encoder-decoder such as T5 or BART needs a module of your own that pools the "
+            f"decoder's state at the last <eos> and builds its mask with "
+            f"lk.transformers.attention_mask_4d, fitted with {name}(attention=None). "
         )
     elif task.attention is None:
         hint = (

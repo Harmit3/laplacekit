@@ -50,7 +50,8 @@ def attention_mask_4d(
     length as `queries`, with `attention="bidirectional"`.
 
     `sequence_classification` and `sequence_regression` build this mask themselves when
-    their `attention` is `"bidirectional"` or `"encoder-decoder"`.
+    their `attention` is `"bidirectional"`. An encoder-decoder classifier such as T5 or BART
+    goes in a module of your own that builds it, fitted with `attention=None`.
 
     Args:
         attention_mask: 1 (or true) at real tokens and 0 at padding, `[N, L]`.
