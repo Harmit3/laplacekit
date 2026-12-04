@@ -6,7 +6,7 @@ classifier, so the Laplace approximation covers the mean head only.
 """
 
 import math
-from typing import cast
+from typing import Literal, cast
 
 import torch
 from torch import Tensor, nn
@@ -17,6 +17,7 @@ import laplacekit as lk
 from laplacekit.core import (
     MAX_DENSE_EVENT,
     CapabilityError,
+    LinkApprox,
     OutputHessian,
     Outputs,
     StructureError,
@@ -400,7 +401,9 @@ class NoisyCategorical:
 
         The computation runs in the outputs' dtype, float32 for half precision.
         $\log \sigma^2$ is clamped from above at `log(finfo(dtype).max)`, so very large
-        variances give the softmax of the largest draw. A NaN in $f$ raises.
+        variances give the softmax of the largest draw. A NaN in $f$ gives NaN logits,
+        which torch's argument validation of `Categorical` refuses with a `ValueError`
+        unless that validation is turned off.
 
         Args:
             f: The outputs $[\mu, \log \sigma^2]$.
@@ -434,6 +437,23 @@ class NoisyCategorical:
 
         # Logits rather than probs: torch normalizes them itself, with no simplex tolerance.
         return TorchCategorical(logits=total.log())
+
+    def default_link(self, n_samples: int | Literal["exact"], /) -> LinkApprox:
+        """`NoisyMC`, the link `lk.predict` uses for this likelihood.
+
+        Args:
+            n_samples: The number of output draws that `lk.Linearized` holds, or `"exact"`
+                for an exact output covariance.
+
+        Returns:
+            `NoisyMC(n_samples=n_samples)` for sampled outputs, so it never asks for more
+            draws than they hold, and `NoisyMC()` for exact ones.
+        """
+
+        # Imported here: `NoisyMC` checks for this likelihood, so the modules import each other.
+        from laplacekit_heteroscedastic.predictive import NoisyMC
+
+        return NoisyMC() if n_samples == "exact" else NoisyMC(n_samples=n_samples)
 
     def average(self, f: Tensor, /) -> TorchCategorical:
         r"""The predictive of output draws: the mean of each draw's `distribution`.
@@ -500,10 +520,12 @@ class NoisyCategorical:
             dtype (float32 for half precision).
 
         Raises:
+            ValueError: `y` is not integer class indices.
             StructureError: $f$ is not shaped as `check_outputs` needs, or `y` is not
                 shaped like $f$ without the class axis.
         """
 
+        self.check_targets(y)
         mean, sigma = self._halves(f)
         self._check_target_shape(mean, f, y)
 
@@ -518,13 +540,15 @@ class NoisyCategorical:
 
             return sigma * eps
 
-        terms: list[Tensor] = []
+        # A running log-sum-exp, one draw at a time, so memory stays flat in `n_noise`.
+        total = torch.full(index.shape[:-1], -math.inf, dtype=mean.dtype, device=mean.device)
 
         for _ in range(self.n_noise // 2):
             noise = draw()
-            terms += [at_targets(mean + noise), at_targets(mean - noise)]
+            total = torch.logaddexp(total, at_targets(mean + noise))
+            total = torch.logaddexp(total, at_targets(mean - noise))
 
         if self.n_noise % 2:
-            terms.append(at_targets(mean + draw()))
+            total = torch.logaddexp(total, at_targets(mean + draw()))
 
-        return torch.logsumexp(torch.stack(terms), 0) - math.log(self.n_noise)
+        return total - math.log(self.n_noise)

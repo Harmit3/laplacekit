@@ -585,6 +585,7 @@ _DTYPES = [
     torch.float16,
     torch.float32,
     torch.float64,
+    torch.complex64,
 ]
 
 
@@ -610,9 +611,10 @@ def test_target_mask_without_targets_names_noisy_categorical():
     assert NoisyCategorical().target_mask(None) is None
 
 
-def test_dense_hessian_skips_the_padded_diagonal(monkeypatch):
-    f, _ = _outputs(1)
-    op = NoisyCategorical(class_dim=1).output_hessian(f)
+@pytest.mark.parametrize("class_dim", [1, -1])
+def test_dense_hessian_skips_the_padded_diagonal(monkeypatch, class_dim):
+    f, _ = _outputs(class_dim)
+    op = NoisyCategorical(class_dim=class_dim).output_hessian(f)
     want = op.dense()
 
     def padded(self):
@@ -937,6 +939,28 @@ def test_dtypes():
 
     assert probs.dtype == torch.float32
     assert torch.float64 not in rec.dtypes
+
+
+def test_noisy_log_prob_checks_targets():
+    f, y = _outputs(-1)
+
+    with pytest.raises(ValueError, match="NoisyCategorical"):
+        NoisyCategorical().noisy_log_prob(f, y + 0.7)
+
+
+def test_noisy_log_prob_memory_flat_in_noise():
+    f = torch.randn(N, 2 * C, HW, HW, generator=torch.Generator().manual_seed(15))
+    y = torch.zeros(N, HW, HW, dtype=torch.long)
+    largest = []
+
+    for n_noise in (4, 64):
+        with _Recorded() as rec:
+            lp = NoisyCategorical(class_dim=1, n_noise=n_noise).noisy_log_prob(f, y)
+
+        assert lp.shape == (N, HW, HW)
+        largest.append(rec.numel)
+
+    assert largest[0] == largest[1]
 
 
 def test_distribution_memory_flat_in_noise():

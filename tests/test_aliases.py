@@ -180,6 +180,7 @@ def test_heteroscedastic_alias_and_plugin_record(monkeypatch):
         "NaturalHead",
         "NoisyCategorical",
         "NoisyHead",
+        "NoisyMC",
         "NoisyMean",
         "moments",
     ]

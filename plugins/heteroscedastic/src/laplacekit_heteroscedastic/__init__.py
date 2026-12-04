@@ -34,7 +34,7 @@ import laplacekit as lk
 from laplacekit_heteroscedastic.categorical import NoisyCategorical, NoisyHead
 from laplacekit_heteroscedastic.mean_variance import MeanVarianceGaussian
 from laplacekit_heteroscedastic.natural import NaturalGaussian, NaturalHead
-from laplacekit_heteroscedastic.predictive import Moments, NoisyMean, moments
+from laplacekit_heteroscedastic.predictive import Moments, NoisyMC, NoisyMean, moments
 
 __all__ = [
     "MeanVarianceGaussian",
@@ -43,6 +43,7 @@ __all__ = [
     "NaturalHead",
     "NoisyCategorical",
     "NoisyHead",
+    "NoisyMC",
     "NoisyMean",
     "moments",
 ]
