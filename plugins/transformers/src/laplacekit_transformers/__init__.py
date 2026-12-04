@@ -41,6 +41,7 @@ A semantic segmentation model (SegFormer, UperNet, DPT, BEiT) goes through `lk.l
 directly, with `semantic_segmentation` and `prepare_semantic_segmentation`:
 
 ```python
+model.eval()  # prepare runs one forward; in train mode it updates batch-norm statistics
 prepare = lk.transformers.prepare_semantic_segmentation(model)
 data = lk.data.from_loader(batches, prepare=prepare)
 lik = lk.Categorical(class_dim=1, ignore_index=255)
