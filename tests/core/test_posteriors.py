@@ -1,11 +1,13 @@
 import dataclasses
 import time
+import weakref
 from collections.abc import Mapping
 
 import pytest
 import torch
 from torch import Tensor, nn
 from torch.func import functional_call, jacrev
+from torch.utils._python_dispatch import TorchDispatchMode
 
 import laplacekit as lk
 from laplacekit.core import (
@@ -466,14 +468,172 @@ def test_factor_cov_matches_dense() -> None:
     assert draws.shape == (20000, 3, 2, 4)
     assert draws.dtype == F64
 
-    d = draws.reshape(20000, 3, 8)
-    emp = torch.einsum("sne,snf->nef", d, d) / 20000
+    # Each empirical covariance entry of n Gaussian draws has the standard error
+    # sqrt((S_ii S_jj + S_ij^2) / n). Over the 3 x 8 x 8 entries, 5 standard errors leave
+    # margin for the largest of them (about 3.4 over 40 seeds), while a factor scaled by
+    # 1.1 or with its event axes swapped lands above 20.
+    var = ref.diagonal(dim1=-2, dim2=-1)
+    se = ((var[..., :, None] * var[..., None, :] + ref**2) / 20000).sqrt()
 
-    assert (emp - ref).abs().max() < 0.05
+    def worst(draws: Tensor) -> float:
+        d = draws.reshape(20000, 3, 8)
+        emp = torch.einsum("sne,snf->nef", d, d) / 20000
+
+        return ((emp - ref).abs() / se).max().item()
+
+    assert worst(draws) < 5
+
+    swapped = f.transpose(1, 2).reshape(f.shape)
+
+    for wrong in (FactorCov(1.1 * f), FactorCov(swapped)):
+        assert worst(wrong.sample(20000, generator=torch.Generator().manual_seed(0))) > 5
 
     # One z per draw for all inputs: equal factor rows give equal draws.
     assert torch.equal(draws[:, 0], draws[:, 1])
     assert torch.equal(cov.sample(20000, generator=torch.Generator().manual_seed(0)), draws)
+
+
+class _Largest(torch.utils._python_dispatch.TorchDispatchMode):
+    """The largest tensor any op makes, in entries."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.numel = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+
+        for t in out if isinstance(out, tuple | list) else (out,):
+            if isinstance(t, Tensor):
+                self.numel = max(self.numel, t.numel())
+
+        return out
+
+
+def test_factor_cov_sample_draws_normals_a_few_rows_at_a_time() -> None:
+    """A wide factor and many draws: no op makes all the normals at once."""
+
+    rank, n = 4096, 200
+    cov = FactorCov(torch.randn(1, 2, rank, dtype=F64))
+
+    with _Largest() as largest:
+        draws = cov.sample(n, generator=torch.Generator().manual_seed(0))
+
+    assert draws.shape == (n, 1, 2)
+    assert largest.numel <= 8 * rank
+
+
+class _PeakLive(torch.utils._python_dispatch.TorchDispatchMode):
+    """The most entries alive at once in new storages that ops make, freed or not."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.live: dict[int, int] = {}
+        self.peak = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+
+        for t in out if isinstance(out, tuple | list) else (out,):
+            ptr = t.untyped_storage().data_ptr() if isinstance(t, Tensor) else 0
+
+            if ptr and ptr not in self.live:
+                self.live[ptr] = t.untyped_storage().nbytes() // t.element_size()
+                weakref.finalize(t.untyped_storage(), self.live.pop, ptr, None)
+                self.peak = max(self.peak, sum(self.live.values()))
+
+        return out
+
+
+def test_factor_cov_sample_holds_one_copy_of_the_draws() -> None:
+    """A tall factor of low rank: the draws are the big tensor, and only one copy lives."""
+
+    n, event = 200, 5000
+    cov = FactorCov(torch.randn(1, event, 4, dtype=F64))
+
+    with _PeakLive() as mem:
+        draws = cov.sample(n, generator=torch.Generator().manual_seed(0))
+
+    assert draws.shape == (n, 1, event)
+    assert mem.peak <= n * event + 16 * event
+
+
+def test_factor_cov_sample_keeps_the_factor_gradient() -> None:
+    """By-hand fits stay differentiable: the draws are linear in the factor."""
+
+    fac = torch.randn(2, 3, 5, dtype=F64, requires_grad=True)
+    draws = FactorCov(fac).sample(20, generator=torch.Generator().manual_seed(4))
+    (grad,) = torch.autograd.grad(draws.sum(), fac)
+
+    z = torch.cat(
+        [
+            torch.randn(k, 5, generator=g, dtype=F64)
+            for g in [torch.Generator().manual_seed(4)]
+            for k in (8, 8, 4)
+        ]
+    )
+    want = z.sum(0).expand(2, 3, 5)
+
+    torch.testing.assert_close(grad, want)
+
+
+class _BackwardBytes(TorchDispatchMode):
+    """Bytes written by the ops a backward pass runs."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.bytes = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+
+        for t in out if isinstance(out, tuple | list) else (out,):
+            if isinstance(t, Tensor):
+                self.bytes += t.numel() * t.element_size()
+
+        return out
+
+
+def _backward_bytes(n: int) -> int:
+    fac = torch.randn(1, 64, 3, dtype=F64, requires_grad=True)
+    draws = FactorCov(fac).sample(n, generator=torch.Generator().manual_seed(5))
+
+    with _BackwardBytes() as mem:
+        draws.sum().backward()
+
+    return mem.bytes
+
+
+def test_factor_cov_zero_draws_keep_the_factor_in_the_graph() -> None:
+    """Zero draws of a differentiable factor: backward gives a zero gradient, no error."""
+
+    fac = torch.randn(2, 3, 5, dtype=F64, requires_grad=True)
+    draws = FactorCov(fac).sample(0, generator=torch.Generator().manual_seed(1))
+
+    assert draws.shape == (0, 2, 3)
+
+    (grad,) = torch.autograd.grad(draws.sum(), fac)
+
+    torch.testing.assert_close(grad, torch.zeros_like(fac))
+
+
+@pytest.mark.parametrize("requires_grad", [False, True])
+def test_factor_cov_sample_refuses_a_negative_draw_count(requires_grad: bool) -> None:
+    """A negative draw count raises on both paths, naming the value."""
+
+    fac = torch.randn(2, 3, 5, dtype=F64, requires_grad=requires_grad)
+
+    with pytest.raises(ValueError, match="-1"):
+        FactorCov(fac).sample(-1)
+
+
+def test_factor_cov_sample_backward_is_linear_in_draws() -> None:
+    """A differentiable factor: backward work grows with the draws, not their square."""
+
+    small, large = _backward_bytes(400), _backward_bytes(1600)
+
+    # Four times the draws: about four times the work (sixteen if quadratic).
+    assert large <= 6 * small
 
 
 def test_factor_cov_per_input_refuses_large_event() -> None:

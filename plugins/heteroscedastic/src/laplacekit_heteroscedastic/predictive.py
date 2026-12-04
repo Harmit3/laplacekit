@@ -1,28 +1,42 @@
-"""The predictive of a heteroscedastic Gaussian, for either likelihood.
+"""The predictives of the heteroscedastic likelihoods.
 
-`moments` takes the linearized outputs of a fit and returns the predictive mean, the
-epistemic variance from the weight posterior and the aleatoric variance from the
-likelihood's noise. `NoisyMean`, the default predictive of both likelihoods, is a Normal
-with that mean and the sum of the two variances.
+`moments` takes the linearized outputs of a Gaussian fit and returns the predictive mean,
+the epistemic variance from the weight posterior and the aleatoric variance from the
+likelihood's noise. `NoisyMean`, the default predictive of both Gaussian likelihoods, is a
+Normal with that mean and the sum of the two variances. `NoisyMC`, the default predictive
+of `NoisyCategorical`, draws both the output noise and the logit noise.
 """
 
 import math
+import warnings
+from collections.abc import Iterator
 from typing import cast
 
 import torch
 from torch import Tensor
+from torch.distributions import Categorical as TorchCategorical
 from torch.distributions import Distribution, Normal
 
 from laplacekit.core import (
     CapabilityError,
+    FactorCov,
     Likelihood,
+    OutputCov,
     OutputGaussian,
+    SampleCov,
     pytree,
+    spawn_generator,
+    static,
 )
+from laplacekit_heteroscedastic.categorical import NoisyCategorical
 from laplacekit_heteroscedastic.mean_variance import MeanVarianceGaussian
 from laplacekit_heteroscedastic.natural import NaturalGaussian, _moments
 
-__all__ = ["Moments", "NoisyMean", "moments"]
+__all__ = ["Moments", "NoisyMC", "NoisyMean", "moments"]
+
+# `NoisyMC` holds at most this many draws of the outputs at a time, as core's `MC` does,
+# and draws a `FactorCov`'s normals in chunks of this many rows, as its `sample` does.
+_DRAW_CHUNK = 8
 
 
 @pytree
@@ -167,3 +181,216 @@ class NoisyMean:
         m = moments(lik, out)
 
         return Normal(m.mean, (m.epistemic + m.aleatoric).sqrt())
+
+
+def _output_draws(cov: OutputCov, n_samples: int, gen: torch.Generator) -> Iterator[Tensor]:
+    """Draws of `cov`, at most `_DRAW_CHUNK` at a time, each `[k, N, ...]`.
+
+    A `SampleCov` gathers a random choice of its stored draws chunk by chunk, and a
+    `FactorCov` multiplies its factor into one chunk of normals at a time. Any other
+    covariance draws all at once through its `sample`, and the draws are split. `gen`
+    feeds nothing else between chunks, so the draws are those of
+    `cov.sample(n_samples, generator=gen)` when core's `sample` draws its normals in the
+    same chunks of `_DRAW_CHUNK` rows (after laplacekit 1.3.0).
+    """
+
+    # Exact types: a subclass may override `sample`, so it draws through its own.
+    if type(cov) is SampleCov:
+        draws = cov.draws
+        idx = torch.randperm(draws.shape[0], generator=gen, device=gen.device)[:n_samples]
+
+        return (draws[i] for i in idx.to(draws.device).split(_DRAW_CHUNK))
+
+    if type(cov) is FactorCov:
+        return _factor_draws(cov.factor, n_samples, gen)
+
+    return iter(cov.sample(n_samples, generator=gen).split(_DRAW_CHUNK))
+
+
+def _factor_draws(fac: Tensor, n_samples: int, gen: torch.Generator) -> Iterator[Tensor]:
+    """Draws $F z$, one chunk of `_DRAW_CHUNK` rows of normals at a time: the rank can be large.
+
+    The normals come in the factor's dtype, and the product runs in at least float32, even
+    under autocast, so a half-precision factor near its dtype's maximum doesn't overflow.
+    """
+
+    dtype = fac.dtype
+    compute = torch.promote_types(dtype, torch.float32)
+    fac = fac.to(compute)
+
+    for a in range(0, n_samples, _DRAW_CHUNK):
+        k = min(_DRAW_CHUNK, n_samples - a)
+        z = torch.randn(k, fac.shape[-1], generator=gen, dtype=dtype, device=gen.device)
+
+        # Autocast would run the product in half precision again, so it is off here.
+        with torch.autocast(fac.device.type, enabled=False):
+            draw = torch.einsum("...r,sr->s...", fac, z.to(fac.device, compute))
+
+        # Free the normals before yielding, so they don't live into the next chunk.
+        del z
+
+        yield draw
+
+
+@pytree
+class NoisyMC:
+    r"""The default predictive of `NoisyCategorical`: output draws plus logit noise.
+
+    `lk.predict(post, x)` uses it for a `NoisyCategorical` fit. Pass it to `lk.Linearized`
+    to set the number of draws:
+
+    ```python
+    method = lk.Linearized(link=lk.heteroscedastic.NoisyMC(500), n_samples=500)
+    probs = lk.predict(post, x, method).probs
+    ```
+
+    Draw $s$ takes the mean logits from the output Gaussian, $\mu_s = \bar\mu + \delta_s$,
+    and one fresh $\varepsilon_s \sim \mathcal{N}(0, I)$, independent between examples and
+    positions:
+
+    $$\hat p = \frac1S \sum_{s=1}^S \operatorname{softmax}(\mu_s + \sigma \odot \varepsilon_s).$$
+
+    This is an unbiased estimate of the softmax averaged over
+    $\mathcal{N}(\bar\mu, \Sigma_\mu + \operatorname{diag} \sigma^2)$, where $\Sigma_\mu$ is
+    the output covariance of the mean logits. $\sigma$ comes from the log-variances of the
+    output mean, never from the draws, so the posterior of a noise head left in the fitted
+    subset does not reach it. $\log \sigma^2$ is clamped from above as in
+    `NoisyCategorical.distribution`.
+
+    Sampled outputs (`lk.core.SampleCov`) and factored ones (`lk.core.FactorCov`) are
+    drawn at most 8 at a time. Without gradients, memory does not grow with `n_samples`;
+    with gradients, autograd keeps each chunk's results until backward. Any other output
+    covariance is drawn all at once, as in core's `MC` link. The computation runs in the
+    outputs' dtype, float32 for half precision, and averages the probabilities in log
+    space, so tiny ones stay finite.
+
+    Sampled outputs with fewer than `n_samples` draws raise `ValueError`: pass as many to
+    `lk.Linearized`, as in `lk.Linearized(link=NoisyMC(100), n_samples=100)`, or lower
+    `n_samples` on the link. Draws that move the log-variances but never the mean logits
+    give a `UserWarning`, and the prediction has no epistemic part. A fit whose subset
+    holds the noise head but misses the mean head does this: a subset that names the noise
+    head, or `lk.subsets.last_layer` on laplacekit 1.3.0 when the noise head runs last.
+    Name the mean head instead, as in `subset=lk.subsets.named("head.mean.*")`. The link
+    can't see the subset, so a fit of both heads whose mean logits don't move (a bias-free
+    mean head on all-zero features, say) warns too.
+
+    Args:
+        n_samples: The number of draws $S$. When the outputs are sampled, they must hold
+            at least that many: `lk.Linearized(n_samples=...)` sets how many.
+    """
+
+    n_samples: int = static(default=100)
+
+    def __post_init__(self) -> None:
+        if self.n_samples < 1:
+            raise ValueError(f"NoisyMC needs n_samples >= 1, got {self.n_samples}")
+
+    def supports(self, lik: Likelihood, f_mu: Tensor, /) -> bool:
+        """True for a `NoisyCategorical`.
+
+        Args:
+            lik: The fit's likelihood.
+            f_mu: The output mean. It is not used.
+
+        Returns:
+            Whether `lik` is a `NoisyCategorical`.
+        """
+
+        return isinstance(lik, NoisyCategorical)
+
+    def __call__(
+        self,
+        lik: Likelihood,
+        out: OutputGaussian,
+        /,
+        *,
+        generator: torch.Generator | None = None,
+    ) -> Distribution:
+        r"""The softmax averaged over output draws and logit noise.
+
+        Args:
+            lik: A `NoisyCategorical`.
+            out: The Gaussian over the outputs $[\mu, \log \sigma^2]$.
+            generator: The source of the draws, on any device. `None` means torch's global
+                RNG.
+
+        Returns:
+            A torch `Categorical` with the classes on the last axis, batch shape
+            `[N, *positions]`.
+
+        Raises:
+            CapabilityError: `lik` is not a `NoisyCategorical`.
+            StructureError: The output mean is not shaped as `check_outputs` needs.
+            ValueError: The outputs are a `SampleCov` with fewer than `n_samples` draws.
+
+        Warns:
+            UserWarning: The draws move the log-variances but never the mean logits, as
+                when the fitted subset holds the noise head and misses the mean head.
+        """
+
+        if not isinstance(lik, NoisyCategorical):
+            raise CapabilityError(
+                f"NoisyMC needs a NoisyCategorical likelihood, got {type(lik).__name__}"
+            )
+
+        f = cast(Tensor, out.mean)
+        mean, sigma = lik._halves(f)
+        self._check_draws(out.cov)
+
+        # The class axis of a chunk of draws [k, N, ...].
+        axis = lik.class_dim % f.ndim + 1
+        # The output draws and the logit noise come from separate generators, so the
+        # output draws are those of `out.cov.sample` with the first.
+        gen = spawn_generator(generator, device=f.device)
+        noise_gen = spawn_generator(generator, device=f.device)
+
+        # Log-probabilities combined in log space, so tiny ones don't underflow to zero.
+        total = torch.full_like(mean, -math.inf)
+        count = 0
+        moved = torch.zeros((), dtype=torch.bool, device=f.device)
+        noise_moved = torch.zeros((), dtype=torch.bool, device=f.device)
+
+        for chunk in _output_draws(out.cov, self.n_samples, gen):
+            halves = chunk.chunk(2, axis)
+            delta = halves[0].to(mean.dtype).movedim(axis, -1)
+            moved = moved | (delta != 0).any()
+            noise_moved = noise_moved | (halves[1] != 0).any()
+
+            eps = torch.randn(
+                delta.shape, generator=noise_gen, dtype=mean.dtype, device=noise_gen.device
+            )
+            logits = mean + delta + sigma * eps.to(f.device)
+            chunk_total = torch.log_softmax(logits, -1).logsumexp(0)
+            total = torch.logaddexp(total, chunk_total)
+            count += delta.shape[0]
+
+        # Draws that move the log-variances but never the mean logits usually come from a
+        # fit of the noise head alone. The link can't see the subset: a fit of both heads
+        # whose mean logits don't move (a bias-free mean head on all-zero features, say)
+        # looks the same, so this warns rather than refuses.
+        if not moved and noise_moved:
+            warnings.warn(
+                "NoisyMC: the posterior moves the log-variances but never the mean logits, "
+                "so the prediction has no epistemic part. Most likely the fitted subset holds "
+                "the noise head and misses the mean head; lk.subsets.last_layer on laplacekit "
+                "1.3.0 takes the module that runs last, which may be the noise head. Fit with "
+                'the mean head named, subset=lk.subsets.named("<head>.mean.*")',
+                UserWarning,
+                stacklevel=2,
+            )
+
+        return TorchCategorical(logits=total - math.log(count))
+
+    def _check_draws(self, cov: OutputCov) -> None:
+        """Refuse a `SampleCov` with fewer than `n_samples` draws, naming the fix."""
+
+        if type(cov) is not SampleCov or cov.draws.shape[0] >= self.n_samples:
+            return
+
+        n, s = self.n_samples, cov.draws.shape[0]
+
+        raise ValueError(
+            f"NoisyMC(n_samples={n}) needs at least {n} output draws, but the sampled outputs "
+            f"hold {s}; pass lk.Linearized(link=NoisyMC(n_samples={n}), n_samples={n}), or "
+            f"a lower n_samples on NoisyMC"
+        )

@@ -2450,6 +2450,27 @@ def test_mc_link_memory_flat_in_draws(kind: str, which: str) -> None:
     assert largest.numel <= lk.predictive._DRAW_CHUNK * mu.numel()
 
 
+def test_mc_link_factor_normals_flat_in_draws() -> None:
+    """A wide `FactorCov`: at most `_DRAW_CHUNK` rows of normals exist at once."""
+
+    rank = 4096
+    g = torch.Generator().manual_seed(0)
+    mu = torch.randn(1, C, generator=g, dtype=F64)  # one input: the factor is small
+    cov = core.FactorCov(torch.randn(1, C, rank, generator=g, dtype=F64) / rank**0.5)
+    out = core.OutputGaussian(mu, cov)
+
+    with _Largest() as largest:
+        d = MC(n_samples=37)(Categorical(), out, generator=torch.Generator().manual_seed(3))
+
+    assert largest.numel <= lk.predictive._DRAW_CHUNK * rank
+
+    # The same random numbers as `cov.sample`.
+    gen = core.spawn_generator(torch.Generator().manual_seed(3))
+    f = mu + cov.sample(37, generator=gen)
+
+    torch.testing.assert_close(d.probs, torch.softmax(f, -1).mean(0))
+
+
 def test_weight_samples_memory_flat_in_draws(monkeypatch) -> None:
     """`WeightSamples` takes the softmax of at most `_DRAW_CHUNK` forward passes at once."""
 
@@ -2502,14 +2523,28 @@ def test_has_sample_average_wins_over_the_builtin_categorical(monkeypatch) -> No
 
     cats: list[int] = []
     cat = torch.cat
+    sample = core.FactorCov.sample
+    inside: list[bool] = []
 
     def counted(*args, **kwargs):
-        cats.append(1)
+        if not inside:  # `FactorCov.sample` joins its own chunks of normals
+            cats.append(1)
+
         return cat(*args, **kwargs)
 
+    def sampled(self, *args, **kwargs):
+        inside.append(True)
+
+        try:
+            return sample(self, *args, **kwargs)
+        finally:
+            inside.pop()
+
     monkeypatch.setattr(torch, "cat", counted)
+    monkeypatch.setattr(core.FactorCov, "sample", sampled)
     d = MC(n_samples=s)(lik, out, generator=torch.Generator().manual_seed(3))
     monkeypatch.setattr(torch, "cat", cat)
+    monkeypatch.setattr(core.FactorCov, "sample", sample)
 
     # All draws at once, built once (no chunks joined), averaged by the subclass: the
     # softmax of the mean logits.

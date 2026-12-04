@@ -18,10 +18,11 @@ built on a plugin system. Stable (1.x).
 - `plugins/`: separate plugin packages in the uv workspace, depending only on
   the public API. First-party: `laplacekit-transformers`, `laplacekit-diffusers`,
   `laplacekit-subnet` (subnetwork selection), `laplacekit-heteroscedastic`
-  (heteroscedastic regression), `laplacekit-reward` (reward models on preference
-  pairs), `laplacekit-gp` (GP methods for function-space Laplace) and
-  `laplacekit-marglik` (marginal-likelihood training). They install through the
-  extras `laplacekit[transformers]`, `laplacekit[diffusers]`, `laplacekit[subnet]`,
+  (heteroscedastic regression and classification), `laplacekit-reward` (reward
+  models on preference pairs), `laplacekit-gp` (GP methods for function-space
+  Laplace) and `laplacekit-marglik` (marginal-likelihood training). They install
+  through the extras `laplacekit[transformers]`, `laplacekit[diffusers]`,
+  `laplacekit[subnet]`,
   `laplacekit[heteroscedastic]`, `laplacekit[reward]`, `laplacekit[gp]` and
   `laplacekit[marglik]`, and code reaches them as the lazy aliases
   `lk.transformers`, `lk.diffusers`, `lk.subnet`, `lk.heteroscedastic`,

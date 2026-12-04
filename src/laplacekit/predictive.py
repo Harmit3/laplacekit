@@ -73,7 +73,10 @@ __all__ = [
 ]
 
 # Sampling predictives average this many draws of the outputs at a time; a
-# `HasSampleAverage` likelihood gets all of them at once.
+# `HasSampleAverage` likelihood gets all of them at once. It equals the chunk in which
+# `FactorCov.sample` draws its normals, so the MC link matches `sample`'s draws.
+# Core's `_FACTOR_DRAW_CHUNK` must equal it: test_mc_link_chunked_matches_unchunked and
+# test_mc_link_factor_normals_flat_in_draws in tests/test_predictive.py check that.
 _DRAW_CHUNK = 8
 
 
@@ -193,19 +196,32 @@ def _noise_chunks(
         return (cov.draws[i].reshape(len(i), *shape) for i in idx.split(_DRAW_CHUNK))
 
     if type(cov) is FactorCov:
-        # FactorCov.sample's draw: one standard normal per draw and factor column.
-        fac = cov.factor
-        z = torch.randn(n_samples, fac.shape[-1], generator=gen, dtype=fac.dtype, device=gen.device)
-        z = z.to(fac.device)
-
-        return (
-            torch.einsum("...r,sr->s...", fac, zi).reshape(len(zi), *shape)
-            for zi in z.split(_DRAW_CHUNK)
-        )
+        return _factor_chunks(cov.factor, n_samples, shape, gen)
 
     noise = cov.sample(n_samples, generator=gen)
 
     return iter(noise.reshape(n_samples, *shape).split(_DRAW_CHUNK))
+
+
+def _factor_chunks(
+    fac: Tensor, n_samples: int, shape: torch.Size, gen: torch.Generator
+) -> Iterator[Tensor]:
+    """`FactorCov.sample`'s draws, `_DRAW_CHUNK` at a time, with its random numbers.
+
+    `sample` draws one standard normal per draw and factor column, `_DRAW_CHUNK` rows
+    at a time (the rank can be large), so this draws the same rows in the same calls.
+    """
+
+    for a in range(0, n_samples, _DRAW_CHUNK):
+        k = min(_DRAW_CHUNK, n_samples - a)
+        z = torch.randn(k, fac.shape[-1], generator=gen, dtype=fac.dtype, device=gen.device)
+
+        draw = torch.einsum("...r,sr->s...", fac, z.to(fac.device)).reshape(k, *shape)
+
+        # Free the normals before yielding, so they don't live into the next chunk.
+        del z
+
+        yield draw
 
 
 def _check_distribution(lik: Likelihood, what: str) -> None:

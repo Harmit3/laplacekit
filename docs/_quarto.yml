@@ -270,7 +270,7 @@ quartodoc:
           signature_name: short
           include_imports: true
           exclude: [lk, plugin]
-    - subtitle: Heteroscedastic regression
+    - subtitle: Heteroscedastic regression and classification
       desc: The `laplacekit-heteroscedastic` plugin, reached as `lk.heteroscedastic`.
       contents:
         - name: laplacekit_heteroscedastic

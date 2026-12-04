@@ -57,7 +57,7 @@
     url: https://arxiv.org/abs/2010.14689
 
 - title: laplacekit-heteroscedastic
-  description: Heteroscedastic regression with a Gaussian likelihood in natural parameters.
+  description: Heteroscedastic regression with a Gaussian likelihood in natural parameters, and classification with noisy logits.
   categories: [Likelihood]
   kind: first-party
   extra: heteroscedastic

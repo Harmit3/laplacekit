@@ -67,6 +67,13 @@ def _home(generator: torch.Generator | None) -> torch.device:
 
 # --- output-space Gaussians ----------------------------------------------------------
 
+# `FactorCov.sample` draws its normals this many rows at a time, so a wide factor never
+# needs all of them at once. The MC link of `laplacekit.predictive` (and plugins that
+# mirror it) draw in the same chunks to match `sample`'s random numbers.
+# `laplacekit.predictive._DRAW_CHUNK` must equal it: test_mc_link_chunked_matches_unchunked
+# and test_mc_link_factor_normals_flat_in_draws in tests/test_predictive.py check that.
+_FACTOR_DRAW_CHUNK = 8
+
 
 class OutputCov(Protocol):
     r"""Covariance of model outputs for a batch of inputs, never formed as an $NE \times NE$ matrix.
@@ -317,15 +324,47 @@ class FactorCov:
 
         Returns:
             The draws, `[n_samples, *mean.shape]`.
+
+        Raises:
+            ValueError: `n_samples` is negative.
         """
 
-        r = self.factor.shape[-1]
+        if n_samples < 0:
+            raise ValueError(f"FactorCov.sample needs n_samples >= 0, got {n_samples}")
 
         fac = self.factor
-        z = torch.randn(n_samples, r, generator=generator, dtype=fac.dtype, device=_home(generator))
-        z = z.to(fac.device)
+        r = fac.shape[-1]
 
-        return torch.einsum("...r,sr->s...", self.factor, z)
+        # Under autograd, in-place writes into one buffer would each copy the whole output
+        # gradient in backward; concatenating keeps backward linear in the draws.
+        tracked = torch.is_grad_enabled() and fac.requires_grad
+        draws = fac.new_empty(0) if tracked else fac.new_empty(n_samples, *fac.shape[:-1])
+        chunks = []
+
+        # At most `_FACTOR_DRAW_CHUNK` rows of normals at a time: the rank can be large.
+        for a in range(0, n_samples, _FACTOR_DRAW_CHUNK):
+            k = min(_FACTOR_DRAW_CHUNK, n_samples - a)
+            z = torch.randn(k, r, generator=generator, dtype=fac.dtype, device=_home(generator))
+            chunk = torch.einsum("...r,sr->s...", fac, z.to(fac.device))
+
+            # Free this chunk's normals before the next `randn` allocates its own.
+            del z
+
+            # Without autograd, one buffer filled in place: no second, concatenated copy.
+            if tracked:
+                chunks.append(chunk)
+            else:
+                draws[a : a + k] = chunk
+                del chunk
+
+        if tracked:
+            # Zero draws: project zero normals, so the empty result stays in the graph.
+            if not chunks:
+                return torch.einsum("...r,sr->s...", fac, fac.new_zeros(0, r))
+
+            return torch.cat(chunks)
+
+        return draws
 
     def per_input(self) -> Tensor:
         r"""$F F^\top$ per input, `[N, E, E]`.
