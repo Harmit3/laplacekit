@@ -2032,8 +2032,10 @@ def _from_log_prob_lik() -> object:
         _Toy(lambda f: Normal(f, 1.0)),
         _Toy(lambda f: torch.distributions.OneHotCategorical(logits=f)),
         _from_log_prob_lik(),
+        # An unsupported distribution is refused before its batch shape is checked.
+        _Toy(lambda f: Normal(f.flatten(), 1.0)),
     ],
-    ids=["normal", "one-hot", "from-log-prob"],
+    ids=["normal", "one-hot", "from-log-prob", "normal-other-batch"],
 )
 def test_entropies_refuses_other_distributions(lik: object) -> None:
     with pytest.raises(CapabilityError, match="torch Categorical or Bernoulli") as err:

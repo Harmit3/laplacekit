@@ -1295,7 +1295,9 @@ def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
     `Categorical`, with the classes on the last axis, or a torch `Bernoulli`, which gives a
     binary entropy per output entry. The built-in `Categorical` and `Bernoulli` are such
     likelihoods. A likelihood whose distribution averages over its own noise puts that noise in
-    the aleatoric part.
+    the aleatoric part. An error the likelihood raises while it builds its distribution
+    reaches the caller unchanged; an unsupported distribution is refused before its batch
+    shape is checked.
 
     Args:
         likelihood: A likelihood with a `distribution`, such as `Categorical` or `Bernoulli`.
@@ -1339,6 +1341,13 @@ def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
     while isinstance(d, Independent):
         d = d.base_dist
 
+    if not isinstance(d, (_TorchCategorical, _TorchBernoulli)):
+        raise CapabilityError(
+            f"entropies needs a likelihood whose distribution is a torch Categorical or "
+            f"Bernoulli, not {type(likelihood).__name__} (its distribution is a "
+            f"{type(d).__name__})."
+        )
+
     n_draws = f.shape[0] * f.shape[1]
 
     if d.batch_shape[:1] != (n_draws,):
@@ -1353,17 +1362,10 @@ def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
         logp = cast(Tensor, d.logits)
         impossible = cast(Tensor, d.probs) == 0
 
-    elif isinstance(d, _TorchBernoulli):
+    else:
         logits, probs = cast(Tensor, d.logits), cast(Tensor, d.probs)
         logp = torch.stack([F.logsigmoid(logits), F.logsigmoid(-logits)], dim=-1)
         impossible = torch.stack([probs == 0, probs == 1], dim=-1)
-
-    else:
-        raise CapabilityError(
-            f"entropies needs a likelihood whose distribution is a torch Categorical or "
-            f"Bernoulli, not {type(likelihood).__name__} (its distribution is a "
-            f"{type(d).__name__})."
-        )
 
     # A distribution built from probabilities clamps them into [eps, 1 - eps] in `logits`.
     # Masking the zeros and normalizing again gives an impossible class no entropy.
