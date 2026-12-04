@@ -2256,6 +2256,36 @@ def test_entropies_near_saturated_logits_match_float64(dtype: torch.dtype) -> No
         _assert_split_f64(got, ref, _LOGIT_ATOL[dtype])
 
 
+def test_entropies_keep_probabilities_that_underflow_in_float16() -> None:
+    """A logits-built probability that rounds to 0 in float16 still counts.
+
+    999 classes at logit -20 each have probability 2e-9, below float16's smallest
+    subnormal (6e-8), yet together they carry about 4.3e-5 nats.
+    """
+
+    f = torch.full((1, N, 1000), -20.0)
+    f[..., 0] = 0.0
+
+    got = lk.predictive.entropies(Categorical(), f.half())
+
+    # Atol: the float32 computation rounds log(1 + 2e-6) to a step of 1.2e-7 near 1, which
+    # leaves about 1.5e-7 (the same as a float32 input); the float16 step at 4.3e-5 is 6e-8.
+    _assert_split_f64(got, f.double().log_softmax(-1), 3e-7)
+
+
+def test_entropies_keep_bernoulli_probabilities_that_underflow_in_float16() -> None:
+    """Logit -20: p = 2e-9 rounds to 0 in float16, but the entropy (4.3e-8) does not."""
+
+    f = torch.full((1, N, 2), -20.0)
+
+    got = lk.predictive.entropies(Bernoulli(), f.half())
+
+    # The float64 entropy, rounded once to float16 (5.96e-8, the smallest subnormal).
+    total, aleatoric, _ = _split_by_hand(_binary_logp(f.double()))
+    assert (got.total == total.half()).all() and (got.total > 0).all()
+    assert (got.aleatoric == aleatoric.half()).all()
+
+
 # Gradients: saturated logits make a probability exactly 0 or 1, where log and log1p have
 # infinite slopes; the gradient of the entropies must stay finite.
 

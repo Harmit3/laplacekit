@@ -1376,10 +1376,17 @@ def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
     # logit of 10 apart from saturation. torch types `logits` and `probs` as lazy properties;
     # on an instance they are tensors.
     logits = cast(Tensor, d.logits)
+    probs = cast(Tensor, d.probs)
     logits = logits.float() if logits.dtype in (torch.float16, torch.bfloat16) else logits
-    zero = cast(Tensor, d.probs) == 0
+    explained = logits.softmax(-1) if isinstance(d, _TorchCategorical) else logits.sigmoid()
 
-    # A probability of exactly 0 adds no entropy, so one-hot probabilities give 0.
+    # A zero in `probs` adds no entropy (one-hot probabilities give 0) only when the logits
+    # don't explain it: their probability is at least the smallest positive value of `probs`'
+    # dtype. A logits-built probability that underflowed is below that and keeps its logit; a
+    # probability-built zero has a clamped logit near log(eps), far above it.
+    info = torch.finfo(probs.dtype)
+    zero = (probs == 0) & (explained >= info.smallest_normal * info.eps)
+
     if isinstance(d, _TorchCategorical):
         logp = logits.masked_fill(zero, -math.inf).log_softmax(-1)
 
