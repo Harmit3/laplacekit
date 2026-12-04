@@ -214,7 +214,12 @@ def _factor_draws(fac: Tensor, n_samples: int, gen: torch.Generator) -> Iterator
         k = min(_DRAW_CHUNK, n_samples - a)
         z = torch.randn(k, fac.shape[-1], generator=gen, dtype=fac.dtype, device=gen.device)
 
-        yield torch.einsum("...r,sr->s...", fac, z.to(fac.device))
+        draw = torch.einsum("...r,sr->s...", fac, z.to(fac.device))
+
+        # Free the normals before yielding, so they don't live into the next chunk.
+        del z
+
+        yield draw
 
 
 @pytree
