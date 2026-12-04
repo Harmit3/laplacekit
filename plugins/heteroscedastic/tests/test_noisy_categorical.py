@@ -6,7 +6,6 @@ predictions average the softmax over logit noise; their references are Gauss-Her
 quadrature (two classes) and brute-force sampling.
 """
 
-import dataclasses
 import io
 import math
 
@@ -14,6 +13,7 @@ import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
+from heteroscedastic_gates import NEEDS_CONNECTIVITY, NEEDS_ENTROPIES
 from laplacekit_heteroscedastic import NoisyCategorical, NoisyHead
 from torch import nn
 from torch.func import functional_call, hessian, jacrev
@@ -31,37 +31,6 @@ from laplacekit.core import (
     HasTargetCheck,
     HasTargetMask,
     StructureError,
-    pytree,
-)
-
-CONNECTIVITY = "informed" in {f.name for f in dataclasses.fields(lk.core.Capabilities)}
-
-
-@pytree
-class _Toy:
-    """A likelihood whose distribution is a torch `Categorical`, to probe `entropies`."""
-
-    def log_prob(self, f: torch.Tensor, y: torch.Tensor, /) -> torch.Tensor:
-        return self.distribution(f).log_prob(y)
-
-    def distribution(self, f: torch.Tensor, /) -> torch.distributions.Categorical:
-        return torch.distributions.Categorical(logits=f)
-
-
-def _entropies_reads_distribution() -> bool:
-    """False on cores whose `entropies` knows only the built-in likelihoods (1.3.0)."""
-
-    try:
-        lk.predictive.entropies(_Toy(), torch.zeros(1, 1, 2))
-    except CapabilityError:
-        return False
-
-    return True
-
-
-ENTROPIES = _entropies_reads_distribution()
-NEEDS_ENTROPIES = pytest.mark.skipif(
-    not ENTROPIES, reason="lk.predictive.entropies on this core does not read a distribution"
 )
 
 DT = torch.float64
@@ -503,9 +472,7 @@ def test_default_subset_with_noisy_head(kind):
     assert any(leaf.abs().max() > 0 for leaf in _leaves(post))
 
 
-@pytest.mark.skipif(
-    not CONNECTIVITY, reason="last_layer on laplacekit 1.3.0 takes the module that runs last"
-)
+@NEEDS_CONNECTIVITY
 def test_default_subset_is_mean_head():
     torch.manual_seed(0)
     model = NoiseLast().to(DT)
@@ -946,6 +913,18 @@ def test_noisy_log_prob_checks_targets():
 
     with pytest.raises(ValueError, match="NoisyCategorical"):
         NoisyCategorical().noisy_log_prob(f, y + 0.7)
+
+
+@pytest.mark.parametrize("label", [VOID, C, -1])
+def test_noisy_log_prob_refuses_labels_out_of_range(label):
+    f = torch.randn(N, 2 * C, HW, HW, generator=torch.Generator().manual_seed(16), dtype=DT)
+    _, y = _data()
+    y = torch.where(y == VOID, 0, y)
+    y[1, 2, 3] = label
+
+    # Without ignore_index, a void label is out of range, and the error names the fix.
+    with pytest.raises(ValueError, match="ignore_index="):
+        NoisyCategorical(class_dim=1).noisy_log_prob(f, y)
 
 
 def test_noisy_log_prob_memory_flat_in_noise():

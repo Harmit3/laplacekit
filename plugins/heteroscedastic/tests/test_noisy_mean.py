@@ -3,10 +3,9 @@
 The parity with laplace-torch is in `tests/parity/test_parity_plugins.py`.
 """
 
-import dataclasses
-
 import pytest
 import torch
+from heteroscedastic_gates import NEEDS_CONNECTIVITY
 from laplacekit_heteroscedastic import (
     MeanVarianceGaussian,
     Moments,
@@ -31,7 +30,6 @@ from laplacekit.testing import check_link
 
 DT = torch.float64
 PREC = 1.0
-CONNECTIVITY = "informed" in {f.name for f in dataclasses.fields(lk.core.Capabilities)}
 
 
 def _data(n: int = 30, seed: int = 1) -> tuple[torch.Tensor, torch.Tensor]:
@@ -220,9 +218,7 @@ def test_mean_variance_variance_head_only_equals_prior():
         torch.testing.assert_close(prec, PREC * torch.eye(prec.shape[0], dtype=DT))
 
 
-@pytest.mark.skipif(
-    not CONNECTIVITY, reason="last_layer on laplacekit 1.3.0 takes the module that runs last"
-)
+@NEEDS_CONNECTIVITY
 def test_mean_variance_default_subset_is_mean_head():
     """The variance head runs last, but `log_prob` detaches it, so `last_layer` skips it."""
 

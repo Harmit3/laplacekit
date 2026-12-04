@@ -166,25 +166,39 @@ class NoisyCategorical:
 
     so the noise half is never read, and the output Hessian $H$ is zero on it. The
     posterior is that of `lk.Categorical` on the mean head, and the noise enters only in
-    predictions. Keep the noise head out of `subset=`: the data gives it no curvature.
+    predictions.
+
+    Keep the noise head out of the fitted subset. The data gives it no curvature, so its
+    weights would be drawn from the prior. That prior noise then reaches
+    $\log \sigma^2$ in `lk.sample_outputs`, `lk.predictive.entropies` and
+    `lk.WeightSamples`, and inflates the epistemic part. `NoisyMC` reads $\sigma$ from
+    the output mean, so it is not affected. The default subset, `last_layer`, takes the
+    mean head alone. To fit more, list the parts without the noise head, as in
+    `subset=lk.subsets.named("body.*", "head.mean.*")`.
+
     Give the noise head a low initial bias, such as
     `nn.init.constant_(head.noise.bias, -5.0)`, so that before training it adds almost no
-    noise.
+    noise. Its gradient is then small: Adam copes, plain SGD moves it slowly.
 
     `lk.predictive.entropies(lik, f)` splits the predictive entropy of output draws `f`
     into an aleatoric part, which holds the logit noise, and an epistemic part. It needs a
     laplacekit core newer than 1.3.0, whose `entropies` refuses this likelihood.
+    `entropies` splits a plain `lk.Categorical` fit too. The noise head adds only the noise
+    that the mean head can't represent, which happens with a simple mean head, such as a
+    linear layer on the inputs. The noise head is a point estimate, so off the data it can
+    predict a large $\sigma$, which moves entropy from the epistemic part to the aleatoric
+    one.
 
     Targets are class indices shaped like the outputs without the class axis.
     `ignore_index` leaves out the positions with that label, such as the void pixels
     (255) of a segmentation map, from the fit and every curvature.
 
-    Each example's event has $2C$ entries per position, so the exact curvatures work only
-    while $C$ times the number of positions is at most 2048. Exact `DiagGGN` spends half its passes
-    on the noise half, where the Hessian is zero. Larger outputs get a sampled GGN by
-    default. The likelihood always counts as one that can mask positions, so
-    `lk.objectives` runs an extra forward pass per batch, and KFAC refuses it. Use
-    `DiagGGN` or `DenseGGN`.
+    Each example's event has $2C$ entries per position. Exact `DenseGGN` builds a dense
+    output Hessian, so it stops once $C$ times the number of positions exceeds 2048. Exact
+    `DiagGGN` works beyond that, at one pass per output entry, and spends half of them on
+    the noise half, where the Hessian is zero. Larger outputs get a sampled GGN by default.
+    The likelihood always counts as one that can mask positions, so `lk.objectives` runs
+    an extra forward pass per batch, and KFAC refuses it. Use `DiagGGN` or `DenseGGN`.
 
     Args:
         class_dim: The class axis of the outputs. Use 1 for a segmentation map
@@ -502,6 +516,22 @@ class NoisyCategorical:
 
         return TorchCategorical(logits=total.log())
 
+    def _check_label_range(self, index: Tensor, n_classes: int) -> None:
+        """Raise `ValueError` for a label outside `[0, C)`, naming `ignore_index=`."""
+
+        bad = (index < 0) | (index >= n_classes)
+
+        if not bad.any():
+            return
+
+        label = int(index[bad][0])
+
+        raise ValueError(
+            f"NoisyCategorical.noisy_log_prob got label {label}, outside the {n_classes} "
+            f"classes [0, {n_classes}); if {label} marks positions to leave out, such as "
+            f"void pixels, pass NoisyCategorical(ignore_index={label})"
+        )
+
     def noisy_log_prob(
         self, f: Outputs, y: Targets, /, *, generator: torch.Generator | None = None
     ) -> Tensor:
@@ -510,13 +540,16 @@ class NoisyCategorical:
         Train the noise head with it, the mean head and body fixed:
 
         ```python
+        model.requires_grad_(False)
+        head.noise.requires_grad_(True)
         opt = torch.optim.Adam(head.noise.parameters())  # the noise head only
         loss = -lik.noisy_log_prob(model(x), y)[y != 255].mean()  # void pixels left out
         ```
 
         Without `ignore_index`, take the plain `.mean()`. Hand the optimizer
         `head.noise.parameters()` only: training anything more moves the mean away from
-        the mode the fit assumes.
+        the mode the fit assumes. Freezing the rest spares the backward pass through the
+        body, and the later `lk.laplace` fit still takes the mean head.
 
         $\hat p$ is the softmax averaged over `n_noise` draws, as in `distribution`, but
         the draws are new on every call and independent between examples and positions.
@@ -535,7 +568,8 @@ class NoisyCategorical:
             dtype (float32 for half precision).
 
         Raises:
-            ValueError: `y` is not integer class indices.
+            ValueError: `y` is not integer class indices, or holds a label outside the
+                $C$ classes that is not `ignore_index`.
             StructureError: $f$ is not shaped as `check_outputs` needs, or `y` is not
                 shaped like $f$ without the class axis.
         """
@@ -544,8 +578,9 @@ class NoisyCategorical:
         mean, sigma = self._halves(f)
         self._check_target_shape(mean, f, y)
 
-        g = spawn_generator(generator, device=mean.device)
         index = cast(Tensor, self.valid_targets(y)).long().unsqueeze(-1)
+        self._check_label_range(index, mean.shape[-1])
+        g = spawn_generator(generator, device=mean.device)
 
         def at_targets(logits: Tensor) -> Tensor:
             return torch.log_softmax(logits, -1).gather(-1, index).squeeze(-1)

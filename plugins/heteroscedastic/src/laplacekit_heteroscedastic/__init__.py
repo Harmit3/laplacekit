@@ -10,8 +10,8 @@ parts = lk.heteroscedastic.moments(lik, lk.predict_outputs(post, x_test))
 parts.mean, parts.epistemic, parts.aleatoric
 ```
 
-There are two likelihoods. In both, the model's last axis holds two halves of $K$ entries
-each, for $K$ targets.
+There are two Gaussian likelihoods. In both, the model's last axis holds two halves of
+$K$ entries each, for $K$ targets.
 
 - `NaturalGaussian` follows Immer et al. 2023. The halves are the natural parameters
   $[\eta_1, \eta_2]$ of $K$ Gaussians, with $\eta_2 < 0$. This is laplace-torch's

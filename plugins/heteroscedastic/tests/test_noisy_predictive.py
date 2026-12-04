@@ -6,6 +6,7 @@ the dense output covariance, and core's `MC` link on a plain `lk.Categorical` fi
 
 import pytest
 import torch
+from heteroscedastic_gates import NEEDS_ENTROPIES
 from laplacekit_heteroscedastic import NoisyCategorical, NoisyHead, NoisyMC
 from torch import nn
 from torch.distributions import Categorical as TorchCategorical
@@ -19,33 +20,7 @@ from laplacekit.core import (
     OutputGaussian,
     SampleCov,
     StructureError,
-    pytree,
 )
-
-
-@pytree
-class _Toy:
-    """A likelihood whose distribution is a torch `Categorical`, to probe `entropies`."""
-
-    def log_prob(self, f: torch.Tensor, y: torch.Tensor, /) -> torch.Tensor:
-        return self.distribution(f).log_prob(y)
-
-    def distribution(self, f: torch.Tensor, /) -> torch.distributions.Categorical:
-        return torch.distributions.Categorical(logits=f)
-
-
-def _entropies_reads_distribution() -> bool:
-    """False on cores whose `entropies` knows only the built-in likelihoods (1.3.0)."""
-
-    try:
-        lk.predictive.entropies(_Toy(), torch.zeros(1, 1, 2))
-    except CapabilityError:
-        return False
-
-    return True
-
-
-ENTROPIES = _entropies_reads_distribution()
 
 DT = torch.float64
 C, HW, N, VOID = 3, 4, 5, 255
@@ -428,9 +403,7 @@ def test_weight_samples_and_core_mc_work():
         torch.testing.assert_close(probs.sum(-1), torch.ones(N, HW, HW, dtype=DT))
 
 
-@pytest.mark.skipif(
-    not ENTROPIES, reason="lk.predictive.entropies on this core does not read a distribution"
-)
+@NEEDS_ENTROPIES
 def test_entropies_from_a_posterior():
     post, x = _post()
     f = lk.sample_outputs(post, x, 8, generator=_gen())

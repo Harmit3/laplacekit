@@ -215,7 +215,8 @@ class NoisyMC:
     to set the number of draws:
 
     ```python
-    probs = lk.predict(post, x, lk.Linearized(link=lk.heteroscedastic.NoisyMC(500))).probs
+    method = lk.Linearized(link=lk.heteroscedastic.NoisyMC(500), n_samples=500)
+    probs = lk.predict(post, x, method).probs
     ```
 
     Draw $s$ takes the mean logits from the output Gaussian, $\mu_s = \bar\mu + \delta_s$,
