@@ -45,6 +45,7 @@ prepare = lk.transformers.prepare_semantic_segmentation(model)
 data = lk.data.from_loader(batches, prepare=prepare)
 lik = lk.Categorical(class_dim=1, ignore_index=255)
 post = lk.laplace(lk.transformers.semantic_segmentation(model), data, lik)
+x = processor(images, return_tensors="pt")
 u = lk.predictive.entropies(lik, lk.sample_outputs(post, x, 32))  # maps [N, h, w]
 ```
 

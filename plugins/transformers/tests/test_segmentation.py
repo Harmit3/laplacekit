@@ -2,16 +2,19 @@
 
 import dataclasses
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
 from laplacekit_transformers import prepare_semantic_segmentation, semantic_segmentation
+from laplacekit_transformers.segmentation import _indices
 from torch import Tensor, nn
 from transformers import (
     BeitConfig,
     BeitForSemanticSegmentation,
     SegformerConfig,
     SegformerForSemanticSegmentation,
+    SegformerImageProcessor,
 )
 from transformers.modeling_outputs import SemanticSegmenterOutput, SequenceClassifierOutput
 
@@ -215,6 +218,30 @@ def test_prepare_resizes_labels_nearest(dtype):
     assert batch.targets[0, 0, 0] == VOID
 
 
+@pytest.mark.parametrize(
+    ("n", "m", "expected"),
+    [
+        (5, 3, [0, 1, 3]),
+        (3, 5, [0, 0, 1, 1, 2]),
+        (30, 8, [0, 3, 7, 11, 15, 18, 22, 26]),
+        (4, 4, [0, 1, 2, 3]),
+    ],
+)
+def test_indices_by_hand(n, m, expected):
+    idx = _indices(n, m, torch.device("cpu"))
+
+    assert idx.dtype == torch.int64
+    assert idx.tolist() == expected
+
+
+def test_indices_floor_rule():
+    """Position i of m takes source floor(i * n / m), for every size pair up to 40."""
+
+    for n in range(1, 41):
+        for m in range(1, 41):
+            assert _indices(n, m, torch.device("cpu")).tolist() == [i * n // m for i in range(m)]
+
+
 def test_prepare_keeps_labels_at_the_logits_size():
     """A model whose logits are at full size gets the labels unchanged."""
 
@@ -262,11 +289,50 @@ def test_prepare_refuses_float_labels_and_missing_keys():
     with pytest.raises(lk.StructureError, match=r"labels \[N, H, W\]"):
         prepare({"pixel_values": x, "labels": labels[:, None]}, None)
 
+    with pytest.raises(lk.StructureError, match='return_tensors="pt".*labels'):
+        prepare({"pixel_values": x, "labels": labels.numpy()}, None)
+
+    with pytest.raises(lk.StructureError, match='return_tensors="pt".*pixel_values'):
+        prepare({"pixel_values": x.numpy(), "labels": labels}, None)
+
+    with pytest.raises(lk.StructureError, match='return_tensors="pt"'):
+        prepare({"pixel_values": list(x.numpy()), "labels": list(labels.numpy())}, None)
+
     with pytest.raises(lk.StructureError, match="needs labels in the batch"):
         prepare({"pixel_values": x}, None)
 
     with pytest.raises(lk.StructureError, match="needs pixel_values, labels"):
         prepare({"input_ids": x}, None)
+
+
+def test_prepare_takes_an_image_processor_batch():
+    """A real SegFormer processor's output: int64 labels, void kept, its pixel values used."""
+
+    model = tiny_segformer()
+    processor = SegformerImageProcessor(size={"height": 32, "width": 32})
+    rng = np.random.default_rng(8)
+    images = [rng.integers(0, 256, (h, w, 3), dtype=np.uint8) for h, w in [(40, 52), (36, 28)]]
+    maps = [rng.integers(0, CLASSES, (h, w), dtype=np.uint8) for h, w in [(40, 52), (36, 28)]]
+    maps[0][:12, :12] = VOID
+
+    raw = processor(images, segmentation_maps=maps, return_tensors="pt")
+    batch = prepare_semantic_segmentation(model)(raw, None)
+
+    labels = raw["labels"]
+    rows = torch.tensor([i * 32 // 8 for i in range(8)])
+    expected = labels[:, rows][:, :, rows]
+
+    assert labels.dtype == torch.int64
+    assert batch.targets.dtype == torch.int64
+    assert torch.equal(batch.targets, expected)
+    assert (batch.targets == VOID).any()
+    assert torch.equal(batch.inputs["pixel_values"], raw["pixel_values"])
+
+    lik = lk.Categorical(class_dim=1, ignore_index=VOID)
+    post = lk.laplace(semantic_segmentation(model), [batch], lik)
+    f = lk.sample_outputs(post, raw, 2, generator=torch.Generator().manual_seed(0))
+
+    assert f.shape == (2, 2, CLASSES, 8, 8)
 
 
 def test_prepare_refuses_a_per_query_model():

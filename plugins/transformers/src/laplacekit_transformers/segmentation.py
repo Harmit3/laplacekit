@@ -10,7 +10,6 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 import torch
-import torch.nn.functional as F
 from torch import Tensor, nn
 from transformers.utils import ModelOutput
 
@@ -29,7 +28,8 @@ def semantic_segmentation(model: nn.Module, /) -> lk.core.ModelFn:
     ```python
     lik = lk.Categorical(class_dim=1, ignore_index=model.config.semantic_loss_ignore_index)
     post = lk.laplace(lk.transformers.semantic_segmentation(model), data, lik)
-    f = lk.sample_outputs(post, {"pixel_values": x}, 32)  # [S, N, C, h, w]
+    x = processor(images, return_tensors="pt")
+    f = lk.sample_outputs(post, x, 32)  # [S, N, C, h, w]
     ```
 
     The logits are usually smaller than the image (a quarter of its height and width for
@@ -74,7 +74,8 @@ def prepare_semantic_segmentation(
     The labels are resized to the size of the model's logits by nearest neighbour, so each
     target pixel keeps one of the original labels, void (255) included. The logits' size
     for an image size comes from one forward of a single example without grad, done once
-    per image size. For ADE20K checkpoints, create the image processor with
+    per image size, in the model's current mode. Call `model.eval()` first, or the forward
+    updates batch-norm running statistics. For ADE20K checkpoints, create the image processor with
     `do_reduce_labels=True`, so that the labels match the model's classes.
 
     Args:
@@ -86,19 +87,27 @@ def prepare_semantic_segmentation(
         processor or `uint8` from images; `generator` is unused. It returns a `Batch` with
         the inputs `{"pixel_values"}` and the labels resized to the logits' `[N, h, w]`,
         in their dtype, as targets. It raises `StructureError` when `raw` lacks
-        `pixel_values` or `labels`, the labels are not integers or not `[N, H, W]`, or the
-        model is refused by `semantic_segmentation`.
+        `pixel_values` or `labels`, they are not torch tensors, the labels are not
+        integers or not `[N, H, W]`, or the model is refused by `semantic_segmentation`.
     """
 
     sizes: dict[tuple[int, int], tuple[int, int]] = {}
 
     def prepare(raw: Mapping[str, Tensor], generator: torch.Generator | None, /) -> lk.Batch:
         del generator
+
         what = "prepare_semantic_segmentation"
         missing = [k for k in ("pixel_values", "labels") if k not in raw]
 
         if missing:
             raise lk.StructureError(f"{what} needs {', '.join(missing)} in the batch")
+
+        for k in ("pixel_values", "labels"):
+            if not isinstance(raw[k], Tensor):
+                raise lk.StructureError(
+                    f'{what} needs torch tensors (pass return_tensors="pt" to the image '
+                    f"processor), got {type(raw[k]).__name__} for {k}"
+                )
 
         x, labels = raw["pixel_values"], raw["labels"]
 
@@ -124,11 +133,7 @@ def prepare_semantic_segmentation(
 
 
 def _nearest(labels: Tensor, size: tuple[int, int]) -> Tensor:
-    """Resize `[N, H, W]` labels to `size` by nearest neighbour, keeping values and dtype.
-
-    `F.interpolate` takes no integer tensors, so it resizes the row and column indices,
-    and the labels are gathered at them.
-    """
+    """Resize `[N, H, W]` labels to `size` by nearest neighbour, keeping values and dtype."""
 
     rows = _indices(labels.shape[-2], size[0], labels.device)
     cols = _indices(labels.shape[-1], size[1], labels.device)
@@ -137,11 +142,9 @@ def _nearest(labels: Tensor, size: tuple[int, int]) -> Tensor:
 
 
 def _indices(n: int, m: int, device: torch.device) -> Tensor:
-    """The source index of each of `m` positions, as `F.interpolate(mode="nearest")` picks."""
+    """The source index of each of `m` positions among `n`: `floor(i * n / m)`, in integers."""
 
-    grid = torch.arange(n, dtype=torch.float64, device=device)[None, None]
-
-    return F.interpolate(grid, size=m, mode="nearest")[0, 0].long()
+    return torch.arange(m, device=device) * n // m
 
 
 def _pixels(inputs: Inputs, what: str) -> Tensor:
