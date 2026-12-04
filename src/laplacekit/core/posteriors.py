@@ -329,17 +329,30 @@ class FactorCov:
         fac = self.factor
         r = fac.shape[-1]
 
-        # One buffer for the draws, filled in place: no second, concatenated copy.
-        draws = fac.new_empty(n_samples, *fac.shape[:-1])
+        # Under autograd, in-place writes into one buffer would each copy the whole output
+        # gradient in backward; concatenating keeps backward linear in the draws.
+        tracked = torch.is_grad_enabled() and fac.requires_grad
+        draws = fac.new_empty(0) if tracked else fac.new_empty(n_samples, *fac.shape[:-1])
+        chunks = []
 
         # At most `_FACTOR_DRAW_CHUNK` rows of normals at a time: the rank can be large.
         for a in range(0, n_samples, _FACTOR_DRAW_CHUNK):
             k = min(_FACTOR_DRAW_CHUNK, n_samples - a)
             z = torch.randn(k, r, generator=generator, dtype=fac.dtype, device=_home(generator))
-            draws[a : a + k] = torch.einsum("...r,sr->s...", fac, z.to(fac.device))
+            chunk = torch.einsum("...r,sr->s...", fac, z.to(fac.device))
 
             # Free this chunk's normals before the next `randn` allocates its own.
             del z
+
+            # Without autograd, one buffer filled in place: no second, concatenated copy.
+            if tracked:
+                chunks.append(chunk)
+            else:
+                draws[a : a + k] = chunk
+                del chunk
+
+        if tracked:
+            return torch.cat(chunks) if chunks else fac.new_zeros(0, *fac.shape[:-1])
 
         return draws
 

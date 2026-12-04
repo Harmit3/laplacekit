@@ -7,6 +7,7 @@ import pytest
 import torch
 from torch import Tensor, nn
 from torch.func import functional_call, jacrev
+from torch.utils._python_dispatch import TorchDispatchMode
 
 import laplacekit as lk
 from laplacekit.core import (
@@ -574,6 +575,42 @@ def test_factor_cov_sample_keeps_the_factor_gradient() -> None:
     want = z.sum(0).expand(2, 3, 5)
 
     torch.testing.assert_close(grad, want)
+
+
+class _BackwardBytes(TorchDispatchMode):
+    """Bytes written by the ops a backward pass runs."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.bytes = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+
+        for t in out if isinstance(out, tuple | list) else (out,):
+            if isinstance(t, Tensor):
+                self.bytes += t.numel() * t.element_size()
+
+        return out
+
+
+def _backward_bytes(n: int) -> int:
+    fac = torch.randn(1, 64, 3, dtype=F64, requires_grad=True)
+    draws = FactorCov(fac).sample(n, generator=torch.Generator().manual_seed(5))
+
+    with _BackwardBytes() as mem:
+        draws.sum().backward()
+
+    return mem.bytes
+
+
+def test_factor_cov_sample_backward_is_linear_in_draws() -> None:
+    """A differentiable factor: backward work grows with the draws, not their square."""
+
+    small, large = _backward_bytes(400), _backward_bytes(1600)
+
+    # Four times the draws: about four times the work (sixteen if quadratic).
+    assert large <= 6 * small
 
 
 def test_factor_cov_per_input_refuses_large_event() -> None:
