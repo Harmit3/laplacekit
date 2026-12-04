@@ -210,8 +210,8 @@ def _output_draws(cov: OutputCov, n_samples: int, gen: torch.Generator) -> Itera
 def _factor_draws(fac: Tensor, n_samples: int, gen: torch.Generator) -> Iterator[Tensor]:
     """Draws $F z$, one chunk of `_DRAW_CHUNK` rows of normals at a time: the rank can be large.
 
-    The normals come in the factor's dtype, and the product runs in at least float32, so a
-    half-precision factor near its dtype's maximum doesn't overflow.
+    The normals come in the factor's dtype, and the product runs in at least float32, even
+    under autocast, so a half-precision factor near its dtype's maximum doesn't overflow.
     """
 
     dtype = fac.dtype
@@ -222,7 +222,9 @@ def _factor_draws(fac: Tensor, n_samples: int, gen: torch.Generator) -> Iterator
         k = min(_DRAW_CHUNK, n_samples - a)
         z = torch.randn(k, fac.shape[-1], generator=gen, dtype=dtype, device=gen.device)
 
-        draw = torch.einsum("...r,sr->s...", fac, z.to(fac.device, compute))
+        # Autocast would run the product in half precision again, so it is off here.
+        with torch.autocast(fac.device.type, enabled=False):
+            draw = torch.einsum("...r,sr->s...", fac, z.to(fac.device, compute))
 
         # Free the normals before yielding, so they don't live into the next chunk.
         del z

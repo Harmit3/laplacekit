@@ -8,6 +8,7 @@ import pytest
 import torch
 from heteroscedastic_gates import NEEDS_ENTROPIES, NEEDS_FACTOR_CHUNKS
 from laplacekit_heteroscedastic import NoisyCategorical, NoisyHead, NoisyMC
+from laplacekit_heteroscedastic.predictive import _factor_draws
 from torch import nn
 from torch.distributions import Categorical as TorchCategorical
 from torch.utils._python_dispatch import TorchDispatchMode
@@ -356,16 +357,21 @@ def test_noisy_mc_sample_cov_and_chunks():
 
 
 def test_noisy_mc_draws_of_sample_cov_by_hand():
-    """Draw s of a `SampleCov` is its stored draw at the permutation's position s."""
+    """4 of 10 stored draws: those at the first 4 positions of a permutation."""
 
     lik = NoisyCategorical()
     g = _gen(6)
     mu = torch.randn(N, 2 * C, generator=g, dtype=DT)
-    mu[:, C:] = -40.0  # no logit noise
+    mu[:, C:] = -torch.inf  # no logit noise
     draws = torch.randn(10, N, 2 * C, generator=g, dtype=DT)
 
-    got = NoisyMC(10)(lik, OutputGaussian(mu, SampleCov(draws)), generator=_gen(7)).probs
-    want = torch.softmax(mu[:, :C] + draws[:, :, :C], -1).mean(0)
+    got = NoisyMC(4)(lik, OutputGaussian(mu, SampleCov(draws)), generator=_gen(7)).probs
+
+    # The link spawns the generator for the draws first.
+    idx = torch.randperm(10, generator=lk.core.spawn_generator(_gen(7)))[:4]
+    assert set(idx.tolist()) != {0, 1, 2, 3}
+
+    want = torch.softmax(mu[:, :C] + draws[idx, :, :C], -1).mean(0)
 
     torch.testing.assert_close(got, want)
 
@@ -534,6 +540,22 @@ def test_noisy_mc_projects_a_half_precision_factor_in_float32():
     want = torch.softmax(f[..., :C], -1).mean(0)
 
     torch.testing.assert_close(probs, want)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_factor_draws_ignore_autocast(dtype):
+    """Under autocast the projection still runs in the compute dtype, not bfloat16."""
+
+    fac = torch.randn(N, 2 * C, 3, generator=_gen(16)).to(dtype)
+    want = list(_factor_draws(fac, 13, _gen(17)))
+
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        got = list(_factor_draws(fac, 13, _gen(17)))
+
+    assert [d.dtype for d in got] == [torch.float32] * 2
+
+    for a, b in zip(got, want, strict=True):
+        assert torch.equal(a, b)
 
 
 def test_noisy_mc_refuses_other_likelihoods():

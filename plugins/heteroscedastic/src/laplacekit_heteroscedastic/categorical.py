@@ -556,6 +556,8 @@ class NoisyCategorical:
         lik = lk.heteroscedastic.NoisyCategorical(class_dim=1, ignore_index=255)
         model.requires_grad_(False)
         head.noise.requires_grad_(True)
+        model.eval()  # frozen parameters alone still let BatchNorm update its statistics
+        head.noise.train()
         opt = torch.optim.Adam(head.noise.parameters())  # the noise head only
 
         for x, y in data:

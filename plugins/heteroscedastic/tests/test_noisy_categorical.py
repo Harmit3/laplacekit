@@ -290,6 +290,8 @@ def test_diag_ggn_matches_reference():
     ref, sizes = _reference(model, x, y)
     want = _split_reference(ref, sizes)
 
+    assert set(post.curvature.blocks) == set(want)
+
     for k, b in post.curvature.blocks.items():
         torch.testing.assert_close(b.diag, want[k].diagonal(), atol=1e-5, rtol=0)
 
@@ -1027,18 +1029,24 @@ def test_noisy_log_prob_void():
 
 
 def test_noisy_log_prob_docstring_training_loop():
-    """The noise-head loop of the `noisy_log_prob` docstring, an all-void batch included."""
+    """The noise-head loop of the `noisy_log_prob` docstring, an all-void batch included.
+
+    The body holds a BatchNorm: its parameters and running statistics stay as they were.
+    """
 
     model = _two_head()
+    model.body = nn.Sequential(nn.Conv2d(2, 4, 1), nn.BatchNorm2d(4)).to(DT)
     head = model.head
     nn.init.constant_(head.noise.bias, -5.0)
     x, y = _data()
     batches = [(x, y), (x, torch.full_like(y, VOID))]
-    before = {k: v.clone() for k, v in model.named_parameters()}
+    before = {k: v.clone() for k, v in model.state_dict().items()}
 
     lik = NoisyCategorical(class_dim=1, ignore_index=VOID)
     model.requires_grad_(False)
     head.noise.requires_grad_(True)
+    model.eval()
+    head.noise.train()
     opt = torch.optim.Adam(head.noise.parameters())
     steps = 0
 
@@ -1056,8 +1064,11 @@ def test_noisy_log_prob_docstring_training_loop():
 
     assert steps == 1
 
-    for k, v in model.named_parameters():
-        assert torch.equal(v, before[k]) != k.startswith("head.noise.")
+    after = model.state_dict()
+    assert {"body.1.running_mean", "body.1.running_var", "body.1.num_batches_tracked"} <= set(after)
+
+    for k, v in after.items():
+        assert torch.equal(v, before[k]) != k.startswith("head.noise."), k
 
 
 @pytest.mark.parametrize(
@@ -1203,11 +1214,9 @@ def test_entropies_identities():
 
     assert (h.total <= math.log(C) + 1e-6).all()
 
-    above = h.total >= h.aleatoric
-    assert above.any()
-    torch.testing.assert_close(
-        h.total[above], (h.aleatoric + h.epistemic)[above], atol=1e-6, rtol=0
-    )
+    # The epistemic part is clamped at 0, which needs aleatoric <= total.
+    assert (h.aleatoric <= h.total + 1e-6).all()
+    torch.testing.assert_close(h.total, h.aleatoric + h.epistemic, atol=1e-6, rtol=0)
 
     # Identical draws: no epistemic part, and the aleatoric part is the noisy entropy.
     f = _draws()[0]
