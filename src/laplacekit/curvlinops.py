@@ -271,9 +271,9 @@ def _eigh(m: Tensor) -> tuple[Tensor, Tensor]:
 
     if found is None:
         device = m.device if wide_dtype(m.device) == torch.float64 else torch.device("cpu")
-        # Move first: MPS can't make the float64 copy itself.
+        # Move, then cast (and back the other way): MPS can't hold a float64 tensor.
         evals, evecs = torch.linalg.eigh(m.to(device).to(torch.float64))
-        evals, evecs = evals.to(m.device, m.dtype), evecs.to(m.device, m.dtype)
+        evals, evecs = (t.to(m.dtype).to(m.device) for t in (evals, evecs))
     else:
         evals, evecs = found
 

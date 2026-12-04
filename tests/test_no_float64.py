@@ -176,3 +176,46 @@ def test_categorical_fit_tune_predict(no_float64) -> None:
 
     for name in ("brier", "ece", "predictive_nll"):
         assert getattr(lk.objectives, name)([(x, y)])(post).dtype == torch.float32
+
+
+def test_kfac_eigh_retry_without_float64(monkeypatch) -> None:
+    """The float64 retry of a failed `eigh` runs on the CPU and matches float64 `eigh`.
+
+    No guard here: the retry is float64 on the CPU on purpose.
+    """
+
+    monkeypatch.setattr(core_curvature, "_NO_FLOAT64", NO_FLOAT64)
+    monkeypatch.setattr(lk.curvlinops, "_eigh_or_none", lambda m: None)
+    calls: list[tuple[str, torch.dtype]] = []
+    eigh = torch.linalg.eigh
+
+    def spy(t: Tensor) -> tuple[Tensor, Tensor]:
+        calls.append((t.device.type, t.dtype))
+        return eigh(t)
+
+    monkeypatch.setattr(torch.linalg, "eigh", spy)
+    g = torch.Generator().manual_seed(0)
+    a = torch.randn(5, 5, generator=g)
+    m = a @ a.T
+    evals, evecs = lk.curvlinops._eigh(m)
+    want_evals, want_evecs = eigh(m.double())
+
+    assert calls == [("cpu", torch.float64)]
+    assert evals.dtype == evecs.dtype == torch.float32
+    assert torch.equal(evals, want_evals.clamp(min=0).float())
+    assert torch.equal(evecs, want_evecs.float())
+
+
+def test_low_rank_test_matrix_is_a_fresh_copy() -> None:
+    """`_omega` returns a copy in the asked dtype; writing to it leaves the cache alone."""
+
+    method = lk.LowRankGGN(rank=2)
+    first = method._omega(0, 6, 3, torch.float64, torch.device("cpu"))
+    want = first.clone()
+    first.zero_()
+    again = method._omega(0, 6, 3, torch.float64, torch.device("cpu"))
+    single = method._omega(0, 6, 3, torch.float32, torch.device("cpu"))
+
+    assert torch.equal(again, want)
+    assert single.dtype == torch.float32
+    assert torch.equal(single, want.float())

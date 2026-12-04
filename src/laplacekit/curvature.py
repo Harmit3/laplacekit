@@ -1547,7 +1547,8 @@ class LowRankGGN:
         `dtype` on `device`, so callers can't write into the cached one.
         """
 
-        return _test_matrix(seed, p, k).to(dtype=dtype, device=device, copy=True)
+        # Cast on the CPU, then move: MPS can't hold a float64 tensor.
+        return _test_matrix(seed, p, k).to(dtype=dtype, copy=True).to(device)
 
     def update(
         self,
