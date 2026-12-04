@@ -7,10 +7,11 @@
 # ::: {.callout-tip title="In short"}
 # ```{.python}
 # raw = processor(images, segmentation_maps=label_maps, return_tensors="pt")
-# prepare = lk.transformers.prepare_semantic_segmentation(model)  # labels at the logits' size
+# prepare = lk.transformers.prepare_semantic_segmentation(model)  # labels resized
 # data = lk.data.from_loader([raw], prepare=prepare, n_data=n_train)
 # lik = lk.Categorical(class_dim=1, ignore_index=255)  # void pixels left out
-# post = lk.laplace(lk.transformers.semantic_segmentation(model), data, lik)  # last layer, DiagGGN
+# fn = lk.transformers.semantic_segmentation(model)  # returns the logits
+# post = lk.laplace(fn, data, lik)  # last layer, diagonal MC Fisher
 # post = lk.tune(post, lk.GridSearch(nll, values=lams))  # prior by validation NLL
 # h = lk.predictive.entropies(lik, lk.sample_outputs(post, x, 32))  # per-pixel maps
 # ```
@@ -19,6 +20,7 @@
 # The goal of this page is to find out whether a last-layer Laplace approximation tells us where a published segmentation model is wrong.
 # We take SegFormer-B0 (Xie et al., 2021)[^xie2021], fine-tuned on the 150 classes of ADE20K (Zhou et al., 2017)[^zhou2017], and fit a Laplace approximation to its last layer.
 # Then we look at the uncertainty maps it gives, on clean images and on blurred ones, and ask whether they are high where the model's prediction is wrong.
+# At the end, we write the same two building blocks by hand for SlimSAM, a model the plugin has no wrapper for.
 # Nothing on this page is trained.
 #
 # A segmentation model predicts a class for every pixel.
@@ -68,10 +70,15 @@ import torch
 import torch.nn.functional as F
 import transformers
 from huggingface_hub import hf_hub_download
-from matplotlib.patches import Patch
+from matplotlib.patches import Patch, Rectangle
 from PIL import Image, ImageFilter
 from scipy.stats import rankdata
-from transformers import AutoImageProcessor, SegformerForSemanticSegmentation
+from transformers import (
+    AutoImageProcessor,
+    SamModel,
+    SamProcessor,
+    SegformerForSemanticSegmentation,
+)
 
 import laplacekit as lk
 
@@ -81,7 +88,7 @@ huggingface_hub.logging.set_verbosity_error()
 warnings.filterwarnings(
     "ignore", category=FutureWarning
 )  # deprecation notices from transformers
-torch.manual_seed(0)
+_ = torch.manual_seed(0)
 
 # %% [markdown]
 # ## Model and data
@@ -556,6 +563,248 @@ print(
 # For finding errors in a clean image, the MAP entropy does as well or better.
 # Where it fails, on the image the model gets mostly wrong, the epistemic part still points at the errors.
 #
+# ## A recipe for SAM
+#
+# SegFormer has a wrapper in the plugin, and many models don't.
+# For those, we write the two building blocks ourselves: a `ModelFn` that returns the outputs the likelihood is on, and a `prepare` that turns a batch into inputs and targets.
+# We do this for SAM (Kirillov et al., 2023)[^kirillov2023], in its pruned version SlimSAM (Chen et al., 2024)[^chen2024], which is small enough for a CPU.
+#
+# SAM predicts one mask per prompt, here a box around an object.
+# Its mask decoder returns the logits $f_i$ of that mask on a $256 \times 256$ frame, so the likelihood is a Bernoulli per pixel:
+#
+# $$
+#   p(y \mid x, \theta) = \prod_i \sigma(f_i)^{y_i} \big(1 - \sigma(f_i)\big)^{1 - y_i} .
+# $$
+#
+# `forward` calls the model with `multimask_output=False`, so that it returns one mask per box, and keeps `pred_masks`.
+# `prepare_mask` runs SAM's image encoder once per batch, without gradients, and passes its embeddings to the model together with the box.
+# So the encoder stays outside the fit, and its forward pass, the expensive part of SAM, runs once per image.
+# The targets are the processor's labels, with two axes added to match `pred_masks`.
+
+# %%
+SAM = "Zigeng/SlimSAM-uniform-77"
+SAM_REV = "79c09c1ce6b4ae51f00634ed171d9b8e888f6911"
+
+sam = SamModel.from_pretrained(SAM, revision=SAM_REV).eval()
+sam_processor = SamProcessor.from_pretrained(SAM, revision=SAM_REV)
+call = lk.core.ModelFn.from_module(sam)
+
+
+def forward(params, x):
+    out = call(params, {**x, "multimask_output": False})
+
+    return out.pred_masks  # [N, 1, 1, 256, 256]
+
+
+mask_fn = lk.core.ModelFn(forward, sam)
+
+
+def prepare_mask(raw, generator):
+    with torch.no_grad():
+        embeddings = sam.get_image_embeddings(raw["pixel_values"])
+
+    inputs = {"image_embeddings": embeddings, "input_boxes": raw["input_boxes"]}
+    targets = raw["labels"][:, None, None].float() if "labels" in raw else None
+
+    return lk.Batch(inputs, targets)
+
+
+# %% [markdown]
+# The prompt is the box $[x_0, y_0, x_1, y_1]$ around an image's building pixels, label 2 in the raw ADE20K map, and the target is the building's mask.
+# We pass the mask to the processor as `segmentation_maps`, which resizes and pads it like the image, so it lands in the frame of the mask logits.
+# We fit on image 2, and leave the subset and the curvature to `lk.laplace`.
+# The prior precision is fixed by hand at $\lambda = 1000$, with tuning switched off; the next cell shows why.
+
+
+# %%
+def building(i):
+    """The box around image i's building pixels, and their mask."""
+
+    mask = np.array(label_maps[i]) == 2  # "building" in the raw label map
+    rows, cols = np.nonzero(mask)
+    box = [cols.min(), rows.min(), cols.max(), rows.max()]
+
+    return [float(v) for v in box], Image.fromarray(mask.astype(np.uint8))
+
+
+def sam_batch(image, i):
+    box, mask = building(i)
+
+    return sam_processor(
+        image, segmentation_maps=mask, input_boxes=[[box]], return_tensors="pt"
+    )
+
+
+data_sam = lk.data.from_loader([sam_batch(images[1], 1)], prepare=prepare_mask)
+post_sam = lk.laplace(
+    mask_fn,
+    data_sam,
+    lk.Bernoulli(),
+    prior=lk.priors.Isotropic(1000.0),
+    hyper_tuner=None,
+    generator=torch.Generator().manual_seed(0),
+)
+print(post_sam)
+
+# %% [markdown]
+# The subset is the last layer of the mask path, `proj_out` of the first output hypernetwork MLP, with 8,224 parameters.
+# SAM also has a head that predicts the IoU of each mask, but it doesn't feed `pred_masks`, and **laplacekit** checks which parameters reach the output before it picks a layer.
+# The Bernoulli likelihood masks nothing, so the default curvature is KFAC with the MC Fisher.
+# `n_data` stays at its default, the one mask we fit on.
+# SAM's training set, SA-1B, has over a billion masks, and an $N$ that large would only push the posterior onto the MAP model.
+#
+# To see what tuning would do, we compute the validation NLL per pixel on image 1's building box over a grid, and the marginal likelihood's $\lambda$.
+
+# %%
+val_sam = prepare_mask(sam_batch(images[0], 0), None)
+grid = lk.GridSearch(per_pixel(val_sam), values=[1.0, 10.0, 100.0, 1e3, 1e4])
+_ = lk.tune(post_sam, grid)
+
+with torch.no_grad():
+    logits = sam(**val_sam.inputs, multimask_output=False).pred_masks
+
+map_sam = F.binary_cross_entropy_with_logits(logits, val_sam.targets)
+print(f"MAP                 validation NLL = {float(map_sam):.3f}")
+
+post_sam_ml = lk.tune(post_sam)
+print(
+    "marginal likelihood: lambda = "
+    f"{float(post_sam_ml.prior.prior_precision):.2f}"
+)
+_ = per_pixel(val_sam)(post_sam_ml)
+
+# %% [markdown]
+# The validation NLL falls at every step of the grid, from 0.577 at $\lambda = 1$ to 0.057 at $\lambda = 10^4$, toward the MAP value 0.056.
+# The marginal likelihood picks $\lambda \approx 0.11$, where the NLL is 0.648, close to the $\log 2 \approx 0.693$ of a coin flip on every pixel.
+# So one tuner gives the MAP model and the other a mask close to uniform.
+# We set $\lambda = 1000$ by hand instead, at a cost in NLL of 0.062 against 0.056, and look at where this posterior puts its doubt.
+#
+# The figure shows image 1 clean and blurred at radius 6, with the box.
+# The columns are the MAP mask with its wrong pixels in red, the Laplace predictive's $p(\text{mask})$, and the epistemic entropy, with one colour scale for both rows.
+# For the plot, we crop the $256 \times 256$ maps to the part that holds the image and resize them to its size.
+# The printed numbers are over the whole frame, which includes SAM's padding below the image.
+
+
+# %%
+def binary_entropy(p):
+    q = 1 - p
+
+    return -(p * p.clamp_min(1e-30).log() + q * q.clamp_min(1e-30).log())
+
+
+def crop(t, raw, image):
+    """Crop a 256x256 map to the resized image, then resize to the image."""
+
+    h, w = (int(s) // 4 for s in raw["reshaped_input_sizes"][0])
+    t = t[None, None, :h, :w].float()
+
+    return F.interpolate(t, size=image.size[::-1], mode="bilinear")[0, 0]
+
+
+box = building(0)[0]
+shown_y = np.array(label_maps[0]) == 2
+rows = []
+
+for r in [0, 6]:
+    image = shifted[0, r]
+    raw = sam_batch(image, 0)
+    batch = prepare_mask(raw, None)
+    y = batch.targets.flatten() > 0.5
+
+    with torch.no_grad():
+        logits = sam(**batch.inputs, multimask_output=False).pred_masks
+
+    p_map = logits.sigmoid()
+    p_lap = lk.predict(post_sam, batch.inputs).probs
+    f = lk.sample_outputs(
+        post_sam, batch.inputs, 32, generator=torch.Generator().manual_seed(0)
+    )
+    epi = lk.predictive.entropies(lk.Bernoulli(), f).epistemic
+
+    pred = p_map.flatten() > 0.5
+    wrong = pred != y
+    iou = float((pred & y).sum() / (pred | y).sum())
+    e = epi.flatten()
+    print(
+        f"{'clean' if r == 0 else f'blur r={r}':<9} IoU {iou:.3f}, "
+        f"epistemic {float(e.mean()):.4f}, "
+        f"on wrong {float(e[wrong].mean()):.4f}, "
+        f"on right {float(e[~wrong].mean()):.4f}\n"
+        f"{'':<9} AUROC MAP entropy "
+        f"{auroc(binary_entropy(p_map.flatten()), wrong):.3f}, epistemic "
+        f"{auroc(e, wrong):.3f}"
+    )
+
+    shown_pred = crop(p_map[0, 0, 0], raw, image).numpy() > 0.5
+    errors = np.ones((*shown_y.shape, 3))
+    errors[shown_pred & shown_y] = 0.75
+    errors[shown_pred != shown_y] = plt.get_cmap("tab10")(3)[:3]
+
+    shown = (crop(p_lap[0, 0, 0], raw, image), crop(epi[0, 0, 0], raw, image))
+    rows.append((r, image, iou, errors, *shown))
+
+top = max(float(row[-1].max()) for row in rows)
+fig, axes = plt.subplots(2, 4, figsize=(13, 5.5), layout="constrained")
+
+for ax, (r, image, iou, errors, p_lap, epi) in zip(axes, rows, strict=True):
+    ax[0].imshow(image)
+    ax[0].add_patch(
+        Rectangle(
+            box[:2],
+            box[2] - box[0],
+            box[3] - box[1],
+            fill=False,
+            edgecolor="white",
+            linewidth=2,
+        )
+    )
+    ax[0].set_ylabel("clean" if r == 0 else f"blur r={r}")
+    ax[1].imshow(errors)
+    ax[1].set_title(f"MAP mask, IoU {iou:.2f}")
+    im_p = ax[2].imshow(p_lap, cmap="Blues", vmin=0, vmax=1)
+    im_e = ax[3].imshow(epi, cmap="viridis", vmin=0, vmax=top)
+
+fig.colorbar(im_p, ax=axes[:, 2], location="bottom", shrink=0.8)
+fig.colorbar(im_e, ax=axes[:, 3], location="bottom", shrink=0.8)
+
+for ax, title in zip(
+    axes[0, [0, 2, 3]], ["input and box", "p(mask)", "epistemic"], strict=True
+):
+    ax.set_title(title)
+
+for ax in axes.flat:
+    ax.set_xticks([])
+    ax.set_yticks([])
+
+    for side in ax.spines.values():
+        side.set_visible(False)
+
+plt.show()
+
+# %% [markdown]
+# The MAP mask has an IoU of 0.942 with the building on the clean image, and 0.891 on the blurred one, where it takes in the plant at the right of the box.
+# The mean epistemic entropy is small, 0.0101 and 0.0077, and does not grow with the blur.
+# It is higher on the wrong pixels than on the right ones, 0.0272 against 0.0098 on the clean image, and 0.0190 against 0.0074 on the blurred one.
+# In the figure, it is highest on the windows, on edges inside the building and on the lower right of the house, which the mask gets right; the plant that the blurred mask takes in gets little of it.
+# As a ranking of the errors, it again trails the MAP model's entropy: an AUROC of 0.854 against 0.954, and 0.865 against 0.899.
+#
+# The recipe needed nothing from the plugin: from a `ModelFn` of a few lines and a `prepare`, `lk.laplace` found the layer and the curvature by itself.
+#
+# ## Wrap-up
+#
+# For a segmentation model in `transformers`, the last-layer Laplace approximation is one call: `lk.laplace` on `lk.transformers.semantic_segmentation(model)`, with a `prepare_semantic_segmentation` loader and `lk.Categorical(class_dim=1, ignore_index=255)`.
+# The default curvature is the diagonal MC Fisher, and `lk.predictive.entropies` turns `lk.sample_outputs` into per-pixel maps.
+# For SAM, without a wrapper, the same took a hand-written `ModelFn`, a `prepare` and `lk.Bernoulli()`.
+#
+# On SegFormer, at the held-out $\lambda$, the Laplace predictive is the MAP model on clean images, and its NLL is never better than MAP's by more than 0.002.
+# The epistemic entropy grows under blur and is higher on wrong pixels in every row.
+# As a ranking of the errors, it trails the MAP model's entropy, except on the image the model gets mostly wrong, where the MAP entropy is below chance and the epistemic entropy is not.
+# On SAM, the epistemic entropy is again higher on the wrong pixels, and again ranks them below the MAP entropy.
+#
+# All of this rests on two images: one estimates $G$, and the other chooses one $\lambda$.
+# With real data, we would estimate $G$ on a few hundred training images and tune $\lambda$ on a validation split, and the numbers above could move.
+# Daxberger et al. (2021)[^daxberger2021] discuss these choices for last-layer Laplace in more depth.
+#
 # [^xie2021]: Xie, E., Wang, W., Yu, Z., Anandkumar, A., Alvarez, J. M., & Luo, P. (2021). SegFormer: Simple and efficient design for semantic segmentation with transformers. *NeurIPS*. <https://arxiv.org/abs/2105.15203>. The weights come under NVIDIA's SegFormer licence, which allows non-commercial use only; these docs are non-commercial.
 #
 # [^zhou2017]: Zhou, B., Zhao, H., Puig, X., Fidler, S., Barriuso, A., & Torralba, A. (2017). Scene parsing through ADE20K dataset. *CVPR*. <https://doi.org/10.1109/CVPR.2017.544>. The ADE20K images are for non-commercial research and education.
@@ -563,3 +812,9 @@ print(
 # [^depeweg2018]: Depeweg, S., Hernández-Lobato, J. M., Doshi-Velez, F., & Udluft, S. (2018). Decomposition of uncertainty in Bayesian deep learning for efficient and risk-sensitive learning. *ICML*. <https://arxiv.org/abs/1710.07283>
 #
 # [^hendrycks2019]: Hendrycks, D., & Dietterich, T. (2019). Benchmarking neural network robustness to common corruptions and perturbations. *ICLR*. <https://arxiv.org/abs/1903.12261>
+#
+# [^kirillov2023]: Kirillov, A., Mintun, E., Ravi, N., Mao, H., Rolland, C., Gustafson, L., Xiao, T., Whitehead, S., Berg, A. C., Lo, W.-Y., Dollár, P., & Girshick, R. (2023). Segment anything. *ICCV*. <https://arxiv.org/abs/2304.02643>
+#
+# [^chen2024]: Chen, Z., Fang, G., Ma, X., & Wang, X. (2024). SlimSAM: 0.1% data makes Segment Anything slim. *NeurIPS*. <https://arxiv.org/abs/2312.05284>. The weights are under the Apache 2.0 licence.
+#
+# [^daxberger2021]: Daxberger, E., Kristiadi, A., Immer, A., Eschenhagen, R., Bauer, M., & Hennig, P. (2021). Laplace redux: Effortless Bayesian deep learning. *NeurIPS*. <https://arxiv.org/abs/2106.14806>
