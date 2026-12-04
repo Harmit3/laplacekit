@@ -703,6 +703,12 @@ def _diagonal_root(hess: core.OutputHessian, f: Tensor) -> Tensor:
     return torch.diag_embed(hess.diagonal().reshape(n, -1).sqrt())
 
 
+def _priority_dtype(draw: torch.device, out: torch.device, /) -> torch.dtype:
+    """The dtype of priorities drawn on `draw` and moved to `out`: both devices must hold it."""
+
+    return torch.float32 if torch.float32 in (wide_dtype(draw), wide_dtype(out)) else torch.float64
+
+
 @pytree
 class _Subset:
     """The pass of `SubsetOfData`: the m examples of smallest uniform priority.
@@ -746,7 +752,8 @@ class _Subset:
 
         n = batch.size
         gen = generator
-        priority = torch.rand(n, generator=gen, dtype=wide_dtype(gen.device), device=gen.device)
+        dtype = _priority_dtype(gen.device, f.device)
+        priority = torch.rand(n, generator=gen, dtype=dtype, device=gen.device)
         keep = torch.argsort(priority, stable=True)[: self.m]
 
         # Only the batch's m smallest can be kept, whatever the merges: roots for those only.

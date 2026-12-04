@@ -230,3 +230,20 @@ def test_low_rank_test_matrix_is_a_fresh_copy() -> None:
     assert torch.equal(again, want)
     assert single.dtype == torch.float32
     assert torch.equal(single, want.float())
+
+
+@pytest.mark.parametrize(
+    ("draw", "out", "dtype"),
+    [
+        ("cpu", "cpu", torch.float64),
+        ("cpu", "mps", torch.float32),
+        ("mps", "cpu", torch.float32),
+        ("mps", "mps", torch.float32),
+    ],
+)
+def test_subset_of_data_priorities_fit_both_devices(draw: str, out: str, dtype) -> None:
+    """The priorities are drawn on the generator's device and moved to the outputs' one."""
+
+    from laplacekit.function_space import _priority_dtype
+
+    assert _priority_dtype(torch.device(draw), torch.device(out)) == dtype
