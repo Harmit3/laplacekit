@@ -179,7 +179,8 @@ except lk.CapabilityError as e:
 # ## Classification with T5
 #
 # T5 classifies from its decoder's state at the last `<eos>`.
-# Its own forward finds that state in a way `vmap` can't follow, so with `attention="encoder-decoder"`, the plugin does this step itself, besides building the mask.
+# Its own forward finds that state with a boolean index, which `vmap` can't follow, and the exact linearized predictive needs `vmap`.
+# So after training, we wrap it in a small module that takes the state with a gather instead.
 # We train it on the digits 1 to 9, with the class whether the mean is above 5.
 
 # %%
@@ -209,8 +210,46 @@ lora = LoraConfig(
 )
 t5 = train(get_peft_model(T5ForSequenceClassification(config), lora), x, labels)
 
-task = lk.transformers.SequenceClassification(attention="encoder-decoder")
-post = lk.transformers.laplace_lora(t5, batches(x, labels), task=task)
+# %% [markdown]
+# The module runs T5's encoder-decoder on the 4-D mask of `attention_mask_4d`, with the decoder reading the inputs shifted right, as in T5's own forward.
+# It then gathers the decoder's state at each sequence's last `<eos>` and applies T5's classification head.
+# The logits are the same as T5's own.
+
+
+# %%
+class EosPooled(torch.nn.Module):
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, input_ids, attention_mask):
+        hf = self.model.get_base_model()
+        mask = lk.transformers.attention_mask_4d(
+            attention_mask, torch.float64, attention="bidirectional"
+        )
+        h = hf.transformer(
+            input_ids=input_ids,
+            attention_mask=mask,
+            decoder_input_ids=hf._shift_right(input_ids),
+            use_cache=False,
+        ).last_hidden_state
+
+        positions = torch.arange(input_ids.shape[1])
+        eos = input_ids == hf.config.eos_token_id
+        last = torch.where(eos, positions, -1).amax(dim=1)
+        index = last[:, None, None].expand(-1, 1, h.shape[-1])
+
+        return hf.classification_head(h.gather(1, index).squeeze(1))
+
+
+# %% [markdown]
+# Our module builds its own mask, so we pass `attention=None`, and the plugin hands it the 2-D one unchanged.
+
+# %%
+task = lk.transformers.SequenceClassification(attention=None)
+post = lk.transformers.laplace_lora(
+    EosPooled(t5), batches(x, labels), task=task
+)
 
 # %% [markdown]
 # We compare the MAP and the Laplace predictive on 300 sequences of the training lengths, and on 300 of 20 to 28 digits.
@@ -247,17 +286,8 @@ for name, lens in [
 # The default, `attention="causal"`, is for decoders such as GPT-2 or Llama.
 #
 # ::: {.callout-tip title="Your own encoder"}
-# A model of your own, say a T5 encoder with a pooling head, builds its mask with [`lk.transformers.attention_mask_4d`](../reference/laplacekit_transformers.qmd) in its `forward`:
-#
-# ```python
-# mask = lk.transformers.attention_mask_4d(
-#     attention_mask, torch.float32, attention="bidirectional"
-# )
-# h = encoder(input_ids=input_ids, attention_mask=mask).last_hidden_state
-# ```
-#
-# It may return the outputs as a tensor, `[N, K]` or `[N, m]`.
-# Fit it with `attention=None`, which passes the 2-D mask through to it, as in `SequenceRegression(attention=None)`.
+# Any model of your own works the same way as `EosPooled`, say a T5 encoder with a pooling head.
+# It builds its mask with [`lk.transformers.attention_mask_4d`](../reference/laplacekit_transformers.qmd) in its `forward`, returns the outputs as a tensor, `[N, K]` or `[N, m]`, and goes with `attention=None`, as in `SequenceRegression(attention=None)`.
 # :::
 #
 # ::: {.callout-note collapse="true" title="The math"}
