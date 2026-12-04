@@ -136,6 +136,29 @@ def test_bernoulli_check_targets_any_dtype(dtype) -> None:
             lk.Bernoulli().check_targets(torch.tensor([0, 2]).to(dtype))
 
 
+def test_bridge(no_float64) -> None:
+    g = torch.Generator().manual_seed(0)
+    x, y = torch.randn(32, 4, generator=g), torch.randint(0, 3, (32,), generator=g)
+
+    post = lk.laplace(_mlp(3), [(x, y)], lk.Categorical(), hyper_tuner=None)
+    probs = lk.predict(post, x, lk.Linearized(link=lk.Bridge())).probs
+
+    assert probs.dtype == torch.float32
+    torch.testing.assert_close(probs.sum(-1), torch.ones(32))
+
+
+def test_subset_of_data(no_float64) -> None:
+    g = torch.Generator().manual_seed(0)
+    x, y = torch.randn(32, 4, generator=g), torch.randint(0, 3, (32,), generator=g)
+    fs = lk.function_space
+
+    gp = fs.laplace(
+        _mlp(3), [(x, y)], lk.Categorical(), method=fs.SubsetOfData(n_subset=8), generator=g
+    )
+
+    assert type(gp).__name__ == "SubsetGP"
+
+
 def test_probe_double_vjp(no_float64) -> None:
     """The double-VJP check runs without float64, so the probe still finds it."""
 

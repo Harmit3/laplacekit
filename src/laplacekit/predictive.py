@@ -15,6 +15,7 @@ import math
 import sys
 import warnings
 from collections.abc import Iterator
+from functools import partial
 from typing import Any, Literal, cast
 
 import torch
@@ -22,6 +23,7 @@ import torch.nn.functional as F
 from torch import Tensor
 from torch.distributions import Distribution, Independent, Normal
 
+from laplacekit._dtypes import wide_dtype
 from laplacekit.core import (
     DEFAULT_OUTPUT_SAMPLES,
     Capabilities,
@@ -137,7 +139,7 @@ def _average_chunks(lik: Likelihood, chunks: Iterator[Tensor]) -> Distribution:
 def _accumulator_dtype(device: torch.device) -> torch.dtype:
     """The dtype `_moments` sums draws in, whatever their dtype: float64, or float32 on MPS."""
 
-    return torch.float32 if device.type == "mps" else torch.float64
+    return wide_dtype(device)
 
 
 def _moments(chunks: Iterator[Tensor]) -> tuple[Tensor, Tensor]:
@@ -497,11 +499,11 @@ def _nonnegative(var: Tensor) -> Tensor:
     return var
 
 
-def _to_float64(t: object) -> object:
-    """A floating tensor in float64; anything else unchanged."""
+def _to_dtype(t: object, dtype: torch.dtype) -> object:
+    """A floating tensor in `dtype`; anything else unchanged."""
 
     if isinstance(t, Tensor) and t.is_floating_point():
-        return t.to(torch.float64)
+        return t.to(dtype)
 
     return t
 
@@ -605,15 +607,16 @@ class Bridge:
         cd = _class_axis(lik, mu, "Bridge")
         k = mu.shape[cd]
 
-        # The moments in float64: float32 sums overflow, and v' cancels. Rounding is the
-        # covariance's, as in laplace-torch.
+        # The moments in float64 (float32 on MPS): float32 sums overflow, and v' cancels.
+        # Rounding is the covariance's, as in laplace-torch.
         leaves = [t for t in tree_leaves(out.cov) if isinstance(t, Tensor)]
         eps = torch.finfo(leaves[0].dtype if leaves else mu.dtype).eps
-        wide = cast(OutputGaussian, tree_map(_to_float64, out))
+        dtype = wide_dtype(mu.device)
+        wide = cast(OutputGaussian, tree_map(partial(_to_dtype, dtype=dtype), out))
         moments = _per_position(wide, cast(Tensor, wide.mean), cd)
 
         # A covariance that `tree_map` can't enter keeps its dtype up to here.
-        m, row, total, diag = (t.to(torch.float64) for t in moments)
+        m, row, total, diag = (t.to(dtype) for t in moments)
 
         # Remove the shared shift, unless the sum of the logits is certain. The threshold
         # bounds sum |Sigma_ij| by (sum_k sqrt(Sigma_kk))^2, which needs only the diagonal.
@@ -641,7 +644,7 @@ class Bridge:
 
         # At K = 2 both corrected variances are equal and cancel.
         if k > 2:
-            log_alpha = log_alpha - v.clamp_min(torch.finfo(torch.float64).tiny).log()
+            log_alpha = log_alpha - v.clamp_min(torch.finfo(dtype).tiny).log()
 
         log_probs = torch.log_softmax(log_alpha, -1)
         valid = valid & torch.isfinite(log_probs).all(-1)

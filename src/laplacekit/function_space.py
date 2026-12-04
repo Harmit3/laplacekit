@@ -21,6 +21,7 @@ from typing_extensions import TypeVar
 
 import laplacekit.core as core
 from laplacekit import priors, subsets
+from laplacekit._dtypes import wide_dtype
 from laplacekit.core import (
     Batch,
     Capabilities,
@@ -745,7 +746,7 @@ class _Subset:
 
         n = batch.size
         gen = generator
-        priority = torch.rand(n, generator=gen, dtype=torch.float64, device=gen.device)
+        priority = torch.rand(n, generator=gen, dtype=wide_dtype(gen.device), device=gen.device)
         keep = torch.argsort(priority, stable=True)[: self.m]
 
         # Only the batch's m smallest can be kept, whatever the merges: roots for those only.

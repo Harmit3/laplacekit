@@ -22,6 +22,7 @@ from curvlinops import KFACLinearOperator
 from torch import Tensor, nn
 from typing_extensions import TypeAliasType
 
+from laplacekit._dtypes import wide_dtype
 from laplacekit.core import (
     Batch,
     BlockDiag,
@@ -262,14 +263,17 @@ def _eigh(m: Tensor) -> tuple[Tensor, Tensor]:
 
     On some finite, rank-deficient factors, such as those with many zero rows from dead
     ReLUs, LAPACK's float32 `eigh` returns NaN or fails to converge. Then it runs again in
-    float64, and the result is cast back.
+    float64, and the result is cast back. On a device without float64 (MPS) that run is on
+    the CPU.
     """
 
     found = _eigh_or_none(m)
 
     if found is None:
-        evals, evecs = torch.linalg.eigh(m.double())
-        evals, evecs = evals.to(m.dtype), evecs.to(m.dtype)
+        device = m.device if wide_dtype(m.device) == torch.float64 else torch.device("cpu")
+        # Move first: MPS can't make the float64 copy itself.
+        evals, evecs = torch.linalg.eigh(m.to(device).to(torch.float64))
+        evals, evecs = evals.to(m.device, m.dtype), evecs.to(m.device, m.dtype)
     else:
         evals, evecs = found
 
