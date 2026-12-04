@@ -2187,6 +2187,69 @@ def test_entropies_saturated_float32_logits_stay_finite() -> None:
     _assert_split_f64(ber, _binary_logp(f.double()), 1e-6)
 
 
+# Gradients: saturated logits make a probability exactly 0 or 1, where log and log1p have
+# infinite slopes; the gradient of the entropies must stay finite.
+
+
+def _entropy_grad(lik: object, f: Tensor) -> Tensor:
+    f = f.detach().requires_grad_()
+    h = lk.predictive.entropies(lik, f)  # ty: ignore[invalid-argument-type]
+
+    (g,) = torch.autograd.grad(h.total.sum() + h.aleatoric.sum(), f)
+
+    return g
+
+
+@pytest.mark.parametrize("scale", [50.0, 1000.0])
+@pytest.mark.parametrize("lik", [Categorical(), Bernoulli()], ids=["categorical", "bernoulli"])
+def test_entropies_gradients_stay_finite_at_saturated_logits(lik: object, scale: float) -> None:
+    g = torch.Generator().manual_seed(18)
+    f = scale * torch.randn(3, N, C, generator=g).sign()
+    f[0, 0] = scale  # all classes tie in one draw
+    f[:, 1, 0] = -scale  # one class is unlikely in every draw
+
+    assert torch.isfinite(_entropy_grad(lik, f)).all()
+
+
+def test_entropies_gradients_stay_finite_at_exact_zero_and_one_probs() -> None:
+    # Three draws; the first class is impossible in two of them.
+    cat = torch.tensor([[1.0, 0.0, 0.0], [0.0, 0.5, 0.5], [0.0, 0.0, 1.0]])[:, None]
+    ber = torch.tensor([0.0, 1.0, 0.5])
+
+    cat_lik = _Toy(lambda p: torch.distributions.Categorical(probs=p))
+    ber_lik = _Toy(lambda p: torch.distributions.Bernoulli(probs=p))
+
+    assert torch.isfinite(_entropy_grad(cat_lik, cat.expand(3, N, 3))).all()
+    assert torch.isfinite(_entropy_grad(ber_lik, ber.expand(3, N, 3))).all()
+
+
+def _reference_split_sum(logp: Tensor) -> Tensor:
+    """total + aleatoric summed, from log-probabilities written with log_softmax/logsigmoid."""
+
+    p = logp.exp()
+    mean = p.mean(0)
+
+    total = -(mean * mean.log()).sum(-1)
+    aleatoric = -(p * logp).sum(-1).mean(0)
+
+    return total.sum() + aleatoric.sum()
+
+
+@pytest.mark.parametrize("lik", [Categorical(), Bernoulli()], ids=["categorical", "bernoulli"])
+def test_entropies_gradients_match_reference(lik: object) -> None:
+    g = torch.Generator().manual_seed(19)
+    f = 3 * torch.randn(4, N, C, generator=g, dtype=F64)
+
+    got = _entropy_grad(lik, f)
+
+    ref_f = f.clone().requires_grad_()
+    logp = ref_f.log_softmax(-1) if isinstance(lik, Categorical) else _binary_logp(ref_f)
+    (ref,) = torch.autograd.grad(_reference_split_sum(logp), ref_f)
+
+    # float64 with moderate logits: the two routes agree to rounding.
+    torch.testing.assert_close(got, ref, atol=1e-10, rtol=1e-8)
+
+
 # Draws in chunks: at most `_DRAW_CHUNK` draws of the outputs exist at once.
 
 

@@ -1276,6 +1276,31 @@ def _entropy(logp: Tensor, /) -> Tensor:
     return -(logp.exp() * finite).sum(-1)
 
 
+def _log(p: Tensor, /) -> Tensor:
+    """`log(p)`, -inf at 0 with a zero gradient there instead of NaN."""
+
+    pos = p > 0
+
+    return torch.where(pos, torch.log(torch.where(pos, p, 1)), -math.inf)
+
+
+def _log1m(p: Tensor, /) -> Tensor:
+    """`log(1 - p)`, -inf at 1 with a zero gradient there instead of NaN."""
+
+    below = p < 1
+
+    return torch.where(below, torch.log1p(-torch.where(below, p, 0)), -math.inf)
+
+
+def _log_mean(logp: Tensor, /) -> Tensor:
+    """`log(mean(exp(logp)))` over axis 0; -inf where every entry is, with a zero gradient."""
+
+    none = logp.isneginf().all(0)
+    safe = torch.where(none, 0, logp)
+
+    return torch.where(none, -math.inf, torch.logsumexp(safe, dim=0) - math.log(logp.shape[0]))
+
+
 def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
     r"""Split the predictive entropy of output draws into aleatoric and epistemic parts.
 
@@ -1362,14 +1387,14 @@ def entropies(likelihood: Likelihood, f: Tensor, /) -> Entropies:
     probs = cast(Tensor, d.probs)
 
     if isinstance(d, _TorchCategorical):
-        logp = probs.log()
+        logp = _log(probs)
 
     else:
-        logp = torch.stack([probs.log(), torch.log1p(-probs)], dim=-1)
+        logp = torch.stack([_log(probs), _log1m(probs)], dim=-1)
 
     logp = logp.unflatten(0, f.shape[:2])
 
-    log_mean = torch.logsumexp(logp, dim=0) - math.log(f.shape[0])
+    log_mean = _log_mean(logp)
 
     total = _entropy(log_mean)
     aleatoric = _entropy(logp).mean(0)
