@@ -1,4 +1,4 @@
-r"""Laplace-LoRA on Hugging Face `transformers` models: causal LMs and sequence models.
+r"""Laplace on Hugging Face `transformers` models: causal LMs, sequence models, segmentation.
 
 `laplace_lora` fits a Laplace approximation over the LoRA adapters of a peft model:
 
@@ -37,6 +37,19 @@ task = lk.transformers.SequenceClassification(attention="bidirectional")  # BERT
 A custom module, such as an encoder with a pooled head, can build the mask with
 `attention_mask_4d` itself.
 
+A semantic segmentation model (SegFormer, UperNet, DPT, BEiT) goes through `lk.laplace`
+directly, with `semantic_segmentation` and `prepare_semantic_segmentation`:
+
+```python
+model.eval()  # prepare runs one forward; in train mode it updates batch-norm statistics
+prepare = lk.transformers.prepare_semantic_segmentation(model)
+data = lk.data.from_loader(batches, prepare=prepare)
+lik = lk.Categorical(class_dim=1, ignore_index=255)
+post = lk.laplace(lk.transformers.semantic_segmentation(model), data, lik)
+x = processor(images, return_tensors="pt")
+u = lk.predictive.entropies(lik, lk.sample_outputs(post, x, 32))  # maps [N, h, w]
+```
+
 Code reaches this package as `lk.transformers`, which imports it on first use.
 """
 
@@ -47,6 +60,10 @@ import laplacekit as lk
 from laplacekit_transformers.answers import Tokenizer, answer_logits
 from laplacekit_transformers.lora import laplace_lora
 from laplacekit_transformers.masks import attention_mask_4d
+from laplacekit_transformers.segmentation import (
+    prepare_semantic_segmentation,
+    semantic_segmentation,
+)
 from laplacekit_transformers.tasks import (
     CausalLM,
     SequenceClassification,
@@ -75,7 +92,9 @@ __all__ = [
     "padding_mask",
     "prepare_causal_lm",
     "prepare_sequence_classification",
+    "prepare_semantic_segmentation",
     "prepare_sequence_regression",
+    "semantic_segmentation",
     "sequence_classification",
     "sequence_regression",
 ]
@@ -110,5 +129,5 @@ def _installed(dist: str, missing: Literal["warning", "error"], why: str) -> lk.
         return lk.HealthCheck(dist, missing, f"not installed ({why})")
 
 
-plugin = lk.Plugin(supports=">=1.1,<2", health=health)
+plugin = lk.Plugin(supports=">=1.3,<2", health=health)
 """The record behind the `laplacekit.plugins` entry point."""

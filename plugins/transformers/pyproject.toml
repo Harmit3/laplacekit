@@ -1,7 +1,7 @@
 [project]
 name = "laplacekit-transformers"
 version = "1.2.0"
-description = "Hugging Face transformers presets for laplacekit: Laplace-LoRA on causal language models, sequence classifiers and sequence regressors"
+description = "Hugging Face transformers presets for laplacekit: Laplace-LoRA on causal language models, sequence classifiers and sequence regressors, and Laplace on semantic segmentation models"
 authors = [{ name = "Agustinus Kristiadi", email = "agustinus@kristia.de" }]
 license = "MIT"
 requires-python = ">=3.11"
@@ -14,7 +14,7 @@ classifiers = [
   "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-    "laplacekit>=1.1,<2",
+    "laplacekit>=1.3,<2",
     "transformers>=5.23.0",
 ]
 
