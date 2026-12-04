@@ -384,10 +384,20 @@ def last_token(f: Outputs, inputs: Inputs, /) -> Tensor:
 
 
 def _check_attention(attention: object, what: str) -> None:
-    if attention not in ("causal", "bidirectional", None):
-        raise ValueError(
-            f"{what} needs attention='causal', 'bidirectional' or None, got {attention!r}"
+    if attention in ("causal", "bidirectional", None):
+        return
+
+    hint = ""
+
+    if attention == "encoder-decoder":
+        hint = (
+            "; for an encoder-decoder such as T5 or BART, wrap the model in a module of your "
+            'own and pass attention=None (see the "Encoders and regression" quickstart)'
         )
+
+    raise ValueError(
+        f"{what} needs attention='causal', 'bidirectional' or None, got {attention!r}{hint}"
+    )
 
 
 def _sequence(model: nn.Module, attention: Attention, what: str) -> lk.core.ModelFn:

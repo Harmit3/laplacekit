@@ -382,8 +382,6 @@ def test_tasks_take_none_for_a_model_that_builds_its_own_mask(task):
 @pytest.mark.parametrize("attention", ["encoder", "encoder-decoder"])
 @pytest.mark.parametrize("task", [SequenceClassification, SequenceRegression])
 def test_tasks_refuse_an_unknown_attention(task, attention):
-    """`"encoder-decoder"` is gone: an encoder-decoder goes in a module of your own."""
-
     expected = re.escape("needs attention='causal', 'bidirectional' or None")
 
     with pytest.raises(ValueError, match=expected):
@@ -394,6 +392,32 @@ def test_tasks_refuse_an_unknown_attention(task, attention):
 
     with pytest.raises(ValueError, match=expected):
         sequence_regression(bert(), attention=attention)
+
+
+@pytest.mark.parametrize("task", [SequenceClassification, SequenceRegression])
+def test_encoder_decoder_attention_says_how_to_fit_an_encoder_decoder(task):
+    """The refusal lists the values and points to a module of your own with attention=None."""
+
+    with pytest.raises(ValueError) as info:
+        task(attention="encoder-decoder")
+
+    message = str(info.value)
+
+    assert "attention='causal', 'bidirectional' or None" in message
+    assert "module of your own" in message
+    assert "attention=None" in message
+    assert "Encoders and regression" in message
+    assert "deprecat" not in message and "removed" not in message
+
+    with pytest.raises(ValueError, match="module of your own"):
+        sequence_classification(bert(), attention="encoder-decoder")
+
+
+def test_an_unknown_attention_gets_no_encoder_decoder_clause():
+    with pytest.raises(ValueError) as info:
+        SequenceClassification(attention="encoder")
+
+    assert "module of your own" not in str(info.value)
 
 
 def test_regression_task_defaults():
@@ -488,6 +512,17 @@ def test_causal_attention_on_a_bidirectional_model_names_the_option(make):
     # An encoder-decoder goes in a module of your own.
     assert "attention_mask_4d" in str(info.value)
     assert "attention=None" in str(info.value)
+
+
+@pytest.mark.parametrize("make", [t5, bart], ids=["t5", "bart"])
+def test_bidirectional_attention_on_an_encoder_decoder_names_the_module(make):
+    """T5's own forward selects the <eos> states in a way vmap can't follow, even with the
+    4-D mask; the message points to a module of your own."""
+
+    task = SequenceClassification(attention="bidirectional")
+
+    with pytest.raises(lk.CapabilityError, match=r"module of your own.*attention=None"):
+        laplace_lora(make(), loader(), task=task, hessian_approx=lk.DiagGGN())
 
 
 def test_sdpa_names_eager_attention():

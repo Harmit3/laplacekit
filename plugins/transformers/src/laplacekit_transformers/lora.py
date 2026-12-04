@@ -285,7 +285,8 @@ def _check_vmap(
     """Refuse a method that needs `vmap` on a model without it, and say how to get it.
 
     `lk.laplace` would refuse it as well. This message names the usual causes: an encoder
-    fitted with `attention="causal"`, a model of your own whose mask fails under `vmap`
+    fitted with `attention="causal"`, an encoder-decoder's own `<eos>` selection
+    (`attention="bidirectional"`), a model of your own whose mask fails under `vmap`
     (`attention=None`), and SDPA attention with a 2-D mask.
     """
 
@@ -309,6 +310,12 @@ def _check_vmap(
             f"encoder-decoder such as T5 or BART needs a module of your own that pools the "
             f"decoder's state at the last <eos> and builds its mask with "
             f"lk.transformers.attention_mask_4d, fitted with {name}(attention=None). "
+        )
+    elif task.attention == "bidirectional":
+        hint = (
+            f"An encoder-decoder such as T5 or BART selects its <eos> states in a way vmap "
+            f"can't follow, even with this mask; it needs a module of your own that pools "
+            f"the decoder's state at the last <eos>, fitted with {name}(attention=None). "
         )
     elif task.attention is None:
         hint = (
