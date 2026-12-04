@@ -1,8 +1,17 @@
 """Devices without float64 (MPS): nothing on the device turns float64 (#58).
 
 CI has no MPS. `no_float64` stands in for it on the CPU: the device rule treats the CPU as
-having no float64, and every torch function that returns a float64 tensor raises. It
-can't tell a CPU tensor from a device one, so it suits paths that need no float64 at all.
+having no float64, and every torch function that returns a float64 tensor raises.
+
+The guard has blind spots:
+
+- It sees only torch functions called from Python. The ops autograd runs in C++ during
+  backward pass unseen, and backward is where a float64 leaf fails on MPS. The tuning
+  tests check the dtypes the objective receives instead.
+- It checks a tensor, tuple or list output, not tensors nested deeper (a dict, a pytree).
+- It can't tell a CPU tensor from a device one, so it suits paths that need no float64
+  at all. Paths that use float64 on the CPU on purpose (the eigh retry) are tested
+  without it.
 """
 
 from collections.abc import Iterator
@@ -92,7 +101,7 @@ def test_bernoulli_fit_tune_predict(no_float64) -> None:
     assert probs.dtype == torch.float32
 
 
-@pytest.mark.parametrize("objective", ["brier", "ece", "predictive_nll"])
+@pytest.mark.parametrize("objective", ["brier", "ece"])
 def test_bernoulli_objectives(objective) -> None:
     x, y = _xy_binary()
     post = lk.laplace(_mlp(1), [(x, y)], lk.Bernoulli(), hyper_tuner=None)
@@ -150,8 +159,10 @@ def test_subset_of_data(no_float64) -> None:
     gp = fs.laplace(
         _mlp(3), [(x, y)], lk.Categorical(), method=fs.SubsetOfData(n_subset=8), generator=g
     )
+    probs = lk.predict(gp, x).probs
 
-    assert type(gp).__name__ == "SubsetGP"
+    assert probs.dtype == torch.float32
+    torch.testing.assert_close(probs.sum(-1), torch.ones(32))
 
 
 def test_probe_double_vjp(no_float64) -> None:

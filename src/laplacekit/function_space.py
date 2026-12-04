@@ -792,10 +792,12 @@ class SubsetOfData:
 
     It takes one pass, and keeps every input when there are fewer than $m$. Each example
     gets a uniform priority drawn from its batch's generator, and the $m$ smallest are
-    kept, so the subset depends on the fit's seed only. Needs vjp and vmap (the Jacobian at
-    the subset) and the likelihood's output Hessian. Weighted batches are refused. `plan`
-    checks `MAX_SUBSET_ENTRIES` and `MAX_SUBSET_JACOBIAN_ENTRIES` against $m$, the probe's
-    event size and the parameter count, before any data.
+    kept, so the subset depends on the fit's seed only. On a device without float64 (MPS)
+    the priorities are float32, so ties are likelier in large batches; the stable sort keeps
+    the subset deterministic. Needs vjp and vmap (the Jacobian at the subset) and the
+    likelihood's output Hessian. Weighted batches are refused. `plan` checks
+    `MAX_SUBSET_ENTRIES` and `MAX_SUBSET_JACOBIAN_ENTRIES` against $m$, the probe's event
+    size and the parameter count, before any data.
 
     Args:
         n_subset: The subset size $m$, at least 1.
