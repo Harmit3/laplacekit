@@ -328,21 +328,20 @@ class FactorCov:
 
         fac = self.factor
         r = fac.shape[-1]
-        chunks = []
+
+        # One buffer for the draws, filled in place: no second, concatenated copy.
+        draws = fac.new_empty(n_samples, *fac.shape[:-1])
 
         # At most `_FACTOR_DRAW_CHUNK` rows of normals at a time: the rank can be large.
         for a in range(0, n_samples, _FACTOR_DRAW_CHUNK):
             k = min(_FACTOR_DRAW_CHUNK, n_samples - a)
             z = torch.randn(k, r, generator=generator, dtype=fac.dtype, device=_home(generator))
-            chunks.append(torch.einsum("...r,sr->s...", fac, z.to(fac.device)))
+            draws[a : a + k] = torch.einsum("...r,sr->s...", fac, z.to(fac.device))
 
             # Free this chunk's normals before the next `randn` allocates its own.
             del z
 
-        if not chunks:
-            return fac.new_zeros(0, *fac.shape[:-1])
-
-        return torch.cat(chunks)
+        return draws
 
     def per_input(self) -> Tensor:
         r"""$F F^\top$ per input, `[N, E, E]`.

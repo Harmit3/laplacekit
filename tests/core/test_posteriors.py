@@ -1,5 +1,6 @@
 import dataclasses
 import time
+import weakref
 from collections.abc import Mapping
 
 import pytest
@@ -519,6 +520,60 @@ def test_factor_cov_sample_draws_normals_a_few_rows_at_a_time() -> None:
 
     assert draws.shape == (n, 1, 2)
     assert largest.numel <= 8 * rank
+
+
+class _PeakLive(torch.utils._python_dispatch.TorchDispatchMode):
+    """The most entries alive at once in new storages that ops make, freed or not."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.live: dict[int, int] = {}
+        self.peak = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+
+        for t in out if isinstance(out, tuple | list) else (out,):
+            ptr = t.untyped_storage().data_ptr() if isinstance(t, Tensor) else 0
+
+            if ptr and ptr not in self.live:
+                self.live[ptr] = t.untyped_storage().nbytes() // t.element_size()
+                weakref.finalize(t.untyped_storage(), self.live.pop, ptr, None)
+                self.peak = max(self.peak, sum(self.live.values()))
+
+        return out
+
+
+def test_factor_cov_sample_holds_one_copy_of_the_draws() -> None:
+    """A tall factor of low rank: the draws are the big tensor, and only one copy lives."""
+
+    n, event = 200, 5000
+    cov = FactorCov(torch.randn(1, event, 4, dtype=F64))
+
+    with _PeakLive() as mem:
+        draws = cov.sample(n, generator=torch.Generator().manual_seed(0))
+
+    assert draws.shape == (n, 1, event)
+    assert mem.peak <= n * event + 16 * event
+
+
+def test_factor_cov_sample_keeps_the_factor_gradient() -> None:
+    """By-hand fits stay differentiable: the draws are linear in the factor."""
+
+    fac = torch.randn(2, 3, 5, dtype=F64, requires_grad=True)
+    draws = FactorCov(fac).sample(20, generator=torch.Generator().manual_seed(4))
+    (grad,) = torch.autograd.grad(draws.sum(), fac)
+
+    z = torch.cat(
+        [
+            torch.randn(k, 5, generator=g, dtype=F64)
+            for g in [torch.Generator().manual_seed(4)]
+            for k in (8, 8, 4)
+        ]
+    )
+    want = z.sum(0).expand(2, 3, 5)
+
+    torch.testing.assert_close(grad, want)
 
 
 def test_factor_cov_per_input_refuses_large_event() -> None:
