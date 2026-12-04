@@ -466,14 +466,59 @@ def test_factor_cov_matches_dense() -> None:
     assert draws.shape == (20000, 3, 2, 4)
     assert draws.dtype == F64
 
-    d = draws.reshape(20000, 3, 8)
-    emp = torch.einsum("sne,snf->nef", d, d) / 20000
+    # Each empirical covariance entry of n Gaussian draws has the standard error
+    # sqrt((S_ii S_jj + S_ij^2) / n). Over the 3 x 8 x 8 entries, 5 standard errors leave
+    # margin for the largest of them (about 3.4 over 40 seeds), while a factor scaled by
+    # 1.1 or with its event axes swapped lands above 20.
+    var = ref.diagonal(dim1=-2, dim2=-1)
+    se = ((var[..., :, None] * var[..., None, :] + ref**2) / 20000).sqrt()
 
-    assert (emp - ref).abs().max() < 0.05
+    def worst(draws: Tensor) -> float:
+        d = draws.reshape(20000, 3, 8)
+        emp = torch.einsum("sne,snf->nef", d, d) / 20000
+
+        return ((emp - ref).abs() / se).max().item()
+
+    assert worst(draws) < 5
+
+    swapped = f.transpose(1, 2).reshape(f.shape)
+
+    for wrong in (FactorCov(1.1 * f), FactorCov(swapped)):
+        assert worst(wrong.sample(20000, generator=torch.Generator().manual_seed(0))) > 5
 
     # One z per draw for all inputs: equal factor rows give equal draws.
     assert torch.equal(draws[:, 0], draws[:, 1])
     assert torch.equal(cov.sample(20000, generator=torch.Generator().manual_seed(0)), draws)
+
+
+class _Largest(torch.utils._python_dispatch.TorchDispatchMode):
+    """The largest tensor any op makes, in entries."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.numel = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+
+        for t in out if isinstance(out, tuple | list) else (out,):
+            if isinstance(t, Tensor):
+                self.numel = max(self.numel, t.numel())
+
+        return out
+
+
+def test_factor_cov_sample_draws_normals_a_few_rows_at_a_time() -> None:
+    """A wide factor and many draws: no op makes all the normals at once."""
+
+    rank, n = 4096, 200
+    cov = FactorCov(torch.randn(1, 2, rank, dtype=F64))
+
+    with _Largest() as largest:
+        draws = cov.sample(n, generator=torch.Generator().manual_seed(0))
+
+    assert draws.shape == (n, 1, 2)
+    assert largest.numel <= 8 * rank
 
 
 def test_factor_cov_per_input_refuses_large_event() -> None:

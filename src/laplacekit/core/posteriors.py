@@ -67,6 +67,13 @@ def _home(generator: torch.Generator | None) -> torch.device:
 
 # --- output-space Gaussians ----------------------------------------------------------
 
+# `FactorCov.sample` draws its normals this many rows at a time, so a wide factor never
+# needs all of them at once. The MC link of `laplacekit.predictive` (and plugins that
+# mirror it) draw in the same chunks to match `sample`'s random numbers.
+# `laplacekit.predictive._DRAW_CHUNK` must equal it: test_mc_link_chunked_matches_unchunked
+# and test_mc_link_factor_normals_flat_in_draws in tests/test_predictive.py check that.
+_FACTOR_DRAW_CHUNK = 8
+
 
 class OutputCov(Protocol):
     r"""Covariance of model outputs for a batch of inputs, never formed as an $NE \times NE$ matrix.
@@ -319,13 +326,20 @@ class FactorCov:
             The draws, `[n_samples, *mean.shape]`.
         """
 
-        r = self.factor.shape[-1]
-
         fac = self.factor
-        z = torch.randn(n_samples, r, generator=generator, dtype=fac.dtype, device=_home(generator))
-        z = z.to(fac.device)
+        r = fac.shape[-1]
+        chunks = []
 
-        return torch.einsum("...r,sr->s...", self.factor, z)
+        # At most `_FACTOR_DRAW_CHUNK` rows of normals at a time: the rank can be large.
+        for a in range(0, n_samples, _FACTOR_DRAW_CHUNK):
+            k = min(_FACTOR_DRAW_CHUNK, n_samples - a)
+            z = torch.randn(k, r, generator=generator, dtype=fac.dtype, device=_home(generator))
+            chunks.append(torch.einsum("...r,sr->s...", fac, z.to(fac.device)))
+
+        if not chunks:
+            return fac.new_zeros(0, *fac.shape[:-1])
+
+        return torch.cat(chunks)
 
     def per_input(self) -> Tensor:
         r"""$F F^\top$ per input, `[N, E, E]`.
