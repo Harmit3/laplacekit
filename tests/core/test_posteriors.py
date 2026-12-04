@@ -604,6 +604,19 @@ def _backward_bytes(n: int) -> int:
     return mem.bytes
 
 
+def test_factor_cov_zero_draws_keep_the_factor_in_the_graph() -> None:
+    """Zero draws of a differentiable factor: backward gives a zero gradient, no error."""
+
+    fac = torch.randn(2, 3, 5, dtype=F64, requires_grad=True)
+    draws = FactorCov(fac).sample(0, generator=torch.Generator().manual_seed(1))
+
+    assert draws.shape == (0, 2, 3)
+
+    (grad,) = torch.autograd.grad(draws.sum(), fac)
+
+    torch.testing.assert_close(grad, torch.zeros_like(fac))
+
+
 def test_factor_cov_sample_backward_is_linear_in_draws() -> None:
     """A differentiable factor: backward work grows with the draws, not their square."""
 

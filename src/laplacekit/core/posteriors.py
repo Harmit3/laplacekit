@@ -352,7 +352,11 @@ class FactorCov:
                 del chunk
 
         if tracked:
-            return torch.cat(chunks) if chunks else fac.new_zeros(0, *fac.shape[:-1])
+            # Zero draws: project zero normals, so the empty result stays in the graph.
+            if not chunks:
+                return torch.einsum("...r,sr->s...", fac, fac.new_zeros(0, r))
+
+            return torch.cat(chunks)
 
         return draws
 
