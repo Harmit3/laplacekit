@@ -615,7 +615,9 @@ class NoisyCategorical:
                 step, total, mean, sigma, state, pair, use_reentrant=False, preserve_rng_state=False
             )
 
-        # A running log-sum-exp, one draw at a time, so memory stays flat in `n_noise`.
+        # A running log-sum-exp, one pair of draws at a time. Without gradients, memory is
+        # flat in `n_noise`; with them, each pair keeps its running sum (one value per
+        # position) and the generator's state, never its logits.
         total = torch.full(index.shape[:-1], -math.inf, dtype=mean.dtype, device=mean.device)
 
         for _ in range(self.n_noise // 2):

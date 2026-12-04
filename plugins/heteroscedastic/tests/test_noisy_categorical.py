@@ -8,6 +8,7 @@ quadrature (two classes) and brute-force sampling.
 
 import io
 import math
+import weakref
 
 import numpy as np
 import pytest
@@ -15,7 +16,7 @@ import torch
 import torch.nn.functional as F
 from heteroscedastic_gates import NEEDS_CONNECTIVITY, NEEDS_ENTROPIES
 from laplacekit_heteroscedastic import NoisyCategorical, NoisyHead
-from torch import nn
+from torch import Tensor, nn
 from torch.func import functional_call, hessian, jacrev
 from torch.utils._python_dispatch import TorchDispatchMode
 
@@ -887,6 +888,58 @@ def test_noisy_log_prob_with_gradients_keeps_no_logits_per_draw():
     # 7 more pairs of draws: each keeps the running sum and the generator's state (5 KB
     # on the CPU), far below one draw's logits, `classes * per_position` bytes.
     assert grow <= 7 * (per_position + 8192)
+    assert grow < classes * per_position
+
+
+class _PeakLive(TorchDispatchMode):
+    """The most bytes alive at once in new storages that ops make, freed or not."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.live: dict[int, int] = {}
+        self.peak = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+
+        for t in out if isinstance(out, tuple | list) else (out,):
+            ptr = t.untyped_storage().data_ptr() if isinstance(t, Tensor) else 0
+
+            if ptr and ptr not in self.live:
+                self.live[ptr] = t.untyped_storage().nbytes()
+                weakref.finalize(t.untyped_storage(), self.live.pop, ptr, None)
+                self.peak = max(self.peak, sum(self.live.values()))
+
+        return out
+
+
+def _peak_forward_backward(n_noise: int, f: Tensor, y: Tensor) -> int:
+    lik = NoisyCategorical(class_dim=1, n_noise=n_noise)
+
+    with _PeakLive() as mem:
+        loss = -lik.noisy_log_prob(f, y, generator=torch.Generator().manual_seed(3)).mean()
+        loss.backward()
+
+    f.grad = None
+
+    return mem.peak
+
+
+def test_noisy_log_prob_peak_memory_with_gradients_does_not_hold_logits_per_draw():
+    """Forward and backward together: the peak grows by per-pair sums, not by logits."""
+
+    classes, hw = 50, 16
+    g = torch.Generator().manual_seed(23)
+    f = torch.randn(N, 2 * classes, hw, hw, generator=g).requires_grad_()
+    y = torch.randint(0, classes, (N, hw, hw), generator=g)
+    per_position = N * hw * hw * f.element_size()
+
+    # From two pairs on, the backward's recompute of one pair is a fixed transient.
+    grow = _peak_forward_backward(16, f, y) - _peak_forward_backward(4, f, y)
+
+    # 6 more pairs: running sums, their gradients and generator states, never a draw's
+    # logits, which alone take `classes * per_position` bytes.
+    assert grow <= 6 * (2 * per_position + 8192)
     assert grow < classes * per_position
 
 
