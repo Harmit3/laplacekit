@@ -676,6 +676,7 @@ def test_versions_taken_again_with_param_versions():
         subset=lk.subsets.last_layer,
     )
     want = gp.at(x_test()).cov.per_input()
+    assert gp.versions == lk.core.param_versions(gp.model, gp.mean)
     again = lk.replace(gp, versions=lk.core.param_versions(gp.model, gp.mean))
 
     torch.testing.assert_close(again.at(x_test()).cov.per_input(), want)
@@ -685,7 +686,10 @@ def test_versions_taken_again_with_param_versions():
         again.mean["2.weight"].add_(0.0)
 
     with pytest.raises(RuntimeError, match=r"posterior parameter '2\.weight' changed in place"):
-        again.at(x_test())
+        gp.at(x_test())
+
+    with pytest.raises(RuntimeError, match=r"posterior parameter '2\.weight' changed in place"):
+        gp.kl()
 
     again = lk.replace(again, versions=lk.core.param_versions(again.model, again.mean))
 

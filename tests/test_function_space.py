@@ -641,6 +641,7 @@ def test_versions_taken_again_with_param_versions():
         prior=isotropic(),
     )
     want = gp.at(x_test()).cov.per_input()
+    assert gp.versions == lk.core.param_versions(gp.model, gp.mean)
     again = lk.replace(gp, versions=lk.core.param_versions(gp.model, gp.mean))
 
     torch.testing.assert_close(again.at(x_test()).cov.per_input(), want)
@@ -649,7 +650,7 @@ def test_versions_taken_again_with_param_versions():
         again.mean["2.weight"].add_(0.0)
 
     with pytest.raises(RuntimeError, match=r"posterior parameter '2\.weight' changed in place"):
-        again.at(x_test())
+        gp.at(x_test())
 
     again = lk.replace(again, versions=lk.core.param_versions(again.model, again.mean))
 
@@ -1315,3 +1316,24 @@ def test_target_mask_matches_the_input_mask():
 
     xt = torch.randn(2, 3, 2, generator=g, dtype=torch.float64)
     torch.testing.assert_close(gp.at(xt).cov.per_input(), ref.at(xt).cov.per_input())
+
+
+def test_staged_subset_mean_guard():
+    model, x, y = classifier()
+    fn = lk.core.ModelFn.from_module(model)
+    likelihood = lk.Categorical()
+    params = dict(model.named_parameters())
+    caps = lk.core.probe(fn, likelihood, lk.Batch(x, y), params=params)
+    method = fs._WithPrior(fs.SubsetOfData(24), isotropic())
+    fit = lk.core.fit_curvature(fn, likelihood, params, method, capabilities=caps)
+    gp = lk.core.run(fit, lk.data.as_data(loader(x, y))).result
+
+    gp.check_versions()
+    assert gp.versions == lk.core.param_versions(fn, gp.mean)
+    assert gp.mean["2.weight"].data_ptr() != params["2.weight"].data_ptr()
+
+    with torch.no_grad():
+        gp.mean["2.weight"].add_(1.0)
+
+    with pytest.raises(RuntimeError, match=r"posterior parameter '2\.weight' changed in place"):
+        gp.check_versions()

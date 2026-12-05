@@ -1116,10 +1116,11 @@ def test_versions_taken_again_with_param_versions(subset):
 
     copied = lk.core.tree_map(lambda t: t.clone() if isinstance(t, torch.Tensor) else t, post)
 
-    # The fit's versions hold only fixed parameters, so a copy passes without taking them again.
+    # A freshly fitted mean owns its tensors and records their counters.
     torch.testing.assert_close(lk.predict_outputs(copied, x).variance, want)
 
     for p in (post, copied):
+        assert p.versions == lk.core.param_versions(p.model, p.mean)
         again = lk.replace(p, versions=lk.core.param_versions(p.model, p.mean))
 
         torch.testing.assert_close(lk.predict_outputs(again, x).variance, want)
@@ -1128,7 +1129,7 @@ def test_versions_taken_again_with_param_versions(subset):
         again.mean["4.weight"].add_(0.0)
 
     with pytest.raises(RuntimeError, match=r"posterior parameter '4\.weight' changed in place"):
-        lk.predict_outputs(again, x)
+        lk.predict_outputs(copied, x)
 
     again = lk.replace(again, versions=lk.core.param_versions(again.model, again.mean))
 
@@ -1157,7 +1158,7 @@ def test_last_layer_by_default():
 
     assert set(post.mean) == {"4.weight", "4.bias"}
     assert post.basis.shape[0] == 7
-    assert set(post.versions) == {"0.weight", "0.bias", "2.weight", "2.bias"}
+    assert set(post.versions) == set(dict(net.named_parameters()))
 
 
 def test_kernel_not_a_leaf():
