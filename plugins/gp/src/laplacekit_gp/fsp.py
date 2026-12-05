@@ -489,9 +489,9 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
         strategy: How the fit formed $J(x) U_M$ for the Gram matrix.
         versions: Version counters at fit time, by parameter name (see `check_versions`). A
             name in `mean` is compared with the mean's tensor, any other with the module's
-            parameter. The fit records only the module's other, fixed parameters, since the
-            mean is the posterior's own copy, so copying the posterior's tensors (`.to()`)
-            keeps them valid. `lk.core.param_versions(model, mean)` also gives versions the
+            parameter. The fit records both the mean's counters and those of fixed
+            parameters. The mean is cloned at the end of the fit, without detaching in a
+            by-hand fit. `lk.core.param_versions(model, mean)` also gives versions the
             check accepts, but from the current counters: call `check_versions` before
             taking them, or a change since the fit goes unnoticed.
     """
@@ -612,7 +612,7 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
             $S S^\top v$, as a parameter mapping like `v`.
 
         Raises:
-            RuntimeError: A fixed parameter of the module changed in place since the fit.
+            RuntimeError: A mean or fixed parameter changed in place since the fit.
         """
 
         self.check_versions()
@@ -632,7 +632,7 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
             $L v$, as a parameter mapping like `v`.
 
         Raises:
-            RuntimeError: A fixed parameter of the module changed in place since the fit.
+            RuntimeError: A mean or fixed parameter changed in place since the fit.
         """
 
         self.check_versions()
@@ -652,7 +652,7 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
             A parameter mapping whose tensors have a leading axis of `n` draws.
 
         Raises:
-            RuntimeError: A fixed parameter of the module changed in place since the fit.
+            RuntimeError: A mean or fixed parameter changed in place since the fit.
         """
 
         self.check_versions()
@@ -675,7 +675,7 @@ class FSPPosterior(Generic[_L_co]):  # noqa: UP046
             A parameter mapping whose tensors have a leading axis of `n` draws.
 
         Raises:
-            RuntimeError: A fixed parameter of the module changed in place since the fit.
+            RuntimeError: A mean or fixed parameter changed in place since the fit.
         """
 
         self.check_versions()
@@ -848,10 +848,13 @@ class _FSP:
         fixed = {k: v for k, v in param_versions(ctx.model, params).items() if k not in params}
 
         def done(stat: GramStat) -> Done[FSPPosterior]:
+            mean = {k: v.clone() for k, v in params.items()}
+            versions = {**fixed, **{k: v._version for k, v in mean.items()}}
+
             post = FSPPosterior(
                 model=ctx.model,
                 likelihood=ctx.likelihood,
-                mean=params,
+                mean=mean,
                 caps=ctx.caps,
                 layout=ctx.layout,
                 basis=basis,
@@ -862,7 +865,7 @@ class _FSP:
                 prior_var=fb.prior_var.to(dtype),
                 kernel=type(self.prior.kernel).__name__,
                 strategy=self.strategy,
-                versions=fixed,
+                versions=versions,
             )
 
             return Done(post)

@@ -259,7 +259,7 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
 
     `jac` and `root` are fixed at fit time and depend on the model and the MAP only. `at`
     and `log_marglik` read the prior and the likelihood's `curvature_scale` on every call,
-    so tuning them never refits. Both raise if one of the module's fixed parameters changed
+    so tuning them never refits. Both raise if a mean or fixed parameter changed
     in place since the fit (see `check_versions`).
 
     Args:
@@ -281,9 +281,9 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
             over the outputs, so `at` gives diagonal $E \times E$ blocks.
         versions: Version counters at fit time, by parameter name (see `check_versions`). A
             name in `mean` is compared with the mean's tensor, any other with the module's
-            parameter. The fit records only the module's other, fixed parameters, since the
-            mean is the posterior's own copy, so copying the posterior's tensors (`.to()`)
-            keeps them valid. `lk.core.param_versions(model, mean)` also gives versions the
+            parameter. The fit records both the mean's counters and those of fixed
+            parameters. The mean is cloned at the end of the fit, without detaching in a
+            by-hand fit. `lk.core.param_versions(model, mean)` also gives versions the
             check accepts, but from the current counters: call `check_versions` before
             taking them, or a change since the fit goes unnoticed.
     """
@@ -436,7 +436,7 @@ class SubsetGP(Generic[_Pr, _L_co]):  # noqa: UP046
             CapabilityError: The model lacks vjp or vmap.
             ValueError: The pass saw more rows than it kept (the evidence of a subset is
                 not the data's), or the data had no targets.
-            RuntimeError: A fixed parameter changed in place since the fit
+            RuntimeError: A mean or fixed parameter changed in place since the fit
                 (`check_versions`).
             StructureError: The model's outputs are not one tensor, the `Gaussian`'s
                 targets are not shaped like $f$, the likelihood's `curvature_scale` has more
@@ -879,13 +879,12 @@ class SubsetOfData:
             _check_budget(m, e, p)
 
             jac = jacobian(ctx.model, params, rows.inputs, rows.root.dtype)
-            fixed = {
-                k: v for k, v in core.param_versions(ctx.model, params).items() if k not in params
-            }
+            mean = {k: v.clone() for k, v in params.items()}
+            versions = core.param_versions(ctx.model, mean)
             gp = SubsetGP(
                 ctx.model,
                 ctx.likelihood,
-                params,
+                mean,
                 prior,
                 ctx.caps,
                 jac,
@@ -895,7 +894,7 @@ class SubsetOfData:
                 rows.targets,
                 int(picked.seen),
                 self.structure,
-                fixed,
+                versions,
             )
 
             return Done(gp)
@@ -969,8 +968,8 @@ def laplace(
     Returns:
         The function-space posterior. It holds a copy of the fitted parameters as its mean,
         the prior as given, and the real likelihood (the passes see its unit version, so
-        `sigma` stays tunable). Moving one of the module's other parameters in place
-        afterwards makes `at` raise.
+        `sigma` stays tunable). For the built-in subset GP, editing the posterior's mean or
+        moving one of the module's other parameters in place afterwards makes `at` raise.
 
     Raises:
         CapabilityError: The likelihood or the model lacks what the method needs, a batch

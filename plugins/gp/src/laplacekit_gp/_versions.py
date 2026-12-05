@@ -16,9 +16,9 @@ def check_versions(model: ModelFn, mean: Params, versions: Mapping[str, int], us
 
     `versions` maps names to the version counters taken at fit time, as
     `lk.core.param_versions(model, mean)` takes them: a name in `mean` is compared with that
-    tensor, and any other name with the module's parameter. A fit records only the module's
-    fixed parameters, since the mean is the posterior's own copy. `used` names what the posterior
-    computed from the old value, for the error message.
+    tensor, and any other name with the module's parameter. A fit records the mean's counters
+    after cloning its tensors and keeps the fixed parameters' fit-time counters. `used` names
+    what the posterior computed from the old value, for the error message.
     """
 
     module = model.module

@@ -93,9 +93,9 @@ class NystromGP(Generic[_L_co]):  # noqa: UP046
         versions: Version counters at fit time, by parameter name. `at` raises
             `RuntimeError` when one has changed in place since then (see `check_versions`).
             A name in `mean` is compared with the mean's tensor, any other with the module's
-            parameter. The fit records only the module's other, fixed parameters, since the
-            mean is the posterior's own copy, so copying the posterior's tensors (`.to()`)
-            keeps them valid. `lk.core.param_versions(model, mean)` also gives versions the
+            parameter. The fit records both the mean's counters and those of fixed
+            parameters. The mean is cloned at the end of the fit, without detaching in a
+            by-hand fit. `lk.core.param_versions(model, mean)` also gives versions the
             check accepts, but from the current counters: call `check_versions` before
             taking them, or a change since the fit goes unnoticed.
     """
@@ -151,7 +151,7 @@ class NystromGP(Generic[_L_co]):  # noqa: UP046
 
         Raises:
             CapabilityError: The model does not support vmap or the mode that `strategy` names.
-            RuntimeError: A fixed parameter of the module changed in place since the fit.
+            RuntimeError: A mean or fixed parameter changed in place since the fit.
             StructureError: The model's outputs are not one tensor, the likelihood's
                 `curvature_scale` has more than one element, or the prior is no longer an
                 `Isotropic` with one precision.
@@ -398,17 +398,21 @@ class ELLA:
             fixed = {k: v for k, v in param_versions(ctx.model, params).items() if k not in params}
 
             def done(stat: GramStat) -> Done[NystromGP]:
+                # The mean owns its tensors even in a by-hand staged fit.
+                mean = {k: v.clone() for k, v in params.items()}
+                versions = {**fixed, **{k: v._version for k, v in mean.items()}}
+
                 gp = NystromGP(
                     ctx.model,
                     ctx.likelihood,
-                    params,
+                    mean,
                     iso,
                     ctx.caps,
                     basis,
                     stat.gram,
                     stat.weight,
                     strategy,
-                    fixed,
+                    versions,
                 )
 
                 return Done(gp)

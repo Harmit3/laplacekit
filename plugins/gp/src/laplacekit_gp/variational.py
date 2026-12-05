@@ -145,9 +145,9 @@ class VariationalGP(Generic[_L_co]):  # noqa: UP046
         versions: Version counters at fit time, by parameter name. `at` and `kl` raise
             `RuntimeError` when one has changed in place since then (see `check_versions`).
             A name in `mean` is compared with the mean's tensor, any other with the module's
-            parameter. The fit records only the module's other, fixed parameters, since the
-            mean is the posterior's own copy, so copying the posterior's tensors (`.to()`)
-            keeps them valid. `lk.core.param_versions(model, mean)` also gives versions the
+            parameter. The fit records both the mean's counters and those of fixed
+            parameters. The mean is cloned at the end of the fit, without detaching in a
+            by-hand fit. `lk.core.param_versions(model, mean)` also gives versions the
             check accepts, but from the current counters: call `check_versions` before
             taking them, or a change since the fit goes unnoticed.
     """
@@ -199,7 +199,7 @@ class VariationalGP(Generic[_L_co]):  # noqa: UP046
 
         Raises:
             CapabilityError: The model does not support vjp or vmap.
-            RuntimeError: A fixed parameter of the module changed in place since the fit.
+            RuntimeError: A mean or fixed parameter changed in place since the fit.
             StructureError: The model's outputs are not one tensor, or `prior.cov_mv`
                 refuses the parameters.
         """
@@ -260,7 +260,7 @@ class VariationalGP(Generic[_L_co]):  # noqa: UP046
 
         Raises:
             CapabilityError: The model does not support vjp or vmap.
-            RuntimeError: A fixed parameter of the module changed in place since the fit.
+            RuntimeError: A mean or fixed parameter changed in place since the fit.
             StructureError: `prior.cov_mv` refuses the parameters.
         """
 
@@ -497,17 +497,21 @@ class VaLLA:
             fixed = {k: v for k, v in param_versions(ctx.model, params).items() if k not in params}
 
             def done(stat: CountStat) -> Done[VariationalGP]:
+                # The mean owns its tensors even in a by-hand staged fit.
+                mean = {k: v.clone() for k, v in params.items()}
+                versions = {**fixed, **{k: v._version for k, v in mean.items()}}
+
                 gp = VariationalGP(
                     ctx.model,
                     ctx.likelihood,
-                    params,
+                    mean,
                     prior,
                     ctx.caps,
                     picked.inputs,
                     coords,
                     torch.eye(m, dtype=dtype, device=p.device),
                     stat.weight,
-                    fixed,
+                    versions,
                 )
 
                 return Done(gp)
@@ -749,7 +753,7 @@ def variational_loss(
         CapabilityError: `n_samples=None` with a likelihood other than `lk.Gaussian`,
             `lk.Categorical` and `lk.Bernoulli`, or the model does not support vjp or
             vmap.
-        RuntimeError: A fixed parameter of the module changed in place since the fit.
+        RuntimeError: A mean or fixed parameter changed in place since the fit.
         StructureError: The model's outputs are not one tensor, the targets are not shaped
             like the outputs in the Gaussian closed form, `prior.cov_mv` refuses the
             parameters, a covariance block's Cholesky fails at every jitter, or the
@@ -907,7 +911,7 @@ def fit_variational(
             `variational_loss` (no targets, a bad target value).
         CapabilityError: `variational_loss` has no closed form for the likelihood, or the
             model does not support vjp or vmap.
-        RuntimeError: A fixed parameter of the module changed in place since the fit.
+        RuntimeError: A mean or fixed parameter changed in place since the fit.
         StructureError: A batch fails `variational_loss` (see there).
         TypeError: `data` is a one-shot iterator, or an item is neither a `Batch` nor an
             `(inputs, targets)` pair.
